@@ -1,0 +1,1021 @@
+// =============================================================================
+// RePlate - Comprehensive Prisma Schema
+// A hyper-modern food delivery platform with Nightly Food Rescue
+// =============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+  engineType      = "library"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// =============================================================================
+// USERS & AUTHENTICATION
+// =============================================================================
+
+model User {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  name              String
+  phone             String?
+  avatar            String?
+  birthDate         DateTime? // For age calculation
+  passwordHash      String
+  role              UserRole  @default(CUSTOMER)
+  emailVerified     Boolean   @default(false)
+  phoneVerified     Boolean   @default(false)
+  isActive          Boolean   @default(true)
+  lastLoginAt       DateTime?
+  fcmToken          String?   // Firebase Cloud Messaging token for push notifications
+  
+  // Admin fields
+  adminJurisdiction String[]  @default([]) // Array of cities/regions this admin is responsible for
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  // Relations
+  ownedRestaurants  Restaurant[]
+  orders            Order[]            @relation("CustomerOrders")
+  orderGroups       OrderGroup[]       @relation("CustomerOrderGroups")
+  addresses         Address[]
+  reviews           Review[]
+  notifications     Notification[]
+  rescueClaims      NightlyRescueClaim[]
+  favorites         Favorite[]
+  supportTickets    SupportTicket[]
+  ticketMessages    TicketMessage[]
+  auditLogs         AuditLog[]         @relation("AuditLogs")
+
+
+
+  @@index([email])
+  @@index([role])
+  @@map("users")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+
+enum UserRole {
+  CUSTOMER
+  RESTAURANT_OWNER
+  ADMIN
+}
+
+
+// =============================================================================
+// RESTAURANTS
+// =============================================================================
+
+model Restaurant {
+  id                  String   @id @default(cuid())
+  name                String
+  slug                String   @unique
+  description         String
+  ownerId             String
+  
+  // Location
+  address             String   // Street Name
+  buildingNo          String?
+  floor               String?
+  suite               String?  // Unit, Flat, Apt
+  city                String
+  state               String
+  zipCode             String
+  country             String   @default("USA")
+  latitude            Float
+  longitude           Float
+  
+  // Details
+  cuisineTypes        CuisineType[]
+  phone               String?
+  email               String?
+  website             String?
+  socialMedia         Json?    // { "facebook": "...", "instagram": "..." }
+  priceRange          String?  @default("$$") // $, $$, $$$, $$$$
+  paymentMethods      String[] @default([])   // ["CASH", "CARD"]
+  amenities           String[] @default([])   // ["WIFI", "PARKING"]
+  capacity            Int?     // Seating capacity
+  
+  imageUrl            String?
+  bannerUrl           String?
+  coverImage          String?           // Large hero banner image URL
+  themeColor          String?           // Hex color code for branding (e.g., '#22C55E')
+  
+  // Ratings
+  rating              Float    @default(0)
+  reviewCount         Int      @default(0)
+  sustainabilityScore Float    @default(0)  // 0-5 for eco-friendliness
+  
+  // Status
+  isActive            Boolean  @default(true)
+  isVerified          Boolean  @default(false)
+  isApproved          Boolean  @default(false)  // Admin approval required to be public
+  acceptsRescue       Boolean  @default(true)   // Participates in Nightly Rescue
+  isRescueActive      Boolean  @default(false)  // Is rescue mode currently active
+  
+  // Settings
+  minimumOrderAmount  Float    @default(0)
+  deliveryFee         Float    @default(2.99)
+  estimatedPrepTime   Int      @default(30)  // Minutes
+  deliveryRadius      Float    @default(10)  // Kilometers
+  enabledCategories   String[] @default([]) // Selected categories from master list. Force sync.
+  
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relations
+  owner               User                @relation(fields: [ownerId], references: [id])
+  menuItems           MenuItem[]
+  orders              Order[]
+  nightlyRescueItems  NightlyRescueItem[]
+  reviews             Review[]
+  operatingHours      OperatingHours[]
+  favoritedBy         Favorite[]
+  offers              Offer[]
+  tasks               RestaurantTask[]
+  modificationRequests ModificationRequest[]
+
+  @@index([slug])
+  @@index([ownerId])
+  @@index([name])  // Performance index
+  @@map("restaurants")
+}
+
+
+
+
+model OperatingHours {
+  id           String   @id @default(cuid())
+  restaurantId String
+  dayOfWeek    DayOfWeek
+  openTime     String   // HH:mm format (24hr)
+  closeTime    String   // HH:mm format (24hr)
+  isClosed     Boolean  @default(false)
+  
+  // Nightly Rescue time window (optional override)
+  rescueStartTime String?  // When rescue items become available
+  rescueEndTime   String?  // When rescue window closes
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([restaurantId, dayOfWeek])
+  @@map("operating_hours")
+}
+
+enum DayOfWeek {
+  SUNDAY
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+}
+
+enum CuisineType {
+  AMERICAN
+  CHINESE
+  INDIAN
+  ITALIAN
+  JAPANESE
+  KOREAN
+  MEXICAN
+  THAI
+  VIETNAMESE
+  MEDITERRANEAN
+  GREEK
+  FRENCH
+  MIDDLE_EASTERN
+  VEGETARIAN
+  VEGAN
+  FAST_FOOD
+  PIZZA
+  SUSHI
+  BURGERS
+  HEALTHY
+  DESSERTS
+  BAKERY
+  SEAFOOD
+  BBQ
+  ASIAN
+  BRAZILIAN
+  BREAKFAST
+  CAJUN
+  CARIBBEAN
+  CHICKEN
+  COFFEE
+  COMFORT_FOOD
+  ETHIOPIAN
+  EUROPEAN
+  GERMAN
+  GLUTEN_FREE
+  HALAL
+  HAWAIIAN
+  ICE_CREAM
+  JUICE_BAR
+  KOSHER
+  LATIN_AMERICAN
+  LEBANESE
+  MOROCCAN
+  ORGANIC
+  PERUVIAN
+  POKE
+  RAMEN
+  RUSSIAN
+  SALAD
+  SANDWICHES
+  SMOOTHIES
+  SOUL_FOOD
+  SOUP
+  SPANISH
+  STEAK
+  STREET_FOOD
+  TURKISH
+  VEGETARIAN_FRIENDLY
+  WINGS
+  OTHER
+}
+
+model RestaurantTask {
+  id           String       @id @default(cuid())
+  restaurantId String
+  content      String
+  isCompleted  Boolean      @default(false)
+  priority     TaskPriority @default(MEDIUM)
+  dueDate      DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId])
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+// =============================================================================
+// MENU & ITEMS
+// =============================================================================
+
+model MenuItem {
+  id           String   @id @default(cuid())
+  restaurantId String
+  category     String   // Simplified from relation to string
+  
+  // Basic Info
+  name         String
+  description  String
+  price        Float
+  imageUrl     String?
+  
+  // Availability
+  isAvailable  Boolean  @default(true)
+  isPopular    Boolean  @default(false)
+  isFeatured   Boolean  @default(false)
+  
+  // Admin Approval
+  approvalStatus ApprovalStatus @default(APPROVED)
+  isVisible      Boolean        @default(true)
+  
+  // Dietary Info
+  allergens    Allergen[]
+  dietaryTags  DietaryTag[]
+  
+  // Nutrition (optional)
+  calories     Int?
+  protein      Float?
+  carbs        Float?
+  fat          Float?
+  fiber        Float?
+  
+  // Additional Info
+  ingredients     String?   // Comma-separated list or description
+  nutritionInfo   String?   // JSON string with detailed nutrition info
+  
+  // Stock / Availability
+  maxDailyQuantity Int?     // Fixed limit per day
+  soldCount        Int      @default(0) // Tracks daily sales
+  
+  // Prep time override (minutes)
+  prepTime     Int?
+  
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  restaurant          Restaurant          @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orderItems          OrderItem[]
+  nightlyRescueItems  NightlyRescueItem[]
+  itemOptions         MenuItemOption[]
+  offers              Offer[]
+
+  @@index([restaurantId])
+  @@index([isAvailable, isFeatured])
+  @@map("menu_items")
+}
+
+model MenuItemOption {
+  id         String  @id @default(cuid())
+  menuItemId String
+  name       String  // e.g., "Size", "Spice Level"
+  choices    MenuItemOptionChoice[]
+
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  @@map("menu_item_options")
+}
+
+model MenuItemOptionChoice {
+  id       String  @id @default(cuid())
+  optionId String
+  name     String  // e.g., "Large", "Extra Spicy"
+  priceAdd Float   @default(0)  // Additional cost
+
+  option MenuItemOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+
+  @@map("menu_item_option_choices")
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum Allergen {
+  MILK
+  EGGS
+  FISH
+  SHELLFISH
+  TREE_NUTS
+  PEANUTS
+  WHEAT
+  SOY
+  SESAME
+  GLUTEN
+  MUSTARD
+  CELERY
+  LUPIN
+  MOLLUSKS
+  SULFITES
+}
+
+enum DietaryTag {
+  VEGETARIAN
+  VEGAN
+  GLUTEN_FREE
+  DAIRY_FREE
+  NUT_FREE
+  HALAL
+  KOSHER
+  ORGANIC
+  LOW_CARB
+  KETO
+  PALEO
+  LOW_SODIUM
+  SUGAR_FREE
+  HIGH_PROTEIN
+}
+
+// =============================================================================
+// ORDERS
+// =============================================================================
+
+model Order {
+  id                    String      @id @default(cuid())
+  orderNumber           String      @unique @default(cuid())
+  
+  // Parties
+  customerId            String
+  orderGroupId          String?
+  restaurantId          String
+  
+  // Status
+  status                OrderStatus @default(PENDING)
+  
+  // Pricing
+  subtotal              Float
+  deliveryFee           Float
+  serviceFee            Float       @default(0)
+  tax                   Float
+  tip                   Float       @default(0)
+  discount              Float       @default(0)
+  total                 Float
+  
+  // Delivery Details
+  deliveryType          DeliveryType @default(DELIVERY)
+  deliveryAddress       String?
+  deliveryApartment     String?
+  deliveryCity          String?
+  deliveryState         String?
+  deliveryZipCode       String?
+  deliveryLatitude      Float?
+  deliveryLongitude     Float?
+  deliveryInstructions  String?
+  
+  // Timing
+  estimatedPrepTime     DateTime?
+  estimatedDeliveryTime DateTime?
+  actualPickupTime      DateTime?
+  actualDeliveryTime    DateTime?
+  
+  // Payment
+  paymentMethod         PaymentMethod?
+  paymentStatus         PaymentStatus @default(PENDING)
+  paymentIntentId       String?
+  currency              String        @default("TRY") // ISO currency code
+  
+  // Flags
+  isRescueOrder         Boolean     @default(false)  // Contains Nightly Rescue items
+  
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  // Relations
+  customer              User        @relation("CustomerOrders", fields: [customerId], references: [id])
+  orderGroup            OrderGroup? @relation(fields: [orderGroupId], references: [id])
+  restaurant            Restaurant  @relation(fields: [restaurantId], references: [id])
+  items                 OrderItem[]
+  statusHistory         OrderStatusHistory[]
+  payments              Payment[]
+  supportTickets        SupportTicket[]
+
+  @@index([customerId])
+  @@index([orderGroupId])
+  @@index([restaurantId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([orderNumber])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                    String   @id @default(cuid())
+  orderId               String
+  menuItemId            String?
+  nightlyRescueItemId   String?  // If this is a rescue item
+  
+  // Item snapshot (in case menu item changes)
+  name                  String
+  quantity              Int
+  unitPrice             Float
+  totalPrice            Float
+  
+  // Options selected
+  selectedOptions       Json?    // Stores the options chosen
+  specialInstructions   String?
+
+  // Relations
+  order                 Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem              MenuItem?         @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  nightlyRescueItem     NightlyRescueItem? @relation(fields: [nightlyRescueItemId], references: [id], onDelete: SetNull)
+
+  @@map("order_items")
+}
+
+model OrderStatusHistory {
+  id        String      @id @default(cuid())
+  orderId   String
+  status    OrderStatus
+  note      String?
+  changedBy String?     // User ID who changed the status
+  createdAt DateTime    @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("order_status_history")
+}
+
+enum OrderStatus {
+  PENDING           // Order placed, waiting for restaurant confirmation
+  CONFIRMED         // Restaurant accepted the order
+  PREPARING         // Kitchen is preparing the food
+  READY_FOR_PICKUP  // Food is ready, waiting for courier/customer
+  PICKED_UP         // Courier has picked up the order
+  ON_THE_WAY        // Courier is delivering
+  DELIVERED         // Order successfully delivered
+  CANCELLED         // Order was cancelled
+  REFUNDED          // Order was refunded
+}
+
+enum DeliveryType {
+  DELIVERY
+  PICKUP
+}
+
+enum PaymentMethod {
+  CREDIT_CARD
+  DEBIT_CARD
+  APPLE_PAY
+  GOOGLE_PAY
+  PAYPAL
+  CASH
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+// Payment Transaction Log - Immutable record of all payment attempts
+model Payment {
+  id              String          @id @default(cuid())
+  orderId         String
+  
+  // Provider info
+  provider        PaymentProvider @default(STRIPE)
+  externalId      String?         // Stripe payment_intent ID, PayPal transaction ID, etc.
+  
+  // Amount
+  amount          Float
+  currency        String          @default("TRY")
+  
+  // Status
+  status          PaymentStatus   @default(PENDING)
+  errorMessage    String?         // If failed, why
+  
+  // Metadata
+  metadata        Json?           // Additional provider-specific data
+  
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  
+  // Relations
+  order           Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  
+  @@index([orderId])
+  @@index([externalId])
+  @@map("payments")
+}
+
+enum PaymentProvider {
+  STRIPE
+  PAYPAL
+  CASH
+}
+
+// =============================================================================
+// NIGHTLY RESCUE (The Unique Feature)
+// =============================================================================
+
+model NightlyRescueItem {
+  id                 String               @id @default(cuid())
+  restaurantId       String
+  menuItemId         String
+  
+  // Pricing
+  originalPrice      Float                // Original menu price
+  rescuePrice        Float                // Discounted rescue price
+  discountPercent    Float                // Calculated discount percentage
+  
+  // Inventory
+  quantityAvailable  Int                  // How many are available
+  quantityClaimed    Int                  @default(0)  // How many have been ordered
+  
+  // Timing (Auto-triggers at night)
+  listingDate        DateTime             @db.Date  // The date this listing is for
+  listingStartTime   DateTime             // When the item becomes available (auto-trigger)
+  listingEndTime     DateTime             // When the listing expires
+  
+  // Pickup Window
+  pickupWindowStart  DateTime             // Earliest pickup time
+  pickupWindowEnd    DateTime             // Latest pickup time
+  
+  // Details
+  status             RescueStatus         @default(SCHEDULED)
+  reason             RescueReason
+  conditionNotes     String?              // Any notes about the food condition
+  
+  // Sustainability metrics
+  estimatedCO2Saved  Float?               // kg of CO2 saved by rescuing
+  estimatedWasteSaved Float?              // kg of food waste prevented
+  
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  // Relations
+  restaurant         Restaurant           @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menuItem           MenuItem             @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  claims             NightlyRescueClaim[]
+  orderItems         OrderItem[]
+
+  @@index([restaurantId])
+  @@index([status])
+  @@index([listingDate])
+  @@index([listingStartTime, listingEndTime])
+  @@map("nightly_rescue_items")
+}
+
+model NightlyRescueClaim {
+  id                 String      @id @default(cuid())
+  rescueItemId       String
+  userId             String
+  quantity           Int
+  totalPrice         Float
+  status             ClaimStatus @default(PENDING)
+  claimedAt          DateTime    @default(now())
+  pickedUpAt         DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+
+  rescueItem NightlyRescueItem @relation(fields: [rescueItemId], references: [id], onDelete: Cascade)
+  user       User              @relation(fields: [userId], references: [id])
+
+  @@index([rescueItemId])
+  @@index([userId])
+  @@map("nightly_rescue_claims")
+}
+
+enum RescueStatus {
+  SCHEDULED    // Listed but not yet active (future listing)
+  ACTIVE       // Currently available for rescue
+  SOLD_OUT     // All items claimed
+  EXPIRED      // Listing time passed
+  CANCELLED    // Restaurant cancelled the listing
+}
+
+enum RescueReason {
+  END_OF_DAY            // Regular end-of-day surplus
+  OVERPRODUCTION        // Made too much
+  EVENT_CANCELLATION    // Catering event cancelled
+  APPROACHING_EXPIRY    // Items nearing best-before date
+  SEASONAL_CLEARANCE    // Seasonal menu change
+  OTHER                 // Other reasons
+}
+
+enum ClaimStatus {
+  PENDING     // Claim made, awaiting payment/confirmation
+  CONFIRMED   // Payment confirmed, ready for pickup
+  PICKED_UP   // Customer picked up the food
+  CANCELLED   // Claim was cancelled
+  NO_SHOW     // Customer didn't pick up
+}
+
+// =============================================================================
+// REVIEWS & RATINGS
+// =============================================================================
+
+model Review {
+  id                   String   @id @default(cuid())
+  userId               String
+  restaurantId         String
+  orderId              String?  // Optional link to specific order
+  
+  // Ratings (1-5 scale)
+  overallRating        Int      // Required overall rating
+  foodQualityRating    Int?     // Food taste and quality
+  deliveryRating       Int?     // Delivery speed and condition
+  valueRating          Int?     // Value for money
+  sustainabilityRating Int?     // Eco-friendliness (packaging, rescue program)
+  
+  // Content
+  title                String?
+  comment              String?
+  images               String[] // URLs to review images
+  
+  // Rescue-specific
+  wasRescueOrder       Boolean  @default(false)
+  rescueExperience     String?  // Feedback on rescue experience
+  
+  // Moderation
+  isVerifiedPurchase   Boolean  @default(false)
+  isVisible            Boolean  @default(true)
+  
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  // Relations
+  user                 User       @relation(fields: [userId], references: [id])
+  restaurant           Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  // Response from restaurant
+  response             ReviewResponse?
+
+  @@unique([userId, restaurantId, orderId])
+  @@index([restaurantId])
+  @@index([overallRating])
+  @@map("reviews")
+}
+
+model ReviewResponse {
+  id        String   @id @default(cuid())
+  reviewId  String   @unique
+  message   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  review Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+
+  @@map("review_responses")
+}
+
+// =============================================================================
+// ADDRESSES
+// =============================================================================
+
+model Address {
+  id        String   @id @default(cuid())
+  userId    String
+  
+  label     String   // "Home", "Work", "Other"
+  street    String
+  apartment String?
+  city      String
+  state     String
+  zipCode   String
+  country   String   @default("USA")
+  latitude  Float
+  longitude Float
+  
+  isDefault Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("addresses")
+}
+
+// =============================================================================
+// NOTIFICATIONS
+// =============================================================================
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  message   String
+  data      Json?            // Additional data (order ID, etc.)
+  isRead    Boolean          @default(false)
+  region    String?          // City/region this notification pertains to
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+enum NotificationType {
+  ORDER_UPDATE
+  RESCUE_AVAILABLE      // New rescue items nearby
+  RESCUE_EXPIRING       // Claimed rescue item pickup reminder
+  PROMO
+  SYSTEM
+  REVIEW_REQUEST
+}
+
+// =============================================================================
+// FAVORITES SYSTEM
+// =============================================================================
+
+model Favorite {
+  id           String   @id @default(cuid())
+  userId       String
+  restaurantId String
+  createdAt    DateTime @default(now())
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, restaurantId])
+}
+
+// =============================================================================
+// MODIFICATION REQUESTS (Change Request System)
+// =============================================================================
+
+model ModificationRequest {
+  id              String             @id @default(cuid())
+  restaurantId    String
+  type            ModificationType
+  
+  data            Json               // Stores the new proposed values
+  originalData    Json?              // Stores the old values (for Diff view)
+  
+  status          ModificationStatus @default(PENDING)
+  
+  // Admin Routing & Workflow
+  targetCity      String             // To route to the correct admin
+  assignedAdminId String?            // If the restaurant chose a specific admin
+  adminNote       String?            // For rejection reasons or feedback
+  adminComment    String?            // Keeping for backward compat if needed, or alias adminNote
+  
+  relatedMenuItemId String?        // If this request is for a specific menu item
+
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  restaurant      Restaurant         @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId])
+  @@index([status])
+  @@index([targetCity])
+  @@index([assignedAdminId])
+  @@map("modification_requests")
+}
+
+enum ModificationType {
+  INFO_UPDATE
+  MENU_UPDATE
+  NEW_MENU_ITEM
+}
+
+enum ModificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CHANGES_REQUESTED
+}
+
+// =============================================================================
+// SUPPORT TICKET SYSTEM (In-App)
+// =============================================================================
+
+model SupportTicket {
+  id          String         @id @default(cuid())
+  userId      String
+  subject     String
+  status      TicketStatus   @default(OPEN)
+  priority    TicketPriority @default(MEDIUM)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  closedAt    DateTime?
+  orderId     String?
+  region      String?        // City/region for routing to correct admin
+
+  // Relations
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order    Order?          @relation(fields: [orderId], references: [id])
+  messages TicketMessage[]
+
+  @@index([userId])
+  @@index([orderId])
+  @@index([status])
+  @@index([priority])
+  @@index([createdAt])
+  @@map("support_tickets")
+}
+
+model TicketMessage {
+  id          String   @id @default(cuid())
+  ticketId    String
+  senderId    String   // User ID (customer or admin)
+  content     String
+  isFromAdmin Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  sender User          @relation(fields: [senderId], references: [id])
+
+  @@index([ticketId])
+  @@index([senderId])
+  @@index([createdAt])
+  @@map("ticket_messages")
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+// =============================================================================
+// AUDIT LOGS (Security - Append-Only)
+// =============================================================================
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  action    String   // e.g., "user.banned", "restaurant.approved", "order.refunded"
+  adminId   String   // Admin who performed the action
+  targetId  String   // ID of the affected entity
+  targetType String  // e.g., "User", "Restaurant", "Order"
+  details   Json?    // Additional action details
+  ipAddress String?  // Admin's IP for security
+  createdAt DateTime @default(now())
+
+  // Relation to admin user
+  admin User @relation("AuditLogs", fields: [adminId], references: [id])
+
+  // Note: This table should be APPEND-ONLY (no updates/deletes in API)
+  @@index([adminId])
+  @@index([targetId])
+  @@index([targetType])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// =============================================================================
+// COUPONS & DISCOUNTS
+// =============================================================================
+
+model Coupon {
+  id             String       @id @default(cuid())
+  code           String       @unique
+  discountType   DiscountType
+  value          Float        // Percentage (0-100) or fixed amount
+  expirationDate DateTime
+  usageLimit     Int?         // Max number of uses (null = unlimited)
+  usedCount      Int          @default(0)
+  minOrderAmount Float?       // Minimum order amount to use coupon
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([code])
+  @@index([isActive])
+  @@index([expirationDate])
+  @@map("coupons")
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+// =============================================================================
+// OFFERS & PROMOTIONS
+// =============================================================================
+
+model Offer {
+  id                 String     @id @default(cuid())
+  restaurantId       String?
+  menuItemId         String?
+  title              String
+  description        String?
+  discountPercentage Float      // 0-100
+  startDate          DateTime
+  endDate            DateTime
+  isActive           Boolean    @default(true)
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  // Relations
+  restaurant Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menuItem   MenuItem?   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId])
+  @@index([menuItemId])
+  @@index([isActive])
+  @@index([startDate, endDate])
+  @@map("offers")
+}
+
+
+// SupportConversation model removed — consolidated into SupportTicket + TicketMessage
+
+// =============================================================================
+// ORDER GROUPS (Multi-Restaurant Checkout)
+// =============================================================================
+
+model OrderGroup {
+  id          String   @id @default(cuid())
+  customerId  String
+  totalAmount Float
+  status      OrderStatus @default(PENDING)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  customer    User     @relation("CustomerOrderGroups", fields: [customerId], references: [id])
+  orders      Order[]
+  
+  @@index([customerId])
+  @@map("order_groups")
+}

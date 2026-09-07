@@ -1,0 +1,40 @@
+# Docker Compose for RePlate - PostgreSQL Database
+# Run with: docker-compose up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: replate-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: replate
+      POSTGRES_PASSWORD: replate_secret_2024
+      POSTGRES_DB: replate
+    ports:
+      - "5432:5432"
+    volumes:
+      - replate_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U replate -d replate"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Optional: pgAdmin for database management UI
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: replate-pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@replate.com
+      PGADMIN_DEFAULT_PASSWORD: admin123
+    ports:
+      - "5050:80"
+    depends_on:
+      - postgres
+    volumes:
+      - replate_pgadmin_data:/var/lib/pgadmin
+
+volumes:
+  replate_postgres_data:
+  replate_pgadmin_data:

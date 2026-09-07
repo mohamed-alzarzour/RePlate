@@ -1,0 +1,8 @@
+      {showUserModal && selectedUser && (
+        <UserDetailsModal
+          user={selectedUser}
+          isOpen={showUserModal}
+          onClose={() => setShowUserModal(false)}
+          onUpdate={() => fetchData(activeTab)}
+        />
+      )}
