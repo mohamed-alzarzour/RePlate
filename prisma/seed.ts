@@ -340,10 +340,31 @@ async function main() {
     },
   });
 
-  console.log(`  ✓ ${globalAdmin.email} (Global)`);
-  console.log(`  ✓ ${adminKarabuk1.email} (Karabük, Bolu)`);
-  console.log(`  ✓ ${adminKarabuk2.email} (Karabük)`);
-  console.log(`  ✓ ${adminKastamonu.email} (Kastamonu)\n`);
+  const globalAdmin2 = await prisma.user.create({
+    data: {
+      name: 'Selim Demir',
+      surname: 'Demir',
+      email: 'superadmin2@replate.com',
+      phone: '+90 555 210 3405',
+      employeeNumber: 'ADM-2026-005',
+      department: 'Executive Governance',
+      jobTitle: 'Super Administrator (Trust & Policy)',
+      adminTier: 'GLOBAL',
+      adminScopeRegion: null,
+      supervisorId: null,
+      adminNotes: 'Second Global Super Admin for direct admin escalation selection.',
+      passwordHash,
+      role: 'ADMIN',
+      emailVerified: true,
+      adminJurisdiction: [],
+    },
+  });
+
+  console.log(`  ✓ ${globalAdmin.email} (Super Admin · Global)`);
+  console.log(`  ✓ ${globalAdmin2.email} (Super Admin · Global)`);
+  console.log(`  ✓ ${adminKarabuk1.email} (Regional Admin · Turkey + Direct: Karabük, Bolu)`);
+  console.log(`  ✓ ${adminKarabuk2.email} (City Admin · Karabük)`);
+  console.log(`  ✓ ${adminKastamonu.email} (City Admin · Kastamonu)\n`);
 
   // =====================================================
   // COURIERS
@@ -960,6 +981,7 @@ async function main() {
   await prisma.supportTicket.create({
     data: {
       userId: customers.Karabük[0].id,
+      channel: 'CUSTOMER_SUPPORT',
       subject: 'Where is my order?',
       status: 'OPEN',
       priority: 'HIGH',
@@ -978,6 +1000,7 @@ async function main() {
   await prisma.supportTicket.create({
     data: {
       userId: customers.Kastamonu[1].id,
+      channel: 'CUSTOMER_SUPPORT',
       subject: 'Payment confirmation question',
       status: 'OPEN',
       priority: 'MEDIUM',
@@ -987,6 +1010,47 @@ async function main() {
           senderId: customers.Kastamonu[1].id,
           content: 'Could you confirm my invoice receipt for my last order?',
           isFromAdmin: false,
+        },
+      },
+    },
+  });
+
+  // Sample Targeted Admin-to-Admin Support Tickets
+  await prisma.supportTicket.create({
+    data: {
+      userId: adminKarabuk2.id,
+      targetAdminId: adminKarabuk1.id,
+      channel: 'ADMIN_INTERNAL',
+      subject: 'Karabük weekend courier staffing approval',
+      status: 'OPEN',
+      priority: 'HIGH',
+      region: 'Karabük',
+      messages: {
+        create: {
+          senderId: adminKarabuk2.id,
+          content:
+            'Hi! Demand in Karabük surged 30% this week. Can we approve onboarding 3 extra couriers for our city?',
+          isFromAdmin: true,
+        },
+      },
+    },
+  });
+
+  await prisma.supportTicket.create({
+    data: {
+      userId: adminKarabuk1.id,
+      targetAdminId: globalAdmin.id,
+      channel: 'ADMIN_INTERNAL',
+      subject: 'Request to add a new City Admin for Bolu',
+      status: 'OPEN',
+      priority: 'MEDIUM',
+      region: 'Turkey',
+      messages: {
+        create: {
+          senderId: adminKarabuk1.id,
+          content:
+            'Hello Super Admin, Bolu order volume is growing steadily. Could you create a dedicated City Admin under Turkey region for Bolu?',
+          isFromAdmin: true,
         },
       },
     },
@@ -1021,7 +1085,7 @@ async function main() {
         title: 'New Restaurant Pending Approval',
         message: 'Yeni Lezzet in Karabük is awaiting your review.',
         region: 'Karabük',
-        data: { url: '/admin?tab=pending' },
+        data: { url: '/admin/restaurants' },
       },
       {
         userId: customers.Karabük[0].id,
@@ -1045,8 +1109,9 @@ async function main() {
   });
 
   console.log('🎉 SEED COMPLETE! All demo accounts use password: password123');
-  console.log('   Global Admin:   admin@replate.com');
-  console.log('   Regional Admin: admin.karabuk@replate.com / admin.kastamonu@replate.com');
+  console.log('   Super Admins:   admin@replate.com / superadmin2@replate.com');
+  console.log('   Regional Admin: admin.karabuk@replate.com (Turkey + Direct: Karabük, Bolu)');
+  console.log('   City Admins:    admin.elif@replate.com (Karabük) / admin.kastamonu@replate.com (Kastamonu)');
   console.log('   Couriers:       courier1@replate.com / courier2@replate.com');
   console.log('   Partners:       partner1@replate.com .. partner7@replate.com');
   console.log('   Customers:      ali@customer.com / fatma@customer.com / zeynep@customer.com');
