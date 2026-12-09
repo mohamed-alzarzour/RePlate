@@ -24,6 +24,7 @@ import { MenuManagement } from '@/presentation/components/features/restaurant/Me
 import { RestaurantSettings } from '@/presentation/components/features/restaurant/RestaurantSettings';
 
 import { OrdersManagement } from '@/presentation/components/features/restaurant/OrdersManagement';
+import { RescuePickupVerifier } from '@/presentation/components/features/restaurant/RescuePickupVerifier';
 import { RestaurantAnalytics } from '@/presentation/components/features/restaurant/RestaurantAnalytics';
 import { RestaurantTasks } from '@/presentation/components/features/restaurant/RestaurantTasks';
 import { BarChart3 } from 'lucide-react';
@@ -338,7 +339,10 @@ export function RestaurantDashboardClient({ userId }: RestaurantDashboardClientP
               <RestaurantTasks />
             )}
             {activeTab === 'orders' && (
-              <OrdersManagement restaurantId={restaurant?.id} />
+              <div>
+                <RescuePickupVerifier restaurantId={restaurant?.id} />
+                <OrdersManagement restaurantId={restaurant?.id} />
+              </div>
             )}
             {activeTab === 'menu' && (
               <MenuManagement 
