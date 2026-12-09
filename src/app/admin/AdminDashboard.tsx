@@ -634,12 +634,12 @@ export default function AdminDashboard() {
 
                 {/* Platform Charts */}
                 <div className="grid lg:grid-cols-3 gap-6">
-                  <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
+                  <div className="lg:col-span-2 min-w-0 bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
                     <h3 className="font-bold text-gray-900 mb-4">
                       14-Day Platform Revenue Trend (₺)
                     </h3>
-                    <div className="h-64 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
+                    <div className="h-64 w-full min-w-0">
+                      <ResponsiveContainer width="100%" height={256} minWidth={0}>
                         <AreaChart data={stats.trend || []}>
                           <defs>
                             <linearGradient id="adminRev" x1="0" y1="0" x2="0" y2="1">
@@ -669,15 +669,15 @@ export default function AdminDashboard() {
                     </div>
                   </div>
 
-                  <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
+                  <div className="min-w-0 bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
                     <h3 className="font-bold text-gray-900 mb-4">Regional Breakdown (14d)</h3>
                     {(stats.regionalBreakdown || []).length === 0 ? (
                       <p className="text-sm text-gray-400 py-16 text-center">
                         No recent regional orders yet
                       </p>
                     ) : (
-                      <div className="h-64 w-full">
-                        <ResponsiveContainer width="100%" height="100%">
+                      <div className="h-64 w-full min-w-0">
+                        <ResponsiveContainer width="100%" height={256} minWidth={0}>
                           <BarChart data={stats.regionalBreakdown || []} layout="vertical">
                             <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#E5E7EB" />
                             <XAxis type="number" tick={{ fontSize: 11 }} />

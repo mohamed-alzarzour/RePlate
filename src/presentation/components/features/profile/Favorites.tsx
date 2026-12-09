@@ -19,7 +19,7 @@ interface FavoriteRestaurant {
   deliveryFee: number;
   cuisineTypes: string[];
   priceLevel: number;
-  distance: number;
+  distance?: number | null;
   isOpen: boolean;
   hasRescueDeals: boolean;
   addedAt: Date;
@@ -97,12 +97,15 @@ function FavoriteCard({ restaurant, onRemove }: FavoriteCardProps) {
             <h3 className="font-bold text-gray-900">{restaurant.name}</h3>
             <div className="flex items-center gap-1 bg-green-50 px-2 py-0.5 rounded-full flex-shrink-0">
               <Star className="w-3.5 h-3.5 text-green-600 fill-green-600" />
-              <span className="text-sm font-semibold text-green-700">{restaurant.rating.toFixed(1)}</span>
+              <span className="text-sm font-semibold text-green-700">
+                {(restaurant.rating ?? 0).toFixed(1)}
+              </span>
             </div>
           </div>
           
           <p className="text-sm text-gray-500 truncate mb-3">
-            {restaurant.cuisineTypes.join(' • ')} • {'₺'.repeat(restaurant.priceLevel)}
+            {(Array.isArray(restaurant.cuisineTypes) ? restaurant.cuisineTypes : []).join(' • ')} •{' '}
+            {'₺'.repeat(Math.max(1, Math.min(4, Math.round(restaurant.priceLevel || 2))))}
           </p>
 
           <div className="flex items-center justify-between text-sm">
@@ -111,15 +114,20 @@ function FavoriteCard({ restaurant, onRemove }: FavoriteCardProps) {
                 <Clock className="w-4 h-4" />
                 <span>{restaurant.deliveryTimeMin}-{restaurant.deliveryTimeMax} min</span>
               </div>
-              <div className="flex items-center gap-1 text-gray-600">
-                <MapPin className="w-4 h-4" />
-                <span>{restaurant.distance.toFixed(1)} km</span>
-              </div>
+              {typeof restaurant.distance === 'number' && Number.isFinite(restaurant.distance) && (
+                <div className="flex items-center gap-1 text-gray-600">
+                  <MapPin className="w-4 h-4" />
+                  <span>{restaurant.distance.toFixed(1)} km</span>
+                </div>
+              )}
             </div>
           </div>
 
           <p className="text-xs text-gray-400 mt-3">
-            Added {restaurant.addedAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+            Added{' '}
+            {restaurant.addedAt instanceof Date && !Number.isNaN(restaurant.addedAt.getTime())
+              ? restaurant.addedAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+              : 'recently'}
           </p>
         </div>
       </Link>

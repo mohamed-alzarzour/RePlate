@@ -156,18 +156,50 @@ export const getRestaurantBySlug = unstable_cache(
 
     if (!restaurant) return null;
 
-    const availableRescueItems = restaurant.nightlyRescueItems.filter(
-      (item) => item.quantityAvailable - item.quantityClaimed > 0
-    );
+    const availableRescueItems = restaurant.nightlyRescueItems
+      .filter((item) => item.quantityAvailable - item.quantityClaimed > 0)
+      .map((item) => ({
+        ...item,
+        listingDate: item.listingDate.toISOString(),
+        listingStartTime: item.listingStartTime.toISOString(),
+        listingEndTime: item.listingEndTime.toISOString(),
+        pickupWindowStart: item.pickupWindowStart.toISOString(),
+        pickupWindowEnd: item.pickupWindowEnd.toISOString(),
+        createdAt: item.createdAt.toISOString(),
+        updatedAt: item.updatedAt.toISOString(),
+      }));
+    const serializedOffers = restaurant.offers.map((offer) => ({
+      ...offer,
+      startDate: offer.startDate.toISOString(),
+      endDate: offer.endDate.toISOString(),
+      createdAt: offer.createdAt.toISOString(),
+      updatedAt: offer.updatedAt.toISOString(),
+    }));
+    const serializedReviews = restaurant.reviews.map((review) => ({
+      ...review,
+      createdAt: review.createdAt.toISOString(),
+      updatedAt: review.updatedAt.toISOString(),
+      response: review.response
+        ? {
+            ...review.response,
+            createdAt: review.response.createdAt.toISOString(),
+            updatedAt: review.response.updatedAt.toISOString(),
+          }
+        : null,
+    }));
     const categories = groupMenuItemsByCategory(restaurant.menuItems);
 
     return {
       ...restaurant,
+      createdAt: restaurant.createdAt.toISOString(),
+      updatedAt: restaurant.updatedAt.toISOString(),
+      offers: serializedOffers,
+      reviews: serializedReviews,
       nightlyRescueItems: availableRescueItems,
       categories,
     };
   },
-  ['restaurant-data-v2'],
+  ['restaurant-data-v3'],
   {
     revalidate: 120, // 2 minutes
     tags: [CACHE_TAGS.RESTAURANT_MENU, CACHE_TAGS.RESTAURANTS],

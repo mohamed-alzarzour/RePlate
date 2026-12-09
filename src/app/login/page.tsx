@@ -200,7 +200,7 @@ export default function LoginPage() {
               alt="RePlate Logo"
               width={160}
               height={42}
-              className="h-10 w-auto"
+              style={{ width: 'auto', height: '40px' }}
               unoptimized
             />
           </Link>

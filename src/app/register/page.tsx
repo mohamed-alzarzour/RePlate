@@ -35,7 +35,7 @@ export default function RegisterPage() {
         {/* Logo */}
         <div className="text-center mb-8">
           <Link href="/" className="inline-flex items-center">
-            <Image src="/logos/logo_RePlate.png" alt="RePlate Logo" width={160} height={42} className="h-10 w-auto" unoptimized />
+            <Image src="/logos/logo_RePlate.png" alt="RePlate Logo" width={160} height={42} style={{ width: 'auto', height: '40px' }} unoptimized />
           </Link>
           <p className="text-muted-foreground mt-2">Join the food rescue movement!</p>
         </div>

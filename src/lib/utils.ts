@@ -29,6 +29,35 @@ export function formatCurrency(amount: number, currency: string = 'TRY'): string
 }
 
 /**
+ * Safely convert a Date instance, ISO date string (e.g. from Next.js unstable_cache JSON),
+ * or timestamp into a normalized ISO-8601 string without throwing on already-serialized strings.
+ */
+export function toIsoString(
+  value: Date | string | number | null | undefined,
+  fallback?: string
+): string {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime())
+      ? (fallback ?? new Date().toISOString())
+      : value.toISOString();
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+    return fallback ?? new Date().toISOString();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+  return fallback ?? new Date().toISOString();
+}
+
+/**
  * Format a date to a human-readable string
  */
 export function formatDate(date: Date | string, options?: Intl.DateTimeFormatOptions): string {

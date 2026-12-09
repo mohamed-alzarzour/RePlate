@@ -132,7 +132,7 @@ export function Navbar({ user }: NavbarProps) {
                   alt="RePlate Logo"
                   width={120}
                   height={32}
-                  className="h-8 w-auto"
+                  style={{ width: 'auto', height: '32px' }}
                   unoptimized
                 />
               </Link>

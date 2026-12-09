@@ -260,10 +260,10 @@ export function RestaurantAnalytics({ restaurantId }: RestaurantAnalyticsProps =
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+        <div className="lg:col-span-2 min-w-0 bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
           <h3 className="text-lg font-bold text-gray-900 mb-6">Gross Sales vs. Net Payout Trend</h3>
-          <div className="h-80 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="h-80 w-full min-w-0">
+            <ResponsiveContainer width="100%" height={320} minWidth={0}>
               <AreaChart data={data.trend}>
                 <defs>
                   <linearGradient id="colorGross" x1="0" y1="0" x2="0" y2="1">
@@ -326,8 +326,8 @@ export function RestaurantAnalytics({ restaurantId }: RestaurantAnalyticsProps =
           <h3 className="text-lg font-bold text-gray-900 mb-2 w-full text-left">
             Rescue Sell-Through
           </h3>
-          <div className="h-64 w-full relative">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="h-64 w-full min-w-0 relative">
+            <ResponsiveContainer width="100%" height={256} minWidth={0}>
               <PieChart>
                 <Pie
                   data={[
@@ -369,8 +369,8 @@ export function RestaurantAnalytics({ restaurantId }: RestaurantAnalyticsProps =
             Avg Kitchen Prep: {data.avgPrepTime} min
           </span>
         </div>
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
+        <div className="h-64 w-full min-w-0">
+          <ResponsiveContainer width="100%" height={256} minWidth={0}>
             <BarChart data={data.peakTimes}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
               <XAxis dataKey="hour" axisLine={false} tickLine={false} tick={{ fontSize: 10 }} interval={2} />

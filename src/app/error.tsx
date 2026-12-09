@@ -12,7 +12,11 @@ export default function AppError({
   reset: () => void;
 }) {
   useEffect(() => {
-    console.error('[RePlate Error Boundary]', error.digest || error.name);
+    console.error(
+      '[RePlate Error Boundary]',
+      error.digest || error.name,
+      process.env.NODE_ENV !== 'production' ? error.message : ''
+    );
   }, [error]);
 
   return (

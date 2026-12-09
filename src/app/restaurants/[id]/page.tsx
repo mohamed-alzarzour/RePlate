@@ -4,6 +4,7 @@ import { RestaurantPageClient, type RestaurantPageData } from './RestaurantPageC
 import { getRestaurantBySlug } from '@/lib/data/cached-data';
 import { isRestaurantOpenNow } from '@/lib/search-params';
 import { buildRestaurantJsonLd, serializeJsonLd } from '@/lib/seo';
+import { toIsoString } from '@/lib/utils';
 
 interface PageProps {
   params: Promise<{ id: string }>;
@@ -103,7 +104,7 @@ export default async function RestaurantPage({ params }: PageProps) {
       description: o.description,
       discountPercentage: o.discountPercentage,
       menuItemId: o.menuItemId,
-      endDate: o.endDate.toISOString(),
+      endDate: toIsoString(o.endDate),
     })),
     menuItems: restaurantData.categories.flatMap((cat) =>
       cat.items.map((item) => ({
@@ -144,7 +145,7 @@ export default async function RestaurantPage({ params }: PageProps) {
       discountedPrice: item.rescuePrice,
       imageUrl: item.menuItem.imageUrl || '/images/placeholder-food.svg',
       quantity: Math.max(0, item.quantityAvailable - item.quantityClaimed),
-      expiresAt: item.listingEndTime.toISOString(),
+      expiresAt: toIsoString(item.listingEndTime),
     })),
   };
 
