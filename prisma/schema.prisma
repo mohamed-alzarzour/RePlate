@@ -59,9 +59,11 @@ model User {
   reviews           Review[]
   notifications     Notification[]
   rescueClaims      NightlyRescueClaim[]
-  favorites         Favorite[]
-  supportTickets    SupportTicket[]
-  ticketMessages    TicketMessage[]
+  favorites             Favorite[]
+  supportTickets        SupportTicket[]    @relation("CreatedSupportTickets")
+  targetedAdminTickets  SupportTicket[]    @relation("TargetedAdminTickets")
+  handledSupportTickets SupportTicket[]    @relation("HandledSupportTickets")
+  ticketMessages        TicketMessage[]
   auditLogs         AuditLog[]         @relation("AuditLogs")
   couponUsages      CouponUsage[]
 
@@ -918,29 +920,42 @@ enum ModificationStatus {
 // SUPPORT TICKET SYSTEM (In-App)
 // =============================================================================
 
-model SupportTicket {
-  id          String         @id @default(cuid())
-  userId      String
-  subject     String
-  status      TicketStatus   @default(OPEN)
-  priority    TicketPriority @default(MEDIUM)
-  createdAt   DateTime       @default(now())
-  updatedAt   DateTime       @updatedAt
+enum TicketChannel {
+  CUSTOMER_SUPPORT
+  ADMIN_INTERNAL
+}
 
-  closedAt    DateTime?
-  orderId     String?
-  region      String?        // City/region for routing to correct admin
+model SupportTicket {
+  id               String         @id @default(cuid())
+  userId           String
+  subject          String
+  channel          TicketChannel  @default(CUSTOMER_SUPPORT)
+  status           TicketStatus   @default(OPEN)
+  priority         TicketPriority @default(MEDIUM)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  closedAt         DateTime?
+  orderId          String?
+  region           String?        // City/region for routing to correct admin
+  targetAdminId    String?        // Specifically selected Regional or Super Admin for ADMIN_INTERNAL tickets
+  handledByAdminId String?        // Last City/Regional admin who handled/replied to a CUSTOMER_SUPPORT ticket
 
   // Relations
-  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  order    Order?          @relation(fields: [orderId], references: [id])
-  messages TicketMessage[]
+  user           User            @relation("CreatedSupportTickets", fields: [userId], references: [id], onDelete: Cascade)
+  targetAdmin    User?           @relation("TargetedAdminTickets", fields: [targetAdminId], references: [id], onDelete: SetNull)
+  handledByAdmin User?           @relation("HandledSupportTickets", fields: [handledByAdminId], references: [id], onDelete: SetNull)
+  order          Order?          @relation(fields: [orderId], references: [id])
+  messages       TicketMessage[]
 
   @@index([userId])
   @@index([orderId])
   @@index([status])
   @@index([priority])
   @@index([createdAt])
+  @@index([channel, targetAdminId])
+  @@index([channel, region])
+  @@index([handledByAdminId])
   @@map("support_tickets")
 }
 
