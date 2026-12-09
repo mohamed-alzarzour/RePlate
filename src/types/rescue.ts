@@ -4,7 +4,10 @@ export interface RescueItem {
   id: string;
   restaurantId: string;
   restaurantName: string;
+  restaurantSlug: string;
   restaurantImage: string;
+  restaurantDeliveryFee: number;
+  restaurantMinOrder: number;
   menuItemId: string;
   itemName: string;
   itemDescription: string;
@@ -20,6 +23,7 @@ export interface RescueItem {
   listingEndTime: string;
   timeRemainingMs: number;
   reason: RescueReason;
+  conditionNotes?: string | null;
   distance?: number;
 }
 
@@ -33,7 +37,23 @@ export interface RescueResponse {
   message?: string;
 }
 
-export type RescueReason = 
+export interface RescueImpactMetrics {
+  mealsRescued: number;
+  kgFoodSaved: number;
+  kgCo2Saved: number;
+  trySaved: number;
+}
+
+export interface RescueImpactResponse {
+  success: boolean;
+  platform: RescueImpactMetrics & {
+    participatingRestaurants: number;
+    activeListings: number;
+  };
+  personal: RescueImpactMetrics | null;
+}
+
+export type RescueReason =
   | 'END_OF_DAY'
   | 'OVERPRODUCTION'
   | 'EVENT_CANCELLATION'

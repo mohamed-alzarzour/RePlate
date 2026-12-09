@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { normalizeEmail } from '@/lib/security';
+import { computeRescueImpact } from '@/lib/rescue-utils';
 
 function calculateAge(birthDate: Date | null | string): number | null {
   if (!birthDate) return null;
@@ -46,20 +47,45 @@ export async function GET() {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
-    const [totalOrders, rescueOrders, savings, favoritesCount, addressesCount] = await Promise.all([
-      prisma.order.count({
-        where: { customerId: session.user.id, status: 'DELIVERED' },
-      }),
-      prisma.order.count({
-        where: { customerId: session.user.id, status: 'DELIVERED', isRescueOrder: true },
-      }),
-      prisma.order.aggregate({
-        where: { customerId: session.user.id, status: 'DELIVERED' },
-        _sum: { discount: true },
-      }),
-      prisma.favorite.count({ where: { userId: session.user.id } }),
-      prisma.address.count({ where: { userId: session.user.id, isActive: true } }),
-    ]);
+    const [totalOrders, rescueOrders, savings, favoritesCount, addressesCount, rescueClaims] =
+      await Promise.all([
+        prisma.order.count({
+          where: { customerId: session.user.id, status: 'DELIVERED' },
+        }),
+        prisma.order.count({
+          where: { customerId: session.user.id, status: 'DELIVERED', isRescueOrder: true },
+        }),
+        prisma.order.aggregate({
+          where: { customerId: session.user.id, status: 'DELIVERED' },
+          _sum: { discount: true },
+        }),
+        prisma.favorite.count({ where: { userId: session.user.id } }),
+        prisma.address.count({ where: { userId: session.user.id, isActive: true } }),
+        prisma.nightlyRescueClaim.findMany({
+          where: { userId: session.user.id, status: { in: ['CONFIRMED', 'PICKED_UP'] } },
+          select: {
+            quantity: true,
+            rescueItem: {
+              select: {
+                originalPrice: true,
+                rescuePrice: true,
+                estimatedWasteSaved: true,
+                estimatedCO2Saved: true,
+              },
+            },
+          },
+        }),
+      ]);
+
+    const rescueImpact = computeRescueImpact(
+      rescueClaims.map((c) => ({
+        quantity: c.quantity,
+        originalPrice: c.rescueItem.originalPrice,
+        rescuePrice: c.rescueItem.rescuePrice,
+        estimatedWasteSaved: c.rescueItem.estimatedWasteSaved,
+        estimatedCO2Saved: c.rescueItem.estimatedCO2Saved,
+      }))
+    );
 
     return NextResponse.json({
       user: {
@@ -70,8 +96,12 @@ export async function GET() {
           totalOrders,
           favorites: favoritesCount,
           addresses: addressesCount,
-          rescueOrders,
-          savedAmount: savings._sum.discount || 0,
+          rescueOrders: Math.max(rescueOrders, rescueImpact.mealsRescued),
+          savedAmount:
+            Math.round(((savings._sum.discount || 0) + rescueImpact.trySaved) * 100) / 100,
+          mealsRescued: rescueImpact.mealsRescued,
+          kgFoodSaved: rescueImpact.kgFoodSaved,
+          kgCo2Saved: rescueImpact.kgCo2Saved,
         },
       },
     });
