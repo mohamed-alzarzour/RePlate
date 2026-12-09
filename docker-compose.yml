@@ -1,5 +1,6 @@
-# Docker Compose for RePlate - PostgreSQL Database
-# Run with: docker-compose up -d
+# Production-parity Docker Compose stack for RePlate
+# Core services: docker compose up -d
+# With pgAdmin:  docker compose --profile tools up -d
 
 services:
   postgres:
@@ -7,34 +8,96 @@ services:
     container_name: replate-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: replate
-      POSTGRES_PASSWORD: replate_secret_2024
-      POSTGRES_DB: replate
+      POSTGRES_USER: ${POSTGRES_USER:-replate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-replate_secret_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-replate}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - replate_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U replate -d replate"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-replate} -d ${POSTGRES_DB:-replate}"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  # Optional: pgAdmin for database management UI
+  redis:
+    image: redis:7-alpine
+    container_name: replate-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - replate_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:-}
+        NEXT_PUBLIC_MAPBOX_TOKEN: ${NEXT_PUBLIC_MAPBOX_TOKEN:-}
+    container_name: replate-app
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-replate}:${POSTGRES_PASSWORD:-replate_secret_2026}@postgres:5432/${POSTGRES_DB:-replate}?schema=public
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set}
+      AUTH_URL: ${AUTH_URL:-http://localhost:3000}
+      AUTH_TRUST_HOST: "true"
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-RePlate <onboarding@resend.dev>}
+      UPLOADTHING_TOKEN: ${UPLOADTHING_TOKEN:-}
+      NEXT_PUBLIC_MAPBOX_TOKEN: ${NEXT_PUBLIC_MAPBOX_TOKEN:-}
+      CRON_SECRET: ${CRON_SECRET:-}
+      UPSTASH_REDIS_REST_URL: ${UPSTASH_REDIS_REST_URL:-}
+      UPSTASH_REDIS_REST_TOKEN: ${UPSTASH_REDIS_REST_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
   pgadmin:
     image: dpage/pgadmin4:latest
     container_name: replate-pgadmin
+    profiles: ["tools"]
     restart: unless-stopped
     environment:
-      PGADMIN_DEFAULT_EMAIL: admin@replate.com
-      PGADMIN_DEFAULT_PASSWORD: admin123
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@replate.tr}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-ChangeMeInDev2026!}
     ports:
-      - "5050:80"
+      - "127.0.0.1:5050:80"
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     volumes:
       - replate_pgadmin_data:/var/lib/pgadmin
 
 volumes:
   replate_postgres_data:
+  replate_redis_data:
   replate_pgadmin_data:
