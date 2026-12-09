@@ -1,15 +1,15 @@
-// Shopping Cart Page
+// Shopping Cart & Server-Verified Checkout Page
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import Image from 'next/image';
-import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  ShoppingBag, 
-  Plus, 
-  Minus, 
-  Trash2, 
-  ChevronLeft, 
+import { motion } from 'framer-motion';
+import {
+  ShoppingBag,
+  Plus,
+  Minus,
+  Trash2,
+  ChevronLeft,
   Store,
   CreditCard,
   Truck,
@@ -19,66 +19,196 @@ import {
   Check,
   MapPin,
   Leaf,
-  DollarSign
+  Tag,
+  Banknote,
+  X,
+  HeartHandshake,
+  PackageCheck,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCartStore } from '@/presentation/stores/cartStore';
+import { useCartStore, getCartItemUnitPrice } from '@/presentation/stores/cartStore';
+import { useAddressStore } from '@/presentation/stores/addressStore';
+import { AddressSelectionModal } from '@/presentation/components/features/address/AddressSelectionModal';
+import {
+  allocateCouponDiscountAcrossOrders,
+  calculateRestaurantOrderTotals,
+  validateMinimumOrder,
+} from '@/lib/checkout-calculator';
+
+interface AppliedCoupon {
+  code: string;
+  discountType: 'PERCENT' | 'FIXED';
+  value: number;
+  discountAmount: number;
+  minOrderAmount: number | null;
+}
+
+const TIP_PRESETS = [0, 10, 20, 30];
 
 export default function CartPage() {
   const router = useRouter();
-  const { items, updateQuantity, removeItem, clearCart } = useCartStore();
+  const { items, updateQuantity, removeItem, clearCart, getRestaurantGroups, _hasHydrated } =
+    useCartStore();
+  const { selectedAddress, fetchDefaultAddress } = useAddressStore();
+
+  const [deliveryType, setDeliveryType] = useState<'DELIVERY' | 'PICKUP'>('DELIVERY');
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CREDIT_CARD'>('CASH');
+  const [deliveryInstructions, setDeliveryInstructions] = useState('');
+  const [tip, setTip] = useState<number>(0);
+  const [customTipInput, setCustomTipInput] = useState('');
+  const [isCustomTip, setIsCustomTip] = useState(false);
+
+  // Coupon state
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
+
+  // Checkout state
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [checkoutSuccess, setCheckoutSuccess] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [orderNumbers, setOrderNumbers] = useState<string[]>([]);
+  const [orderIds, setOrderIds] = useState<string[]>([]);
+  const [pickupCodes, setPickupCodes] = useState<string[]>([]);
   const [showAddressModal, setShowAddressModal] = useState(false);
-  const [selectedAddress, setSelectedAddress] = useState({
-    id: '1',
-    label: 'Home',
-    address: 'Yenicami Mahallesi, 100. Yıl Caddesi No: 15, Karabük'
-  });
 
-  // Same addresses as SavedAddresses component
-  const savedAddresses = [
-    { id: '1', label: 'Home', address: 'Yenicami Mahallesi, 100. Yıl Caddesi No: 15, Karabük', isDefault: true },
-    { id: '2', label: 'Work', address: 'Üniversite Caddesi, Karabük Üniversitesi, Karabük', isDefault: false },
-  ];
+  useEffect(() => {
+    if (!selectedAddress) {
+      fetchDefaultAddress();
+    }
+  }, [selectedAddress, fetchDefaultAddress]);
 
-  // Group items by restaurant
-  const groupedItems = useMemo(() => {
-    const grouped: Record<string, {
-      restaurantId: string;
-      restaurantName: string;
-      items: typeof items;
-      subtotal: number;
-    }> = {};
+  const restaurantGroups = useMemo(() => {
+    if (!_hasHydrated) return [];
+    return getRestaurantGroups();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, _hasHydrated, getRestaurantGroups]);
 
-    items.forEach(item => {
-      if (!grouped[item.restaurantId]) {
-        grouped[item.restaurantId] = {
-          restaurantId: item.restaurantId,
-          restaurantName: item.name.split(' - ')[0] || 'Restaurant', // Fallback name
-          items: [],
-          subtotal: 0,
-        };
-      }
-      grouped[item.restaurantId].items.push(item);
-      grouped[item.restaurantId].subtotal += item.price * item.quantity;
+  const grandSubtotal = useMemo(
+    () =>
+      Math.round(restaurantGroups.reduce((sum, g) => sum + g.subtotal, 0) * 100) / 100,
+    [restaurantGroups]
+  );
+
+  // Recompute coupon discount cleanly if cart subtotal changes
+  const activeDiscountAmount = useMemo(() => {
+    if (!appliedCoupon) return 0;
+    if (appliedCoupon.minOrderAmount !== null && grandSubtotal < appliedCoupon.minOrderAmount) {
+      return 0;
+    }
+    if (appliedCoupon.discountType === 'PERCENT') {
+      return Math.round(grandSubtotal * (appliedCoupon.value / 100) * 100) / 100;
+    }
+    return Math.min(appliedCoupon.value, grandSubtotal);
+  }, [appliedCoupon, grandSubtotal]);
+
+  const effectiveTip = deliveryType === 'PICKUP' ? 0 : Math.max(0, tip);
+
+  // Compute exact cent-for-cent breakdown using the same calculator as POST /api/checkout
+  const pricingSummary = useMemo(() => {
+    const discountShares = allocateCouponDiscountAcrossOrders(
+      restaurantGroups.map((g) => g.subtotal),
+      activeDiscountAmount
+    );
+    const tipPerOrder =
+      restaurantGroups.length > 0
+        ? Math.round((effectiveTip / restaurantGroups.length) * 100) / 100
+        : 0;
+
+    const perRestaurant = restaurantGroups.map((group, idx) => {
+      const orderTip =
+        idx === 0
+          ? effectiveTip - tipPerOrder * (restaurantGroups.length - 1)
+          : tipPerOrder;
+      const breakdown = calculateRestaurantOrderTotals({
+        items: group.items.map((i) => ({
+          unitPrice: i.price,
+          optionsPriceAdd: (i.selectedOptions ?? []).reduce((s, o) => s + o.priceAdd, 0),
+          quantity: i.quantity,
+        })),
+        deliveryFee: group.deliveryFee,
+        deliveryType,
+        tip: orderTip,
+        discount: discountShares[idx] ?? 0,
+      });
+
+      const minOrderCheck = validateMinimumOrder({
+        subtotal: group.subtotal,
+        minimumOrderAmount: group.minimumOrder,
+        deliveryType,
+        isRescueOnly: group.isRescueOnly,
+      });
+
+      return { group, breakdown, minOrderCheck };
     });
 
-    return Object.values(grouped);
-  }, [items]);
+    const totals = perRestaurant.reduce(
+      (acc, entry) => ({
+        subtotal: Math.round((acc.subtotal + entry.breakdown.subtotal) * 100) / 100,
+        deliveryFee: Math.round((acc.deliveryFee + entry.breakdown.deliveryFee) * 100) / 100,
+        serviceFee: Math.round((acc.serviceFee + entry.breakdown.serviceFee) * 100) / 100,
+        tax: Math.round((acc.tax + entry.breakdown.tax) * 100) / 100,
+        tip: Math.round((acc.tip + entry.breakdown.tip) * 100) / 100,
+        discount: Math.round((acc.discount + entry.breakdown.discount) * 100) / 100,
+        total: Math.round((acc.total + entry.breakdown.total) * 100) / 100,
+      }),
+      { subtotal: 0, deliveryFee: 0, serviceFee: 0, tax: 0, tip: 0, discount: 0, total: 0 }
+    );
 
-  // Calculate totals
-  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const deliveryFee = groupedItems.length * 10; // ₺10 per restaurant
-  const serviceFee = subtotal * 0.05; // 5% service fee
-  const total = subtotal + deliveryFee + serviceFee;
+    const hasMinOrderFailure = perRestaurant.some((e) => !e.minOrderCheck.valid);
 
-  // Handle checkout
+    return { perRestaurant, totals, hasMinOrderFailure };
+  }, [restaurantGroups, activeDiscountAmount, effectiveTip, deliveryType]);
+
+  const handleApplyCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = couponInput.trim().toUpperCase();
+    if (!code) return;
+
+    setCouponError(null);
+    setIsValidatingCoupon(true);
+    try {
+      const res = await fetch('/api/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, cartTotal: grandSubtotal }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAppliedCoupon(null);
+        setCouponError(data.error || 'Invalid coupon code');
+        return;
+      }
+      setAppliedCoupon({
+        code: data.coupon.code,
+        discountType: data.coupon.discountType,
+        value: data.coupon.value,
+        discountAmount: data.coupon.discountAmount,
+        minOrderAmount: data.coupon.minOrderAmount ?? null,
+      });
+      setCouponInput('');
+    } catch {
+      setCouponError('Could not validate coupon right now.');
+    } finally {
+      setIsValidatingCoupon(false);
+    }
+  };
+
   const handleCheckout = async () => {
     if (items.length === 0) return;
+
+    if (deliveryType === 'DELIVERY' && !selectedAddress?.street) {
+      setCheckoutError('Please select a delivery address before placing your order.');
+      setShowAddressModal(true);
+      return;
+    }
+
+    if (pricingSummary.hasMinOrderFailure) {
+      setCheckoutError('One or more restaurants are below their minimum order amount.');
+      return;
+    }
 
     setIsCheckingOut(true);
     setCheckoutError(null);
@@ -88,29 +218,43 @@ export default function CartPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          items: items.map(item => ({
+          items: items.map((item) => ({
             menuItemId: item.menuItemId,
             restaurantId: item.restaurantId,
-            name: item.name,
-            price: item.price,
+            nightlyRescueItemId: item.nightlyRescueItemId || null,
             quantity: item.quantity,
-            specialInstructions: item.specialInstructions,
+            selectedChoiceIds: (item.selectedOptions ?? []).map((o) => o.choiceId),
+            specialInstructions: item.specialInstructions || null,
           })),
-          deliveryAddress: selectedAddress.address, // Use selected address
+          deliveryType,
+          deliveryAddress: deliveryType === 'DELIVERY' ? selectedAddress?.street : null,
+          deliveryApartment: deliveryType === 'DELIVERY' ? selectedAddress?.apartment || null : null,
+          deliveryCity: deliveryType === 'DELIVERY' ? selectedAddress?.city || null : null,
+          deliveryLatitude: deliveryType === 'DELIVERY' ? selectedAddress?.latitude ?? null : null,
+          deliveryLongitude: deliveryType === 'DELIVERY' ? selectedAddress?.longitude ?? null : null,
+          deliveryInstructions: deliveryInstructions.trim() || null,
+          paymentMethod,
+          couponCode: appliedCoupon?.code || null,
+          tip: effectiveTip,
         }),
       });
 
       const data = await response.json();
 
+      if (response.status === 401) {
+        router.push('/login?callbackUrl=/cart');
+        return;
+      }
+
       if (!response.ok) {
         throw new Error(data.error || 'Checkout failed');
       }
 
-      // Success - show confirmation
       setOrderNumbers(data.orderNumbers || []);
+      setOrderIds(data.orderIds || []);
+      setPickupCodes(data.pickupCodes || []);
       setCheckoutSuccess(true);
       clearCart();
-
     } catch (error) {
       console.error('Checkout error:', error);
       setCheckoutError(error instanceof Error ? error.message : 'Checkout failed');
@@ -119,38 +263,63 @@ export default function CartPage() {
     }
   };
 
-  // Success state
+  // Checkout Success View
   if (checkoutSuccess) {
+    const trackHref =
+      orderIds.length === 1 ? `/tracking/${orderIds[0]}` : '/profile/orders';
+
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
         <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
+          initial={{ opacity: 0, scale: 0.94 }}
           animate={{ opacity: 1, scale: 1 }}
           className="bg-white rounded-2xl shadow-xl p-8 max-w-md w-full text-center"
         >
-          <div className="w-20 h-20 bg-green-100 rounded-full mx-auto mb-6 flex items-center justify-center">
+          <div className="w-20 h-20 bg-green-100 rounded-full mx-auto mb-5 flex items-center justify-center">
             <Check className="w-10 h-10 text-green-600" />
           </div>
-          <h1 className="text-2xl font-bold text-gray-900 mb-2">Order Placed!</h1>
-          <p className="text-gray-500 mb-6">
-            {orderNumbers.length > 1 
-              ? `Your order has been split into ${orderNumbers.length} separate orders for faster delivery.`
-              : 'Your order is being prepared.'}
+          <h1 className="text-2xl font-bold text-gray-900 mb-2">Order Confirmed!</h1>
+          <p className="text-gray-500 text-sm mb-6">
+            {orderNumbers.length > 1
+              ? `Your basket has been split into ${orderNumbers.length} separate restaurant orders.`
+              : deliveryType === 'PICKUP'
+                ? 'Your pickup order has been sent to the restaurant.'
+                : 'Your order has been sent to the restaurant for preparation.'}
           </p>
-          
+
           {orderNumbers.length > 0 && (
-            <div className="bg-gray-50 rounded-xl p-4 mb-6">
-              <p className="text-sm text-gray-500 mb-2">Order Number(s):</p>
-              {orderNumbers.map((num, i) => (
-                <p key={i} className="font-mono text-lg font-bold text-gray-900">#{num}</p>
+            <div className="bg-gray-50 rounded-xl p-4 mb-4">
+              <p className="text-xs uppercase tracking-wide text-gray-500 font-semibold mb-1.5">
+                Order Reference{orderNumbers.length > 1 ? 's' : ''}
+              </p>
+              {orderNumbers.map((num) => (
+                <p key={num} className="font-mono text-base font-bold text-gray-900">
+                  #{num}
+                </p>
               ))}
+            </div>
+          )}
+
+          {pickupCodes.length > 0 && (
+            <div className="bg-orange-50 border border-orange-200 rounded-xl p-4 mb-6">
+              <p className="text-xs uppercase tracking-wide text-orange-700 font-semibold mb-1">
+                🌙 Nightly Rescue Pickup PIN
+              </p>
+              {pickupCodes.map((pin) => (
+                <p key={pin} className="font-mono text-2xl font-extrabold text-orange-700 tracking-wider">
+                  {pin}
+                </p>
+              ))}
+              <p className="text-xs text-orange-600 mt-1">
+                Show this code to restaurant staff when collecting your rescued meal.
+              </p>
             </div>
           )}
 
           <div className="flex flex-col gap-3">
             <Link
-              href="/profile/orders"
-              className="px-6 py-3 bg-green-500 text-white rounded-xl font-medium hover:bg-green-600 transition-colors"
+              href={trackHref}
+              className="px-6 py-3 bg-green-600 text-white rounded-xl font-semibold hover:bg-green-700 transition-colors"
             >
               Track Your Order
             </Link>
@@ -158,10 +327,19 @@ export default function CartPage() {
               href="/"
               className="px-6 py-3 bg-gray-100 text-gray-700 rounded-xl font-medium hover:bg-gray-200 transition-colors"
             >
-              Continue Shopping
+              Back to Home
             </Link>
           </div>
         </motion.div>
+      </div>
+    );
+  }
+
+  // Hydration loading state
+  if (!_hasHydrated) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+        <Loader2 className="w-8 h-8 text-green-600 animate-spin" />
       </div>
     );
   }
@@ -170,353 +348,599 @@ export default function CartPage() {
   if (items.length === 0) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-        <div className="text-center">
+        <div className="text-center max-w-sm">
           <div className="w-24 h-24 bg-gray-100 rounded-full mx-auto mb-6 flex items-center justify-center">
             <ShoppingBag className="w-12 h-12 text-gray-400" />
           </div>
-          <h1 className="text-2xl font-bold text-gray-900 mb-2">Your cart is empty</h1>
-          <p className="text-gray-500 mb-6">Add some delicious food to get started!</p>
-          <Link
-            href="/search"
-            className="inline-flex items-center gap-2 px-6 py-3 bg-green-500 text-white rounded-xl font-medium hover:bg-green-600 transition-colors"
-          >
-            Browse Restaurants
-          </Link>
+          <h1 className="text-2xl font-bold text-gray-900 mb-2">Your basket is empty</h1>
+          <p className="text-gray-500 mb-6">
+            Explore local restaurants or grab a discounted Nightly Rescue portion!
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Link
+              href="/search"
+              className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-green-600 text-white rounded-xl font-semibold hover:bg-green-700 transition-colors"
+            >
+              Browse Restaurants
+            </Link>
+            <Link
+              href="/rescue"
+              className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-orange-500 text-white rounded-xl font-semibold hover:bg-orange-600 transition-colors"
+            >
+              🌙 Rescue Deals
+            </Link>
+          </div>
         </div>
       </div>
     );
   }
 
+  const totalItemCount = items.reduce((s, i) => s + i.quantity, 0);
+
   return (
-    <div className="min-h-screen bg-gray-50">
-      {/* Header */}
-      <div className="bg-white border-b border-gray-100 sticky top-0 z-40">
-        <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center gap-4">
-            <button 
-              onClick={() => router.back()}
-              className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-            >
-              <ChevronLeft className="w-5 h-5 text-gray-600" />
-            </button>
-            <div>
-              <h1 className="text-xl font-bold text-gray-900">Your Cart</h1>
-              <p className="text-sm text-gray-500">{items.length} item(s)</p>
+    <div className="min-h-screen bg-gray-50 pb-16">
+      {/* Sticky Header positioned cleanly beneath Navbar (top-16) */}
+      <div className="bg-white border-b border-gray-100 sticky top-16 z-30">
+        <div className="container mx-auto px-4 py-3.5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                aria-label="Go back"
+                onClick={() => router.back()}
+                className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+              >
+                <ChevronLeft className="w-5 h-5 text-gray-600" />
+              </button>
+              <div>
+                <h1 className="text-xl font-bold text-gray-900">Your Basket</h1>
+                <p className="text-xs text-gray-500">
+                  {totalItemCount} item{totalItemCount > 1 ? 's' : ''} from {restaurantGroups.length}{' '}
+                  restaurant{restaurantGroups.length > 1 ? 's' : ''}
+                </p>
+              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={clearCart}
+              className="text-xs font-medium text-red-600 hover:bg-red-50 px-3 py-1.5 rounded-lg transition-colors"
+            >
+              Clear Basket
+            </button>
           </div>
         </div>
       </div>
 
       <div className="container mx-auto px-4 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Cart Items */}
+          {/* Left Column: Restaurant Groups & Cart Items */}
           <div className="lg:col-span-2 space-y-6">
-            {/* Multi-restaurant warning */}
-            {groupedItems.length > 1 && (
-              <motion.div
-                initial={{ opacity: 0, y: -10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3"
-              >
+            {restaurantGroups.length > 1 && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3">
                 <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-medium text-amber-800">Multiple Restaurants</p>
-                  <p className="text-sm text-amber-600">
-                    Your cart has items from {groupedItems.length} restaurants. 
-                    They will be processed as separate orders for faster delivery.
+                  <p className="font-semibold text-amber-900 text-sm">Multi-Restaurant Checkout</p>
+                  <p className="text-xs text-amber-700 mt-0.5">
+                    Your basket contains items from {restaurantGroups.length} restaurants. Each
+                    restaurant prepares and tracks its own order independently.
                   </p>
                 </div>
-              </motion.div>
+              </div>
             )}
 
-            {/* Items grouped by restaurant */}
-            {groupedItems.map((group, groupIndex) => (
-              <motion.div
-                key={group.restaurantId}
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: groupIndex * 0.1 }}
-                className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden"
-              >
-                {/* Restaurant Header */}
-                <div className="p-4 bg-gray-50 border-b border-gray-100 flex items-center gap-3">
-                  <div className="w-10 h-10 bg-green-100 rounded-lg flex items-center justify-center">
-                    <Store className="w-5 h-5 text-green-600" />
-                  </div>
-                  <div className="flex-1">
-                    <h3 className="font-bold text-gray-900">Order {groupIndex + 1}</h3>
-                    <p className="text-sm text-gray-500">Restaurant #{group.restaurantId.slice(0, 8)}</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm text-gray-500">Subtotal</p>
-                    <p className="font-bold text-gray-900">₺{group.subtotal.toFixed(2)}</p>
-                  </div>
-                </div>
+            {pricingSummary.perRestaurant.map(({ group, minOrderCheck }, groupIndex) => {
+              const progressPct =
+                group.minimumOrder > 0
+                  ? Math.min(100, Math.round((group.subtotal / group.minimumOrder) * 100))
+                  : 100;
 
-                {/* Items */}
-                <div className="divide-y divide-gray-100">
-                  {group.items.map((item) => (
-                    <div key={item.menuItemId} className="p-4 flex gap-4">
-                      {/* Item Image */}
-                      <div className="w-20 h-20 rounded-xl bg-gray-100 overflow-hidden flex-shrink-0 relative">
-                        {item.imageUrl ? (
-                          <Image 
-                            src={item.imageUrl} 
-                            alt={item.name}
-                            fill
-                            sizes="80px"
-                            className="object-cover"
-                            unoptimized
-                          />
+              return (
+                <motion.div
+                  key={group.restaurantId}
+                  initial={{ opacity: 0, y: 14 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: groupIndex * 0.06 }}
+                  className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden"
+                >
+                  {/* Restaurant Group Header */}
+                  <div className="p-4 bg-gray-50 border-b border-gray-100 flex items-center gap-3">
+                    <div className="w-10 h-10 bg-green-100 rounded-xl flex items-center justify-center flex-shrink-0">
+                      <Store className="w-5 h-5 text-green-600" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <h2 className="font-bold text-gray-900 truncate">{group.restaurantName}</h2>
+                      <p className="text-xs text-gray-500">
+                        {deliveryType === 'PICKUP'
+                          ? 'Self Pickup (₺0 delivery fee)'
+                          : group.deliveryFee === 0
+                            ? 'Free delivery'
+                            : `Delivery fee: ₺${group.deliveryFee.toFixed(2)}`}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-xs text-gray-500">Subtotal</p>
+                      <p className="font-bold text-gray-900">₺{group.subtotal.toFixed(2)}</p>
+                    </div>
+                  </div>
+
+                  {/* Minimum Order Progress Bar (for regular delivery orders) */}
+                  {deliveryType === 'DELIVERY' && !group.isRescueOnly && group.minimumOrder > 0 && (
+                    <div
+                      className={`px-4 py-2.5 border-b text-xs ${
+                        minOrderCheck.valid
+                          ? 'bg-green-50/70 border-green-100 text-green-700'
+                          : 'bg-amber-50 border-amber-100 text-amber-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1.5 font-medium">
+                        {minOrderCheck.valid ? (
+                          <span className="flex items-center gap-1">
+                            <Check className="w-3.5 h-3.5" /> Minimum order reached (₺
+                            {group.minimumOrder.toFixed(2)})
+                          </span>
                         ) : (
-                          <div className="w-full h-full flex items-center justify-center">
-                            <Leaf className="w-8 h-8 text-gray-300" />
-                          </div>
+                          <span>
+                            Add <strong>₺{minOrderCheck.shortfall.toFixed(2)}</strong> more to reach
+                            minimum order (₺{group.minimumOrder.toFixed(2)})
+                          </span>
                         )}
+                        <span>{progressPct}%</span>
                       </div>
-
-                      {/* Item Details */}
-                      <div className="flex-1">
-                        <h4 className="font-medium text-gray-900">{item.name}</h4>
-                        <p className="text-green-600 font-bold mt-1">₺{item.price.toFixed(2)}</p>
-                        {item.specialInstructions && (
-                          <p className="text-xs text-gray-500 mt-1">Note: {item.specialInstructions}</p>
-                        )}
-                      </div>
-
-                      {/* Quantity Controls */}
-                      <div className="flex flex-col items-end gap-2">
-                        <button
-                          onClick={() => removeItem(item.menuItemId)}
-                          className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                        <div className="flex items-center gap-2 bg-gray-100 rounded-lg">
-                          <button
-                            onClick={() => updateQuantity(item.menuItemId, item.quantity - 1)}
-                            className="p-2 hover:bg-gray-200 rounded-lg transition-colors"
-                          >
-                            <Minus className="w-4 h-4" />
-                          </button>
-                          <span className="w-8 text-center font-medium">{item.quantity}</span>
-                          <button
-                            onClick={() => updateQuantity(item.menuItemId, item.quantity + 1)}
-                            className="p-2 hover:bg-gray-200 rounded-lg transition-colors"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
-                        </div>
+                      <div className="h-1.5 bg-white/80 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            minOrderCheck.valid ? 'bg-green-500' : 'bg-amber-500'
+                          }`}
+                          style={{ width: `${progressPct}%` }}
+                        />
                       </div>
                     </div>
-                  ))}
-                </div>
-              </motion.div>
-            ))}
-          </div>
+                  )}
 
-          {/* Order Summary */}
-          <div className="lg:col-span-1">
-            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 sticky top-24">
-              <h3 className="text-lg font-bold text-gray-900 mb-4">Order Summary</h3>
+                  {/* Line Items */}
+                  <div className="divide-y divide-gray-100">
+                    {group.items.map((item) => {
+                      const unitPrice = getCartItemUnitPrice(item);
+                      const atMax =
+                        typeof item.maxQuantity === 'number' && item.quantity >= item.maxQuantity;
 
-              {/* Delivery Address */}
-              <div className="mb-6 relative">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-sm text-gray-500">Deliver to</span>
-                  <button 
-                    onClick={() => setShowAddressModal(true)}
-                    className="text-sm text-green-600 font-medium hover:text-green-700"
-                  >
-                    Change
-                  </button>
-                </div>
-                <div className="flex items-start gap-2 p-3 bg-gray-50 rounded-xl">
-                  <MapPin className="w-4 h-4 text-gray-400 mt-0.5" />
-                  <div>
-                    <p className="font-medium text-gray-900 text-sm">{selectedAddress.label}</p>
-                    <p className="text-xs text-gray-500">{selectedAddress.address}</p>
-                  </div>
-                </div>
+                      return (
+                        <div key={item.lineKey} className="p-4 flex gap-4">
+                          <div className="w-20 h-20 rounded-xl bg-gray-100 overflow-hidden flex-shrink-0 relative">
+                            {item.imageUrl ? (
+                              <Image
+                                src={item.imageUrl}
+                                alt={item.name}
+                                fill
+                                sizes="80px"
+                                className="object-cover"
+                                unoptimized
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center">
+                                <Leaf className="w-8 h-8 text-gray-300" />
+                              </div>
+                            )}
+                          </div>
 
-                {/* Address Selection Modal */}
-                <AnimatePresence>
-                  {showAddressModal && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 10 }}
-                      className="absolute z-10 mt-2 w-full bg-white rounded-xl shadow-lg border border-gray-200 p-3"
-                    >
-                      <p className="text-sm font-medium text-gray-900 mb-2">Select Delivery Address</p>
-                      <div className="space-y-2">
-                        {savedAddresses.map((addr) => (
-                          <button
-                            key={addr.id}
-                            onClick={() => {
-                              setSelectedAddress(addr);
-                              setShowAddressModal(false);
-                            }}
-                            className={`w-full text-left p-3 rounded-lg transition-colors ${
-                              selectedAddress.id === addr.id 
-                                ? 'bg-green-50 border-2 border-green-400' 
-                                : 'hover:bg-gray-50 border border-gray-200'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <p className="font-medium text-gray-900 text-sm">{addr.label}</p>
-                              {addr.isDefault && (
-                                <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full">Default</span>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="font-semibold text-gray-900">{item.name}</h3>
+                              {(item.isRescueItem || item.nightlyRescueItemId) && (
+                                <span className="px-2 py-0.5 bg-orange-100 text-orange-700 text-[10px] font-bold rounded-full">
+                                  🌙 Rescue
+                                </span>
                               )}
                             </div>
-                            <p className="text-xs text-gray-500 mt-1">{addr.address}</p>
-                          </button>
-                        ))}
-                      </div>
-                      <Link
-                        href="/profile?tab=addresses"
-                        className="block text-center text-sm text-green-600 font-medium mt-3 hover:text-green-700"
-                      >
-                        + Add New Address
-                      </Link>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
 
-              {/* Payment Method Selection */}
-              <div className="mb-6">
-                <h4 className="text-sm font-medium text-gray-700 mb-3">Payment Method</h4>
-                <div className="space-y-2">
-                  {/* Credit Card Option */}
-                  <label className="flex items-start gap-3 p-3 border border-gray-200 rounded-xl cursor-pointer hover:border-green-400 transition-colors has-[:checked]:border-green-500 has-[:checked]:bg-green-50">
-                    <input
-                      type="radio"
-                      name="paymentMethod"
-                      value="card"
-                      defaultChecked
-                      className="mt-1 text-green-500 focus:ring-green-500"
-                    />
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2">
-                        <CreditCard className="w-4 h-4 text-gray-600" />
-                        <span className="font-medium text-gray-900">Credit / Debit Card</span>
-                      </div>
-                      <p className="text-xs text-gray-500 mt-1">Secure payment via Stripe</p>
-                      
-                      {/* Stripe Elements Placeholder */}
-                      <div className="mt-3 p-4 bg-gray-50 rounded-lg border border-dashed border-gray-300">
-                        <div className="space-y-3">
-                          <div>
-                            <label className="text-xs text-gray-500">Card Number</label>
-                            <div className="h-10 bg-white rounded border border-gray-200 px-3 flex items-center text-gray-400 text-sm">
-                              •••• •••• •••• ••••
-                            </div>
+                            {item.selectedOptions && item.selectedOptions.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {item.selectedOptions.map((opt) => (
+                                  <span
+                                    key={opt.choiceId}
+                                    className="px-2 py-0.5 bg-gray-100 text-gray-600 text-[11px] rounded-md"
+                                  >
+                                    {opt.optionName}: {opt.choiceName}
+                                    {opt.priceAdd > 0 ? ` (+₺${opt.priceAdd.toFixed(2)})` : ''}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {item.specialInstructions && (
+                              <p className="text-xs text-gray-500 mt-1 italic">
+                                Note: &ldquo;{item.specialInstructions}&rdquo;
+                              </p>
+                            )}
+
+                            <p className="text-green-600 font-bold mt-1.5 text-sm">
+                              ₺{(unitPrice * item.quantity).toFixed(2)}{' '}
+                              <span className="text-xs text-gray-400 font-normal">
+                                (₺{unitPrice.toFixed(2)} each)
+                              </span>
+                            </p>
                           </div>
-                          <div className="grid grid-cols-2 gap-3">
-                            <div>
-                              <label className="text-xs text-gray-500">Expiry</label>
-                              <div className="h-10 bg-white rounded border border-gray-200 px-3 flex items-center text-gray-400 text-sm">
-                                MM/YY
-                              </div>
-                            </div>
-                            <div>
-                              <label className="text-xs text-gray-500">CVC</label>
-                              <div className="h-10 bg-white rounded border border-gray-200 px-3 flex items-center text-gray-400 text-sm">
-                                •••
-                              </div>
+
+                          <div className="flex flex-col items-end justify-between gap-2">
+                            <button
+                              type="button"
+                              aria-label={`Remove ${item.name}`}
+                              onClick={() => removeItem(item.lineKey)}
+                              className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                            <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5">
+                              <button
+                                type="button"
+                                aria-label="Decrease quantity"
+                                onClick={() => updateQuantity(item.lineKey, item.quantity - 1)}
+                                className="p-1.5 hover:bg-white rounded-md transition-colors"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="w-7 text-center text-sm font-semibold">
+                                {item.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label="Increase quantity"
+                                disabled={atMax}
+                                onClick={() => updateQuantity(item.lineKey, item.quantity + 1)}
+                                className="p-1.5 hover:bg-white rounded-md transition-colors disabled:opacity-40"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           </div>
                         </div>
-                        <p className="text-xs text-gray-400 text-center mt-3">
-                          🔒 Powered by Stripe (Demo Mode)
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              );
+            })}
+          </div>
+
+          {/* Right Column: Fulfillment, Coupon, Tip, Payment & Exact Breakdown */}
+          <div className="lg:col-span-1">
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 sticky top-36 space-y-5">
+              <h2 className="text-lg font-bold text-gray-900">Order Summary</h2>
+
+              {/* Delivery vs Self Pickup Toggle */}
+              <div className="grid grid-cols-2 gap-2 p-1 bg-gray-100 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setDeliveryType('DELIVERY')}
+                  className={`flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-semibold transition-all ${
+                    deliveryType === 'DELIVERY'
+                      ? 'bg-white text-green-700 shadow-sm'
+                      : 'text-gray-600 hover:text-gray-900'
+                  }`}
+                >
+                  <Truck className="w-4 h-4" />
+                  Delivery
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeliveryType('PICKUP')}
+                  className={`flex items-center justify-center gap-2 py-2.5 rounded-lg text-sm font-semibold transition-all ${
+                    deliveryType === 'PICKUP'
+                      ? 'bg-white text-green-700 shadow-sm'
+                      : 'text-gray-600 hover:text-gray-900'
+                  }`}
+                >
+                  <PackageCheck className="w-4 h-4" />
+                  Pickup (₺0)
+                </button>
+              </div>
+
+              {/* Delivery Address (only when DELIVERY) */}
+              {deliveryType === 'DELIVERY' ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-medium text-gray-700">Deliver to</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddressModal(true)}
+                      className="text-xs font-semibold text-green-600 hover:text-green-700"
+                    >
+                      {selectedAddress ? 'Change' : 'Select Address'}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddressModal(true)}
+                    className={`w-full text-left flex items-start gap-2.5 p-3 rounded-xl border transition-colors ${
+                      selectedAddress
+                        ? 'bg-gray-50 border-gray-100 hover:border-green-300'
+                        : 'bg-amber-50 border-amber-200'
+                    }`}
+                  >
+                    <MapPin className="w-4 h-4 text-green-600 mt-0.5 flex-shrink-0" />
+                    <div className="min-w-0">
+                      {selectedAddress ? (
+                        <>
+                          <p className="font-semibold text-gray-900 text-sm">
+                            {selectedAddress.label}
+                          </p>
+                          <p className="text-xs text-gray-600 line-clamp-2">
+                            {selectedAddress.street}
+                            {selectedAddress.apartment ? `, ${selectedAddress.apartment}` : ''}
+                            {selectedAddress.city ? `, ${selectedAddress.city}` : ''}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-xs font-medium text-amber-800">
+                          Tap here to select or detect your delivery address
                         </p>
-                      </div>
+                      )}
                     </div>
-                  </label>
+                  </button>
 
-                  {/* Cash on Delivery Option */}
-                  <label className="flex items-start gap-3 p-3 border border-gray-200 rounded-xl cursor-pointer hover:border-green-400 transition-colors has-[:checked]:border-green-500 has-[:checked]:bg-green-50">
-                    <input
-                      type="radio"
-                      name="paymentMethod"
-                      value="cash"
-                      className="mt-1 text-green-500 focus:ring-green-500"
-                    />
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2">
-                        <DollarSign className="w-4 h-4 text-gray-600" />
-                        <span className="font-medium text-gray-900">Cash on Delivery</span>
-                      </div>
-                      <p className="text-xs text-gray-500 mt-1">Pay when your order arrives</p>
-                    </div>
-                  </label>
+                  {/* Courier Instructions */}
+                  <input
+                    type="text"
+                    maxLength={250}
+                    value={deliveryInstructions}
+                    onChange={(e) => setDeliveryInstructions(e.target.value)}
+                    placeholder="Delivery instructions (e.g., ring bell, leave at door)"
+                    className="w-full px-3.5 py-2 text-xs border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                  />
                 </div>
-              </div>
-
-              {/* Price Breakdown */}
-              <div className="space-y-3 mb-6">
-                <div className="flex justify-between text-sm">
-                  <span className="text-gray-500">Subtotal</span>
-                  <span className="text-gray-900">₺{subtotal.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-gray-500">
-                    Delivery Fee {groupedItems.length > 1 && `(×${groupedItems.length})`}
+              ) : (
+                <div className="p-3 bg-green-50 border border-green-100 rounded-xl text-xs text-green-800 flex items-start gap-2">
+                  <PackageCheck className="w-4 h-4 text-green-600 flex-shrink-0 mt-0.5" />
+                  <span>
+                    You&apos;ll collect your order directly from the restaurant counter with zero
+                    delivery fee.
                   </span>
-                  <span className="text-gray-900">₺{deliveryFee.toFixed(2)}</span>
                 </div>
-                <div className="flex justify-between text-sm">
+              )}
+
+              {/* Promo / Coupon Code */}
+              <div>
+                <label className="text-sm font-medium text-gray-700 flex items-center gap-1.5 mb-2">
+                  <Tag className="w-4 h-4 text-green-600" />
+                  Promo Code
+                </label>
+                {appliedCoupon ? (
+                  <div className="flex items-center justify-between px-3.5 py-2.5 bg-green-50 border border-green-200 rounded-xl">
+                    <div>
+                      <span className="font-mono text-sm font-bold text-green-800">
+                        {appliedCoupon.code}
+                      </span>
+                      <p className="text-xs text-green-700">
+                        {activeDiscountAmount > 0
+                          ? `Saving ₺${activeDiscountAmount.toFixed(2)}`
+                          : `Add more to reach ₺${appliedCoupon.minOrderAmount?.toFixed(2)} minimum`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Remove coupon"
+                      onClick={() => {
+                        setAppliedCoupon(null);
+                        setCouponError(null);
+                      }}
+                      className="p-1 text-green-700 hover:bg-green-100 rounded-lg"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleApplyCoupon} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={couponInput}
+                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                      placeholder="e.g. WELCOME20"
+                      className="flex-1 px-3.5 py-2 text-sm border border-gray-200 rounded-xl uppercase focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isValidatingCoupon || !couponInput.trim()}
+                      className="px-4 py-2 bg-gray-900 text-white text-sm font-semibold rounded-xl hover:bg-gray-800 disabled:opacity-50 transition-colors"
+                    >
+                      {isValidatingCoupon ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Apply'}
+                    </button>
+                  </form>
+                )}
+                {couponError && <p className="text-xs text-red-600 mt-1.5">{couponError}</p>}
+              </div>
+
+              {/* Courier Tip (Delivery only) */}
+              {deliveryType === 'DELIVERY' && (
+                <div>
+                  <span className="text-sm font-medium text-gray-700 flex items-center gap-1.5 mb-2">
+                    <HeartHandshake className="w-4 h-4 text-green-600" />
+                    Courier Tip
+                  </span>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {TIP_PRESETS.map((amount) => (
+                      <button
+                        type="button"
+                        key={amount}
+                        onClick={() => {
+                          setIsCustomTip(false);
+                          setTip(amount);
+                        }}
+                        className={`py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                          !isCustomTip && tip === amount
+                            ? 'bg-green-600 text-white border-green-600'
+                            : 'bg-gray-50 text-gray-700 border-gray-200 hover:border-green-300'
+                        }`}
+                      >
+                        {amount === 0 ? 'None' : `₺${amount}`}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setIsCustomTip(true)}
+                      className={`py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                        isCustomTip
+                          ? 'bg-green-600 text-white border-green-600'
+                          : 'bg-gray-50 text-gray-700 border-gray-200 hover:border-green-300'
+                      }`}
+                    >
+                      Other
+                    </button>
+                  </div>
+                  {isCustomTip && (
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      step="1"
+                      value={customTipInput}
+                      onChange={(e) => {
+                        setCustomTipInput(e.target.value);
+                        const num = Number(e.target.value);
+                        setTip(Number.isFinite(num) && num >= 0 ? Math.min(1000, num) : 0);
+                      }}
+                      placeholder="Enter tip in ₺"
+                      className="w-full mt-2 px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:ring-2 focus:ring-green-500"
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* Payment Method */}
+              <div>
+                <h3 className="text-sm font-medium text-gray-700 mb-2">Payment Method</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('CASH')}
+                    className={`flex items-center gap-2 p-3 rounded-xl border-2 text-left transition-all ${
+                      paymentMethod === 'CASH'
+                        ? 'border-green-500 bg-green-50'
+                        : 'border-gray-200 hover:border-green-300'
+                    }`}
+                  >
+                    <Banknote className="w-4 h-4 text-green-600 flex-shrink-0" />
+                    <div>
+                      <p className="text-xs font-bold text-gray-900">Cash</p>
+                      <p className="text-[10px] text-gray-500">
+                        {deliveryType === 'PICKUP' ? 'At counter' : 'On delivery'}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('CREDIT_CARD')}
+                    className={`flex items-center gap-2 p-3 rounded-xl border-2 text-left transition-all ${
+                      paymentMethod === 'CREDIT_CARD'
+                        ? 'border-green-500 bg-green-50'
+                        : 'border-gray-200 hover:border-green-300'
+                    }`}
+                  >
+                    <CreditCard className="w-4 h-4 text-green-600 flex-shrink-0" />
+                    <div>
+                      <p className="text-xs font-bold text-gray-900">Card</p>
+                      <p className="text-[10px] text-gray-500">Stripe Checkout</p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Exact Price Breakdown (matches POST /api/checkout cent-for-cent) */}
+              <div className="space-y-2 pt-2 border-t border-gray-100 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Subtotal</span>
+                  <span className="text-gray-900 font-medium">
+                    ₺{pricingSummary.totals.subtotal.toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-500">
+                    Delivery Fee {deliveryType === 'PICKUP' && '(Pickup)'}
+                  </span>
+                  <span className="text-gray-900 font-medium">
+                    {pricingSummary.totals.deliveryFee === 0
+                      ? 'Free'
+                      : `₺${pricingSummary.totals.deliveryFee.toFixed(2)}`}
+                  </span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-gray-500">Service Fee (5%)</span>
-                  <span className="text-gray-900">₺{serviceFee.toFixed(2)}</span>
+                  <span className="text-gray-900 font-medium">
+                    ₺{pricingSummary.totals.serviceFee.toFixed(2)}
+                  </span>
                 </div>
-                <div className="border-t border-gray-100 pt-3 flex justify-between">
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Tax / VAT (8%)</span>
+                  <span className="text-gray-900 font-medium">
+                    ₺{pricingSummary.totals.tax.toFixed(2)}
+                  </span>
+                </div>
+                {pricingSummary.totals.tip > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Courier Tip</span>
+                    <span className="text-gray-900 font-medium">
+                      ₺{pricingSummary.totals.tip.toFixed(2)}
+                    </span>
+                  </div>
+                )}
+                {pricingSummary.totals.discount > 0 && (
+                  <div className="flex justify-between text-green-600 font-medium">
+                    <span>Promo ({appliedCoupon?.code})</span>
+                    <span>-₺{pricingSummary.totals.discount.toFixed(2)}</span>
+                  </div>
+                )}
+                <div className="border-t border-gray-100 pt-3 flex justify-between items-baseline">
                   <span className="font-bold text-gray-900">Total</span>
-                  <span className="font-bold text-xl text-green-600">₺{total.toFixed(2)}</span>
+                  <span className="font-extrabold text-xl text-green-600">
+                    ₺{pricingSummary.totals.total.toFixed(2)}
+                  </span>
                 </div>
               </div>
 
-              {/* Estimated Time */}
-              <div className="flex items-center gap-2 text-sm text-gray-500 mb-6 p-3 bg-gray-50 rounded-xl">
-                <Clock className="w-4 h-4" />
-                <span>Estimated delivery: 25-40 min</span>
+              <div className="flex items-center gap-2 text-xs text-gray-500 p-3 bg-gray-50 rounded-xl">
+                <Clock className="w-4 h-4 text-gray-400" />
+                <span>
+                  {deliveryType === 'PICKUP'
+                    ? 'Ready for pickup in ~15–25 min'
+                    : 'Estimated delivery: 25–40 min'}
+                </span>
               </div>
 
-              {/* Error Message */}
               {checkoutError && (
-                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-600">
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium">
                   {checkoutError}
                 </div>
               )}
 
-              {/* Checkout Button */}
               <motion.button
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
+                type="button"
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
                 onClick={handleCheckout}
-                disabled={isCheckingOut}
-                className="w-full flex items-center justify-center gap-2 px-6 py-4 bg-green-500 text-white rounded-xl font-bold text-lg hover:bg-green-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                disabled={isCheckingOut || pricingSummary.hasMinOrderFailure}
+                className="w-full flex items-center justify-center gap-2 px-6 py-4 bg-green-600 text-white rounded-xl font-bold text-base hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isCheckingOut ? (
                   <>
                     <Loader2 className="w-5 h-5 animate-spin" />
-                    Processing...
+                    Placing Order...
                   </>
                 ) : (
                   <>
-                    <CreditCard className="w-5 h-5" />
-                    Checkout • ₺{total.toFixed(2)}
+                    <ShoppingBag className="w-5 h-5" />
+                    Place Order • ₺{pricingSummary.totals.total.toFixed(2)}
                   </>
                 )}
               </motion.button>
-
-              <p className="text-xs text-gray-400 text-center mt-4">
-                By placing an order, you agree to our Terms of Service
-              </p>
             </div>
           </div>
         </div>
       </div>
+
+      <AddressSelectionModal
+        isOpen={showAddressModal}
+        onClose={() => setShowAddressModal(false)}
+      />
     </div>
   );
 }
