@@ -1,7 +1,8 @@
-// Audit Logs Viewer Component - Null-safe details, ALL AuditAction filters, Date Range, Search & CSV Export
+// Pyramid-Scoped Audit Logs Viewer - GLOBAL -> REGION -> CITY access with Admin Filter & CSV Export
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Shield,
   Clock,
@@ -15,7 +16,15 @@ import {
   Loader2,
   Search,
   Download,
+  Crown,
+  Globe,
+  MapPin,
+  Lock,
+  AlertCircle,
+  Users,
 } from 'lucide-react';
+
+type AdminTier = 'GLOBAL' | 'REGION' | 'CITY';
 
 interface AuditLog {
   id: string;
@@ -29,7 +38,29 @@ interface AuditLog {
     id: string;
     name: string;
     email: string;
+    employeeNumber?: string | null;
+    adminTier?: string | null;
+    adminScopeRegion?: string | null;
+    adminJurisdiction?: string[];
   };
+}
+
+interface VisibleAdminOption {
+  id: string;
+  name: string;
+  email: string;
+  employeeNumber: string | null;
+  tier: AdminTier;
+  adminScopeRegion: string | null;
+  adminJurisdiction: string[];
+}
+
+interface LogScopeInfo {
+  tier: AdminTier;
+  currentAdminId: string;
+  scopeRegion: string | null;
+  jurisdictions: string[];
+  subordinateCount: number;
 }
 
 const AUDIT_ACTION_OPTIONS = [
@@ -96,8 +127,39 @@ const ACTION_COLORS: Record<string, string> = {
   DEFAULT: 'bg-white border-gray-300',
 };
 
+function getTierBadge(admin: AuditLog['admin']) {
+  const isGlobal =
+    admin.adminTier === 'GLOBAL' || !admin.adminJurisdiction || admin.adminJurisdiction.length === 0;
+  if (isGlobal) {
+    return (
+      <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
+        Super Admin
+      </span>
+    );
+  }
+  if (admin.adminTier === 'REGION') {
+    return (
+      <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+        Normal Admin · Region{admin.adminScopeRegion ? ` (${admin.adminScopeRegion})` : ''}
+      </span>
+    );
+  }
+  return (
+    <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold">
+      Normal Admin · City
+    </span>
+  );
+}
+
 export function AuditLogsViewer() {
+  const searchParams = useSearchParams();
+  const initialAdminId = searchParams.get('adminId') || '';
+
   const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [scope, setScope] = useState<LogScopeInfo | null>(null);
+  const [visibleAdmins, setVisibleAdmins] = useState<VisibleAdminOption[]>([]);
+  const [selectedAdminId, setSelectedAdminId] = useState(initialAdminId);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -113,21 +175,31 @@ export function AuditLogsViewer() {
     (async () => {
       try {
         const params = new URLSearchParams({ page: String(page), limit: '30' });
+        if (selectedAdminId) params.set('adminId', selectedAdminId);
         if (actionFilter) params.set('action', actionFilter);
         if (targetTypeFilter) params.set('targetType', targetTypeFilter);
         if (searchQuery.trim()) params.set('q', searchQuery.trim());
         if (fromDate) params.set('from', fromDate);
         if (toDate) params.set('to', toDate);
 
-        const response = await fetch(`/api/admin/logs?${params.toString()}`);
+        const response = await fetch(`/api/admin/logs?${params.toString()}`, { cache: 'no-store' });
         const data = await response.json();
-        if (!cancelled && response.ok) {
+        if (cancelled) return;
+        if (response.ok) {
           setLogs(data.logs || []);
+          if (data.scope) setScope(data.scope);
+          if (Array.isArray(data.visibleAdmins)) setVisibleAdmins(data.visibleAdmins);
           setTotalPages(data.pagination?.totalPages || 1);
           setTotal(data.pagination?.total || 0);
+          setErrorMsg(null);
+        } else {
+          setLogs([]);
+          setTotal(0);
+          setErrorMsg(data.error || 'Unable to load audit logs');
         }
       } catch (error) {
         console.error('Fetch logs error:', error);
+        if (!cancelled) setErrorMsg('Network error loading audit logs');
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -135,7 +207,7 @@ export function AuditLogsViewer() {
     return () => {
       cancelled = true;
     };
-  }, [page, actionFilter, targetTypeFilter, searchQuery, fromDate, toDate]);
+  }, [page, selectedAdminId, actionFilter, targetTypeFilter, searchQuery, fromDate, toDate]);
 
   const handleExportCsv = () => {
     const rows = [
@@ -163,6 +235,8 @@ export function AuditLogsViewer() {
     URL.revokeObjectURL(url);
   };
 
+  const canSelectOtherAdmins = scope !== null && (scope.tier === 'GLOBAL' || scope.tier === 'REGION');
+
   return (
     <div className="container mx-auto px-4 py-8 max-w-6xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -172,7 +246,7 @@ export function AuditLogsViewer() {
             Immutable Audit Logs ({total})
           </h2>
           <p className="text-gray-500 text-sm">
-            Append-only security record of administrative actions across RePlate
+            Pyramid-scoped security record of administrative actions across RePlate
           </p>
         </div>
 
@@ -187,6 +261,122 @@ export function AuditLogsViewer() {
         </button>
       </div>
 
+      {/* Pyramid Access Scope Banner */}
+      {scope && (
+        <div
+          className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+            scope.tier === 'GLOBAL'
+              ? 'bg-purple-50 border-purple-200 text-purple-900'
+              : scope.tier === 'REGION'
+                ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                : 'bg-blue-50 border-blue-200 text-blue-900'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {scope.tier === 'GLOBAL' ? (
+              <Crown className="w-4 h-4 text-purple-600 shrink-0 mt-0.5" />
+            ) : scope.tier === 'REGION' ? (
+              <Globe className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+            ) : (
+              <Lock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+            )}
+            <div>
+              {scope.tier === 'GLOBAL' && (
+                <>
+                  <p className="font-bold">Super Admin (Top of Pyramid · Global Access)</p>
+                  <p className="opacity-85 mt-0.5">
+                    You have full oversight over audit logs for all administrators (Super, Region-access,
+                    and City-access Normal Admins).
+                  </p>
+                </>
+              )}
+              {scope.tier === 'REGION' && (
+                <>
+                  <p className="font-bold">
+                    Normal Admin · Region Access
+                    {scope.scopeRegion ? ` (${scope.scopeRegion})` : ''}
+                  </p>
+                  <p className="opacity-85 mt-0.5">
+                    Viewing your own activity logs plus {scope.subordinateCount} City-level Normal Admin
+                    {scope.subordinateCount === 1 ? '' : 's'} under your regional pyramid. Super Admin
+                    and other regions&apos; logs remain private.
+                  </p>
+                </>
+              )}
+              {scope.tier === 'CITY' && (
+                <>
+                  <p className="font-bold">
+                    Normal Admin · City Access
+                    {scope.jurisdictions.length > 0 ? ` (${scope.jurisdictions.join(', ')})` : ''}
+                  </p>
+                  <p className="opacity-85 mt-0.5">
+                    For security isolation, you can view only your own activity logs.
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
+
+          {canSelectOtherAdmins && visibleAdmins.length > 1 && (
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 opacity-70" />
+              <select
+                aria-label="Filter by administrator"
+                value={selectedAdminId}
+                onChange={(e) => {
+                  setLoading(true);
+                  setSelectedAdminId(e.target.value);
+                  setPage(1);
+                }}
+                className="px-3 py-1.5 bg-white border border-gray-200 rounded-xl text-xs font-semibold text-gray-800 shadow-sm"
+              >
+                <option value="">
+                  {scope.tier === 'GLOBAL'
+                    ? `All Administrators (${visibleAdmins.length})`
+                    : `All in My Region Scope (${visibleAdmins.length})`}
+                </option>
+                {visibleAdmins.map((adm) => {
+                  const isSelf = adm.id === scope.currentAdminId;
+                  const roleTag =
+                    adm.tier === 'GLOBAL'
+                      ? 'Super Admin'
+                      : adm.tier === 'REGION'
+                        ? `Region${adm.adminScopeRegion ? `: ${adm.adminScopeRegion}` : ''}`
+                        : `City${adm.adminJurisdiction.length ? `: ${adm.adminJurisdiction.join(', ')}` : ''}`;
+                  return (
+                    <option key={adm.id} value={adm.id}>
+                      {isSelf ? `★ My Logs (${adm.name})` : `${adm.name}`} — [{roleTag}]
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center justify-between gap-3">
+          <span className="inline-flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            {errorMsg}
+          </span>
+          {selectedAdminId && (
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setSelectedAdminId('');
+                setPage(1);
+              }}
+              className="text-xs font-bold underline"
+            >
+              Reset to My Scope
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Filters Toolbar */}
       <div className="bg-white rounded-2xl border border-gray-200 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="relative">
@@ -198,7 +388,7 @@ export function AuditLogsViewer() {
               setSearchQuery(e.target.value);
               setPage(1);
             }}
-            placeholder="Admin, email, or target ID..."
+            placeholder="Action, email, or target ID..."
             className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs"
           />
         </div>
@@ -273,7 +463,12 @@ export function AuditLogsViewer() {
         ) : logs.length === 0 ? (
           <div className="text-center py-16 text-gray-500">
             <Shield className="w-12 h-12 mx-auto mb-3 text-gray-300" />
-            <p className="text-sm">No audit logs match these filters.</p>
+            <p className="text-sm font-medium text-gray-700">No audit logs match these filters.</p>
+            {scope?.tier === 'CITY' && (
+              <p className="text-xs text-gray-400 mt-1">
+                Only actions performed by your account appear here.
+              </p>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-gray-100">
@@ -297,9 +492,23 @@ export function AuditLogsViewer() {
                         <p className="font-semibold text-sm text-gray-900">
                           {log.action.replace(/_/g, ' ')}
                         </p>
-                        <p className="text-xs text-gray-600">
-                          By: {log.admin.name} ({log.admin.email})
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-gray-600 mt-0.5">
+                          <span>
+                            By: <strong>{log.admin.name}</strong> ({log.admin.email})
+                          </span>
+                          {log.admin.employeeNumber && (
+                            <span className="px-1.5 py-0.5 bg-gray-100 text-gray-600 rounded font-mono text-[10px]">
+                              {log.admin.employeeNumber}
+                            </span>
+                          )}
+                          {getTierBadge(log.admin)}
+                          {log.admin.adminJurisdiction && log.admin.adminJurisdiction.length > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[11px] text-gray-400">
+                              <MapPin className="w-3 h-3" />
+                              {log.admin.adminJurisdiction.slice(0, 3).join(', ')}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-gray-400 mt-0.5 font-mono">
                           {log.targetType}: {log.targetId}
                           {log.ipAddress ? ` • IP: ${log.ipAddress}` : ''}

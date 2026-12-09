@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import Link from 'next/link';
 import {
   Plus,
   Shield,
@@ -23,6 +24,8 @@ import {
   MapPin,
   Clock,
   FileText,
+  ScrollText,
+  GitBranch,
 } from 'lucide-react';
 import {
   WORLD_CITY_REGIONS,
@@ -30,6 +33,7 @@ import {
   ADMIN_DEPARTMENTS,
   splitFullName,
 } from '@/lib/world-cities';
+import type { AdminTier } from '@/lib/admin-hierarchy';
 
 interface AdminUser {
   id: string;
@@ -41,6 +45,15 @@ interface AdminUser {
   department: string | null;
   jobTitle: string | null;
   adminNotes: string | null;
+  adminTier: AdminTier | string;
+  adminScopeRegion: string | null;
+  supervisorId: string | null;
+  supervisor?: {
+    id: string;
+    name: string;
+    email: string;
+    employeeNumber: string | null;
+  } | null;
   role: string;
   isActive: boolean;
   adminJurisdiction: string[];
@@ -48,116 +61,220 @@ interface AdminUser {
   createdAt: string;
 }
 
-interface WorldCityPickerProps {
+interface PyramidAccessPickerProps {
+  tier: AdminTier;
+  onTierChange: (tier: AdminTier) => void;
+  scopeRegion: string;
+  onScopeRegionChange: (region: string) => void;
+  supervisorId: string;
+  onSupervisorIdChange: (id: string) => void;
   selectedCities: string[];
-  onChange: (cities: string[]) => void;
-  isGlobalMode: boolean;
-  onGlobalModeChange: (isGlobal: boolean) => void;
+  onCitiesChange: (cities: string[]) => void;
+  regionAdminOptions: AdminUser[];
+  excludeAdminId?: string;
 }
 
-function WorldCityPicker({
+function PyramidAccessPicker({
+  tier,
+  onTierChange,
+  scopeRegion,
+  onScopeRegionChange,
+  supervisorId,
+  onSupervisorIdChange,
   selectedCities,
-  onChange,
-  isGlobalMode,
-  onGlobalModeChange,
-}: WorldCityPickerProps) {
-  const [activeRegion, setActiveRegion] = useState<string>('all');
+  onCitiesChange,
+  regionAdminOptions,
+  excludeAdminId,
+}: PyramidAccessPickerProps) {
+  const [activeRegionTab, setActiveRegionTab] = useState<string>('all');
   const [cityQuery, setCityQuery] = useState('');
   const [customCity, setCustomCity] = useState('');
 
   const filteredPresetCities = useMemo(() => {
     const base =
-      activeRegion === 'all'
+      activeRegionTab === 'all'
         ? ALL_PRESET_WORLD_CITIES
-        : WORLD_CITY_REGIONS.find((r) => r.id === activeRegion)?.cities || [];
+        : WORLD_CITY_REGIONS.find((r) => r.id === activeRegionTab)?.cities || [];
     const q = cityQuery.trim().toLowerCase();
     if (!q) return base;
     return base.filter((c) => c.toLowerCase().includes(q));
-  }, [activeRegion, cityQuery]);
+  }, [activeRegionTab, cityQuery]);
 
   const toggleCity = (city: string) => {
-    if (isGlobalMode) onGlobalModeChange(false);
     const exists = selectedCities.some(
       (c) => c.toLocaleLowerCase('tr-TR') === city.toLocaleLowerCase('tr-TR')
     );
     if (exists) {
-      onChange(
+      onCitiesChange(
         selectedCities.filter(
           (c) => c.toLocaleLowerCase('tr-TR') !== city.toLocaleLowerCase('tr-TR')
         )
       );
     } else {
-      onChange([...selectedCities, city]);
+      onCitiesChange([...selectedCities, city]);
     }
   };
 
   const addCustomCity = () => {
     const trimmed = customCity.trim();
     if (!trimmed) return;
-    if (isGlobalMode) onGlobalModeChange(false);
     const exists = selectedCities.some(
       (c) => c.toLocaleLowerCase('tr-TR') === trimmed.toLocaleLowerCase('tr-TR')
     );
     if (!exists) {
-      onChange([...selectedCities, trimmed]);
+      onCitiesChange([...selectedCities, trimmed]);
     }
     setCustomCity('');
   };
 
+  const selectAllInRegion = (regionLabel: string) => {
+    const found = WORLD_CITY_REGIONS.find(
+      (r) => r.label.toLowerCase() === regionLabel.toLowerCase()
+    );
+    if (!found) return;
+    const merged = Array.from(new Set([...selectedCities, ...found.cities]));
+    onCitiesChange(merged);
+  };
+
+  const selectableSupervisors = regionAdminOptions.filter((a) => a.id !== excludeAdminId);
+
   return (
     <div className="space-y-3 border border-gray-200 rounded-xl p-3.5 bg-gray-50/70">
-      {/* Scope Mode Switch */}
-      <div className="grid grid-cols-2 gap-2">
+      {/* 3-Tier Pyramid Access Selector */}
+      <div className="grid sm:grid-cols-3 gap-2">
         <button
           type="button"
-          onClick={() => onGlobalModeChange(false)}
+          onClick={() => onTierChange('CITY')}
           className={`p-2.5 rounded-xl border text-left transition-all ${
-            !isGlobalMode
+            tier === 'CITY'
               ? 'bg-white border-blue-500 ring-2 ring-blue-100'
               : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
           }`}
         >
           <div className="flex items-center gap-1.5 font-semibold text-xs text-gray-900">
             <MapPin className="w-3.5 h-3.5 text-blue-600" />
-            Normal Admin (City-Scoped)
+            Normal Admin · City
           </div>
           <p className="text-[11px] text-gray-500 mt-0.5">
-            Controls orders, partners &amp; users in assigned cities. Cannot create admins.
+            Base of pyramid. Manages assigned city/cities &amp; views only own logs.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onTierChange('REGION')}
+          className={`p-2.5 rounded-xl border text-left transition-all ${
+            tier === 'REGION'
+              ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-100'
+              : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 font-semibold text-xs text-indigo-900">
+            <Globe className="w-3.5 h-3.5 text-indigo-600" />
+            Normal Admin · Region
+          </div>
+          <p className="text-[11px] text-indigo-700/80 mt-0.5">
+            Middle tier. Manages a country/region &amp; views city admins&apos; logs below them.
           </p>
         </button>
 
         <button
           type="button"
           onClick={() => {
-            onGlobalModeChange(true);
-            onChange([]);
+            onTierChange('GLOBAL');
+            onCitiesChange([]);
+            onScopeRegionChange('');
+            onSupervisorIdChange('');
           }}
           className={`p-2.5 rounded-xl border text-left transition-all ${
-            isGlobalMode
+            tier === 'GLOBAL'
               ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-100'
               : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
           }`}
         >
           <div className="flex items-center gap-1.5 font-semibold text-xs text-purple-900">
             <Crown className="w-3.5 h-3.5 text-purple-600" />
-            Super Admin (Global)
+            Super Admin · Global
           </div>
           <p className="text-[11px] text-purple-700/80 mt-0.5">
-            Unrestricted worldwide access across all cities + can manage admin staff.
+            Top of pyramid. Worldwide access, creates admins &amp; sees ALL logs.
           </p>
         </button>
       </div>
 
-      {isGlobalMode ? (
+      {tier === 'GLOBAL' ? (
         <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-800 flex items-start gap-2">
-          <Globe className="w-4 h-4 text-purple-600 shrink-0 mt-0.5" />
+          <Crown className="w-4 h-4 text-purple-600 shrink-0 mt-0.5" />
           <div>
-            <strong>Global Access Enabled:</strong> This administrator will operate across{' '}
-            <strong>every city in the world</strong> and hold full Super Admin privileges.
+            <strong>Super Admin (Global):</strong> Unrestricted worldwide access across all cities,
+            full admin creation rights, and visibility over every admin&apos;s audit logs.
           </div>
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
+          {/* Country / Region Label + Optional Direct Supervisor */}
+          <div className="grid sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase text-gray-500 mb-1">
+                Country / Region {tier === 'REGION' ? '*' : '(Optional)'}
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  value={scopeRegion}
+                  onChange={(e) => onScopeRegionChange(e.target.value)}
+                  required={tier === 'REGION'}
+                  list="world-region-presets"
+                  placeholder="e.g., Turkey, Europe, Germany, UAE..."
+                  className="flex-1 px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 outline-none"
+                />
+                <datalist id="world-region-presets">
+                  {WORLD_CITY_REGIONS.map((r) => (
+                    <option key={r.id} value={r.label} />
+                  ))}
+                  <option value="United Kingdom" />
+                  <option value="Germany" />
+                  <option value="France" />
+                  <option value="United States" />
+                  <option value="Saudi Arabia" />
+                  <option value="United Arab Emirates" />
+                  <option value="Japan" />
+                </datalist>
+                {tier === 'REGION' &&
+                  WORLD_CITY_REGIONS.some(
+                    (r) => r.label.toLowerCase() === scopeRegion.trim().toLowerCase()
+                  ) && (
+                    <button
+                      type="button"
+                      onClick={() => selectAllInRegion(scopeRegion.trim())}
+                      className="px-2.5 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-[11px] font-semibold hover:bg-indigo-200 whitespace-nowrap"
+                    >
+                      + All Cities
+                    </button>
+                  )}
+              </div>
+            </div>
+
+            {tier === 'CITY' && (
+              <div>
+                <label className="block text-[11px] font-semibold uppercase text-gray-500 mb-1">
+                  Overseeing Region Admin (Pyramid Link)
+                </label>
+                <select
+                  value={supervisorId}
+                  onChange={(e) => onSupervisorIdChange(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs"
+                >
+                  <option value="">Auto-match by Region / Cities</option>
+                  {selectableSupervisors.map((sup) => (
+                    <option key={sup.id} value={sup.id}>
+                      {sup.name} ({sup.adminScopeRegion || sup.adminJurisdiction.join(', ')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
           {/* Selected Cities Chips */}
           <div>
             <p className="text-[11px] font-semibold uppercase text-gray-500 mb-1.5">
@@ -217,9 +334,9 @@ function WorldCityPicker({
             <div className="flex flex-wrap gap-1">
               <button
                 type="button"
-                onClick={() => setActiveRegion('all')}
+                onClick={() => setActiveRegionTab('all')}
                 className={`px-2 py-1 rounded-md text-[11px] font-medium ${
-                  activeRegion === 'all'
+                  activeRegionTab === 'all'
                     ? 'bg-gray-900 text-white'
                     : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
                 }`}
@@ -230,9 +347,9 @@ function WorldCityPicker({
                 <button
                   key={region.id}
                   type="button"
-                  onClick={() => setActiveRegion(region.id)}
+                  onClick={() => setActiveRegionTab(region.id)}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium ${
-                    activeRegion === region.id
+                    activeRegionTab === region.id
                       ? 'bg-gray-900 text-white'
                       : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
                   }`}
@@ -283,6 +400,7 @@ function WorldCityPicker({
 export default function AdminManagementPage() {
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [isCurrentGlobalAdmin, setIsCurrentGlobalAdmin] = useState(false);
+  const [currentAdminTier, setCurrentAdminTier] = useState<AdminTier>('CITY');
   const [currentAdminId, setCurrentAdminId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -297,15 +415,17 @@ export default function AdminManagementPage() {
   const [phone, setPhone] = useState('');
   const [employeeNumber, setEmployeeNumber] = useState('');
   const [department, setDepartment] = useState<string>('Regional Operations');
-  const [jobTitle, setJobTitle] = useState('Regional Operations Admin');
+  const [jobTitle, setJobTitle] = useState('City Operations Admin');
   const [adminNotes, setAdminNotes] = useState('');
   const [password, setPassword] = useState('');
-  const [isGlobalCreate, setIsGlobalCreate] = useState(false);
+  const [createTier, setCreateTier] = useState<AdminTier>('CITY');
+  const [createScopeRegion, setCreateScopeRegion] = useState('');
+  const [createSupervisorId, setCreateSupervisorId] = useState('');
   const [jurisdictions, setJurisdictions] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Edit staff profile & cities modal state
+  // Edit staff profile & pyramid modal state
   const [editingAdmin, setEditingAdmin] = useState<AdminUser | null>(null);
   const [editFirstName, setEditFirstName] = useState('');
   const [editSurname, setEditSurname] = useState('');
@@ -314,7 +434,9 @@ export default function AdminManagementPage() {
   const [editDepartment, setEditDepartment] = useState('');
   const [editJobTitle, setEditJobTitle] = useState('');
   const [editAdminNotes, setEditAdminNotes] = useState('');
-  const [editIsGlobal, setEditIsGlobal] = useState(false);
+  const [editTier, setEditTier] = useState<AdminTier>('CITY');
+  const [editScopeRegion, setEditScopeRegion] = useState('');
+  const [editSupervisorId, setEditSupervisorId] = useState('');
   const [editJurisdictions, setEditJurisdictions] = useState<string[]>([]);
 
   const fetchAdmins = useCallback(async () => {
@@ -324,6 +446,7 @@ export default function AdminManagementPage() {
       if (!res.ok) throw new Error(data.error || 'Failed to load admins');
       setAdmins(data.admins || []);
       setIsCurrentGlobalAdmin(Boolean(data.isCurrentGlobalAdmin));
+      setCurrentAdminTier((data.currentAdminTier as AdminTier) || 'CITY');
       setCurrentAdminId(data.currentAdminId || null);
       setError(null);
     } catch (err) {
@@ -343,6 +466,7 @@ export default function AdminManagementPage() {
         if (res.ok) {
           setAdmins(data.admins || []);
           setIsCurrentGlobalAdmin(Boolean(data.isCurrentGlobalAdmin));
+          setCurrentAdminTier((data.currentAdminTier as AdminTier) || 'CITY');
           setCurrentAdminId(data.currentAdminId || null);
         } else {
           setError(data.error || 'Failed to load admins');
@@ -356,6 +480,17 @@ export default function AdminManagementPage() {
     };
   }, []);
 
+  const resolveRowTier = (admin: AdminUser): AdminTier => {
+    if (admin.adminJurisdiction.length === 0 || admin.adminTier === 'GLOBAL') return 'GLOBAL';
+    if (admin.adminTier === 'REGION') return 'REGION';
+    return 'CITY';
+  };
+
+  const regionAdminOptions = useMemo(
+    () => admins.filter((a) => resolveRowTier(a) === 'REGION'),
+    [admins]
+  );
+
   const resetCreateForm = () => {
     setFirstName('');
     setSurname('');
@@ -363,16 +498,19 @@ export default function AdminManagementPage() {
     setPhone('');
     setEmployeeNumber('');
     setDepartment('Regional Operations');
-    setJobTitle('Regional Operations Admin');
+    setJobTitle('City Operations Admin');
     setAdminNotes('');
     setPassword('');
-    setIsGlobalCreate(false);
+    setCreateTier('CITY');
+    setCreateScopeRegion('');
+    setCreateSupervisorId('');
     setJurisdictions([]);
     setFormError(null);
   };
 
   const openEditModal = (admin: AdminUser) => {
     const parts = splitFullName(admin.name, admin.surname);
+    const tier = resolveRowTier(admin);
     setEditingAdmin(admin);
     setEditFirstName(parts.firstName);
     setEditSurname(parts.lastName);
@@ -381,7 +519,9 @@ export default function AdminManagementPage() {
     setEditDepartment(admin.department || 'Regional Operations');
     setEditJobTitle(admin.jobTitle || '');
     setEditAdminNotes(admin.adminNotes || '');
-    setEditIsGlobal(admin.adminJurisdiction.length === 0);
+    setEditTier(tier);
+    setEditScopeRegion(admin.adminScopeRegion || '');
+    setEditSupervisorId(admin.supervisorId || '');
     setEditJurisdictions(admin.adminJurisdiction);
     setFormError(null);
   };
@@ -390,7 +530,7 @@ export default function AdminManagementPage() {
     e.preventDefault();
     setFormError(null);
 
-    if (!isGlobalCreate && jurisdictions.length === 0) {
+    if (createTier !== 'GLOBAL' && jurisdictions.length === 0) {
       setFormError('Please assign at least one city for a Normal Admin, or switch to Super Admin (Global).');
       return;
     }
@@ -410,7 +550,10 @@ export default function AdminManagementPage() {
           jobTitle: jobTitle.trim() || null,
           adminNotes: adminNotes.trim() || null,
           password,
-          adminJurisdiction: isGlobalCreate ? [] : jurisdictions,
+          adminTier: createTier,
+          adminScopeRegion: createTier === 'GLOBAL' ? null : createScopeRegion.trim() || null,
+          supervisorId: createTier === 'CITY' ? createSupervisorId || null : null,
+          adminJurisdiction: createTier === 'GLOBAL' ? [] : jurisdictions,
         }),
       });
       const data = await res.json();
@@ -430,7 +573,7 @@ export default function AdminManagementPage() {
     if (!editingAdmin) return;
     setFormError(null);
 
-    if (!editIsGlobal && editJurisdictions.length === 0) {
+    if (editTier !== 'GLOBAL' && editJurisdictions.length === 0) {
       setFormError('Please assign at least one city, or switch to Super Admin (Global).');
       return;
     }
@@ -449,7 +592,10 @@ export default function AdminManagementPage() {
           department: editDepartment.trim() || null,
           jobTitle: editJobTitle.trim() || null,
           adminNotes: editAdminNotes.trim() || null,
-          adminJurisdiction: editIsGlobal ? [] : editJurisdictions,
+          adminTier: editTier,
+          adminScopeRegion: editTier === 'GLOBAL' ? null : editScopeRegion.trim() || null,
+          supervisorId: editTier === 'CITY' ? editSupervisorId || null : null,
+          adminJurisdiction: editTier === 'GLOBAL' ? [] : editJurisdictions,
         }),
       });
       const data = await res.json();
@@ -502,21 +648,25 @@ export default function AdminManagementPage() {
 
   const filteredAdmins = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return admins;
-    return admins.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        (a.surname || '').toLowerCase().includes(q) ||
-        a.email.toLowerCase().includes(q) ||
-        (a.phone || '').toLowerCase().includes(q) ||
-        (a.employeeNumber || '').toLowerCase().includes(q) ||
-        (a.department || '').toLowerCase().includes(q) ||
-        a.adminJurisdiction.some((c) => c.toLowerCase().includes(q))
-    );
+    const list = !q
+      ? admins
+      : admins.filter(
+          (a) =>
+            a.name.toLowerCase().includes(q) ||
+            (a.surname || '').toLowerCase().includes(q) ||
+            a.email.toLowerCase().includes(q) ||
+            (a.phone || '').toLowerCase().includes(q) ||
+            (a.employeeNumber || '').toLowerCase().includes(q) ||
+            (a.adminScopeRegion || '').toLowerCase().includes(q) ||
+            a.adminJurisdiction.some((c) => c.toLowerCase().includes(q))
+        );
+    const rank: Record<AdminTier, number> = { GLOBAL: 0, REGION: 1, CITY: 2 };
+    return [...list].sort((a, b) => rank[resolveRowTier(a)] - rank[resolveRowTier(b)]);
   }, [admins, searchQuery]);
 
-  const superAdminCount = admins.filter((a) => a.adminJurisdiction.length === 0).length;
-  const regionalAdminCount = admins.length - superAdminCount;
+  const superAdminCount = admins.filter((a) => resolveRowTier(a) === 'GLOBAL').length;
+  const regionAdminCount = admins.filter((a) => resolveRowTier(a) === 'REGION').length;
+  const cityAdminCount = admins.filter((a) => resolveRowTier(a) === 'CITY').length;
 
   if (loading) {
     return (
@@ -533,10 +683,14 @@ export default function AdminManagementPage() {
         <div>
           <h2 className="text-2xl font-bold flex items-center gap-2 text-gray-900">
             <Shield className="w-6 h-6 text-purple-600" />
-            Admin Staff Directory &amp; Global Jurisdictions
+            {isCurrentGlobalAdmin
+              ? 'Admin Management Pyramid & Staff Directory'
+              : 'My Regional Team & City Admin Logs'}
           </h2>
           <p className="text-sm text-gray-500 mt-0.5">
-            Super Admins operate globally across all world cities and manage verified admin staff profiles
+            {isCurrentGlobalAdmin
+              ? 'Top-down pyramid: Super Admin (Global) → Normal Admin (Region Access) → Normal Admin (City Access)'
+              : 'View City-level Normal Admins under your regional scope and inspect their audit logs'}
           </p>
         </div>
         {isCurrentGlobalAdmin && (
@@ -556,15 +710,19 @@ export default function AdminManagementPage() {
 
       {/* RBAC Notice for Non-Global Admins */}
       {!isCurrentGlobalAdmin && (
-        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-sm text-amber-900 flex items-start gap-3">
-          <Lock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+        <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-2xl text-sm text-indigo-900 flex items-start gap-3">
+          <Lock className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
           <div>
-            <p className="font-bold">Super Administrator Access Required</p>
-            <p className="text-xs text-amber-800 mt-0.5">
-              You are signed in as a Regional Admin. Only Global Super Administrators can create new
-              admin accounts, edit staff credentials, or revoke admin privileges. You may still manage
-              non-admin users (such as converting Customers to Restaurant Partners) from the Users
-              Directory.
+            <p className="font-bold">
+              {currentAdminTier === 'REGION'
+                ? 'Normal Admin · Regional Oversight Mode (Read-Only Staff Directory)'
+                : 'Super Administrator Access Required'}
+            </p>
+            <p className="text-xs text-indigo-800 mt-0.5">
+              Only the Global Super Admin can create, edit, or revoke administrator accounts.
+              {currentAdminTier === 'REGION'
+                ? ' You can inspect the activity logs of any City-level Normal Admin listed below.'
+                : ' You may view only your own activity logs in Audit Logs.'}
             </p>
           </div>
         </div>
@@ -576,21 +734,37 @@ export default function AdminManagementPage() {
         </div>
       )}
 
-      {/* Summary Cards + Search */}
-      <div className="grid sm:grid-cols-3 gap-4">
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 flex items-center justify-between">
-          <div>
-            <p className="text-xs text-gray-500 uppercase font-semibold">Super Admins (Global)</p>
-            <p className="text-2xl font-bold text-purple-700 mt-0.5">{superAdminCount}</p>
+      {/* 3-Tier Pyramid Summary + Search */}
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {isCurrentGlobalAdmin && (
+          <div className="bg-white rounded-2xl border border-purple-200 p-4 flex items-center justify-between">
+            <div>
+              <p className="text-[11px] text-purple-600 uppercase font-bold">Tier 1 · Super Admin</p>
+              <p className="text-2xl font-bold text-purple-700 mt-0.5">{superAdminCount}</p>
+              <p className="text-[11px] text-gray-500">Global · Sees all logs</p>
+            </div>
+            <div className="p-3 bg-purple-50 rounded-xl">
+              <Crown className="w-5 h-5 text-purple-600" />
+            </div>
           </div>
-          <div className="p-3 bg-purple-50 rounded-xl">
-            <Crown className="w-5 h-5 text-purple-600" />
+        )}
+        <div className="bg-white rounded-2xl border border-indigo-200 p-4 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] text-indigo-600 uppercase font-bold">
+              Tier 2 · Region Access
+            </p>
+            <p className="text-2xl font-bold text-indigo-700 mt-0.5">{regionAdminCount}</p>
+            <p className="text-[11px] text-gray-500">Normal Admin · Team logs</p>
+          </div>
+          <div className="p-3 bg-indigo-50 rounded-xl">
+            <Globe className="w-5 h-5 text-indigo-600" />
           </div>
         </div>
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 flex items-center justify-between">
+        <div className="bg-white rounded-2xl border border-blue-200 p-4 flex items-center justify-between">
           <div>
-            <p className="text-xs text-gray-500 uppercase font-semibold">Normal / Regional Admins</p>
-            <p className="text-2xl font-bold text-blue-700 mt-0.5">{regionalAdminCount}</p>
+            <p className="text-[11px] text-blue-600 uppercase font-bold">Tier 3 · City Access</p>
+            <p className="text-2xl font-bold text-blue-700 mt-0.5">{cityAdminCount}</p>
+            <p className="text-[11px] text-gray-500">Normal Admin · Own logs</p>
           </div>
           <div className="p-3 bg-blue-50 rounded-xl">
             <MapPin className="w-5 h-5 text-blue-600" />
@@ -602,7 +776,7 @@ export default function AdminManagementPage() {
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search name, emp #, phone, city..."
+              placeholder="Search name, emp #, region, city..."
               className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-purple-500 outline-none"
             />
           </div>
@@ -615,17 +789,17 @@ export default function AdminManagementPage() {
           <table className="w-full text-sm">
             <thead className="bg-gray-50 border-b border-gray-100 text-xs uppercase text-gray-500">
               <tr>
-                <th className="px-5 py-3.5 text-left">Staff Member &amp; ID</th>
+                <th className="px-5 py-3.5 text-left">Admin Staff &amp; ID</th>
                 <th className="px-5 py-3.5 text-left">Contact Info</th>
-                <th className="px-5 py-3.5 text-left">Role &amp; Department</th>
-                <th className="px-5 py-3.5 text-left">Jurisdiction (World Cities)</th>
+                <th className="px-5 py-3.5 text-left">Pyramid Access Level</th>
+                <th className="px-5 py-3.5 text-left">Region &amp; Cities</th>
                 <th className="px-5 py-3.5 text-left">Status &amp; Activity</th>
-                {isCurrentGlobalAdmin && <th className="px-5 py-3.5 text-right">Controls</th>}
+                <th className="px-5 py-3.5 text-right">Logs &amp; Controls</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {filteredAdmins.map((admin) => {
-                const isSuper = admin.adminJurisdiction.length === 0;
+                const rowTier = resolveRowTier(admin);
                 const isSelf = admin.id === currentAdminId;
                 return (
                   <tr key={admin.id} className="hover:bg-gray-50/70 align-top">
@@ -633,9 +807,11 @@ export default function AdminManagementPage() {
                       <div className="flex items-start gap-3">
                         <div
                           className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-sm shrink-0 ${
-                            isSuper
+                            rowTier === 'GLOBAL'
                               ? 'bg-purple-100 text-purple-700'
-                              : 'bg-blue-100 text-blue-700'
+                              : rowTier === 'REGION'
+                                ? 'bg-indigo-100 text-indigo-700'
+                                : 'bg-blue-100 text-blue-700'
                           }`}
                         >
                           {admin.name
@@ -699,13 +875,25 @@ export default function AdminManagementPage() {
                     <td className="px-5 py-4 space-y-1">
                       <span
                         className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                          isSuper
+                          rowTier === 'GLOBAL'
                             ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                            : 'bg-blue-50 text-blue-800 border border-blue-200'
+                            : rowTier === 'REGION'
+                              ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                              : 'bg-blue-50 text-blue-800 border border-blue-200'
                         }`}
                       >
-                        {isSuper ? <Crown className="w-3 h-3" /> : <Shield className="w-3 h-3" />}
-                        {isSuper ? 'Super Admin' : 'Normal Admin'}
+                        {rowTier === 'GLOBAL' ? (
+                          <Crown className="w-3 h-3" />
+                        ) : rowTier === 'REGION' ? (
+                          <Globe className="w-3 h-3" />
+                        ) : (
+                          <Shield className="w-3 h-3" />
+                        )}
+                        {rowTier === 'GLOBAL'
+                          ? 'Super Admin (Global)'
+                          : rowTier === 'REGION'
+                            ? 'Normal Admin · Region Access'
+                            : 'Normal Admin · City Access'}
                       </span>
                       {admin.jobTitle && (
                         <p className="text-xs font-medium text-gray-800">{admin.jobTitle}</p>
@@ -716,11 +904,22 @@ export default function AdminManagementPage() {
                           {admin.department}
                         </p>
                       )}
+                      {admin.supervisor && (
+                        <p className="text-[11px] text-indigo-700 flex items-center gap-1">
+                          <GitBranch className="w-3 h-3" />
+                          Reports to: {admin.supervisor.name}
+                        </p>
+                      )}
                     </td>
 
-                    <td className="px-5 py-4">
+                    <td className="px-5 py-4 space-y-1.5">
+                      {admin.adminScopeRegion && (
+                        <p className="text-xs font-semibold text-indigo-800">
+                          Region: {admin.adminScopeRegion}
+                        </p>
+                      )}
                       <div className="flex flex-wrap gap-1 max-w-xs">
-                        {isSuper ? (
+                        {rowTier === 'GLOBAL' ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-50 text-purple-700 rounded-lg text-xs border border-purple-200 font-semibold">
                             <Globe className="w-3.5 h-3.5" />
                             Global (All World Cities)
@@ -758,46 +957,56 @@ export default function AdminManagementPage() {
                       </p>
                     </td>
 
-                    {isCurrentGlobalAdmin && (
-                      <td className="px-5 py-4 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(admin)}
-                            className="p-2 text-gray-600 hover:bg-gray-100 rounded-lg"
-                            title="Edit staff profile & cities"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          {!isSelf && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={busyId === admin.id}
-                                onClick={() => handleToggleActive(admin)}
-                                className="p-2 text-amber-700 hover:bg-amber-50 rounded-lg disabled:opacity-40"
-                                title={admin.isActive ? 'Deactivate admin' : 'Reactivate admin'}
-                              >
-                                {admin.isActive ? (
-                                  <Ban className="w-4 h-4" />
-                                ) : (
-                                  <ShieldCheck className="w-4 h-4 text-green-600" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyId === admin.id}
-                                onClick={() => handleRevoke(admin)}
-                                className="p-2 text-red-600 hover:bg-red-50 rounded-lg disabled:opacity-40"
-                                title="Revoke admin privileges"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    )}
+                    <td className="px-5 py-4 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <Link
+                          href={`/admin/logs?adminId=${encodeURIComponent(admin.id)}`}
+                          className="px-2.5 py-1.5 text-xs font-semibold bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 rounded-lg inline-flex items-center gap-1"
+                          title={`Inspect audit logs for ${admin.name}`}
+                        >
+                          <ScrollText className="w-3.5 h-3.5" />
+                          Logs
+                        </Link>
+                        {isCurrentGlobalAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(admin)}
+                              className="p-2 text-gray-600 hover:bg-gray-100 rounded-lg"
+                              title="Edit staff profile & pyramid access"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            {!isSelf && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busyId === admin.id}
+                                  onClick={() => handleToggleActive(admin)}
+                                  className="p-2 text-amber-700 hover:bg-amber-50 rounded-lg disabled:opacity-40"
+                                  title={admin.isActive ? 'Deactivate admin' : 'Reactivate admin'}
+                                >
+                                  {admin.isActive ? (
+                                    <Ban className="w-4 h-4" />
+                                  ) : (
+                                    <ShieldCheck className="w-4 h-4 text-green-600" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyId === admin.id}
+                                  onClick={() => handleRevoke(admin)}
+                                  className="p-2 text-red-600 hover:bg-red-50 rounded-lg disabled:opacity-40"
+                                  title="Revoke admin privileges"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 );
               })}
@@ -814,7 +1023,7 @@ export default function AdminManagementPage() {
               <div>
                 <h3 className="text-lg font-bold text-gray-900">Create Administrator Account</h3>
                 <p className="text-xs text-gray-500">
-                  Register verified staff details and assign any cities worldwide
+                  Register verified staff details and place them in the 3-tier management pyramid
                 </p>
               </div>
               <button
@@ -928,7 +1137,7 @@ export default function AdminManagementPage() {
                   <input
                     value={jobTitle}
                     onChange={(e) => setJobTitle(e.target.value)}
-                    placeholder="Regional Operations Admin"
+                    placeholder="City Operations Admin"
                     className="w-full px-3 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-purple-500 outline-none"
                   />
                 </div>
@@ -952,16 +1161,20 @@ export default function AdminManagementPage() {
                 </p>
               </div>
 
-              {/* World City & Scope Picker */}
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                  Admin Level &amp; Global City Assignment
+                  Pyramid Access Level &amp; Global City Assignment
                 </label>
-                <WorldCityPicker
+                <PyramidAccessPicker
+                  tier={createTier}
+                  onTierChange={setCreateTier}
+                  scopeRegion={createScopeRegion}
+                  onScopeRegionChange={setCreateScopeRegion}
+                  supervisorId={createSupervisorId}
+                  onSupervisorIdChange={setCreateSupervisorId}
                   selectedCities={jurisdictions}
-                  onChange={setJurisdictions}
-                  isGlobalMode={isGlobalCreate}
-                  onGlobalModeChange={setIsGlobalCreate}
+                  onCitiesChange={setJurisdictions}
+                  regionAdminOptions={regionAdminOptions}
                 />
               </div>
 
@@ -1000,7 +1213,7 @@ export default function AdminManagementPage() {
         </div>
       )}
 
-      {/* Edit Admin Profile & World Cities Modal (Super Admin Only) */}
+      {/* Edit Admin Profile & Pyramid Access Modal (Super Admin Only) */}
       {editingAdmin && isCurrentGlobalAdmin && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
@@ -1108,13 +1321,19 @@ export default function AdminManagementPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                  Admin Level &amp; Global City Assignment
+                  Pyramid Access Level &amp; Global City Assignment
                 </label>
-                <WorldCityPicker
+                <PyramidAccessPicker
+                  tier={editTier}
+                  onTierChange={setEditTier}
+                  scopeRegion={editScopeRegion}
+                  onScopeRegionChange={setEditScopeRegion}
+                  supervisorId={editSupervisorId}
+                  onSupervisorIdChange={setEditSupervisorId}
                   selectedCities={editJurisdictions}
-                  onChange={setEditJurisdictions}
-                  isGlobalMode={editIsGlobal}
-                  onGlobalModeChange={setEditIsGlobal}
+                  onCitiesChange={setEditJurisdictions}
+                  regionAdminOptions={regionAdminOptions}
+                  excludeAdminId={editingAdmin.id}
                 />
               </div>
 

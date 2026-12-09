@@ -34,8 +34,11 @@ model User {
   fcmToken                String?   // Firebase Cloud Messaging token for push notifications
   notificationPreferences Json?     // { orderUpdates, rescueDeals, promotions, newsletter }
   
-  // Admin & staff profile fields
-  adminJurisdiction String[]  @default([]) // Empty = Global Super Admin (all world cities); non-empty = city-scoped admin
+  // Admin & staff profile fields (3-tier pyramid: GLOBAL -> REGION -> CITY, role remains ADMIN)
+  adminJurisdiction String[]  @default([]) // Empty = Global Super Admin (all world cities); non-empty = region/city cities
+  adminTier         String    @default("CITY") // "GLOBAL" (Super Admin) | "REGION" (Country/Region access) | "CITY" (City access)
+  adminScopeRegion  String?                // Country or Region label for Region/City admins (e.g. "Turkey", "Europe", "Germany")
+  supervisorId      String?                // Optional direct parent admin ID in the management pyramid
   employeeNumber    String?   @unique      // Corporate/staff employee identifier (e.g. ADM-2026-001)
   department        String?                // Operations, Partner Relations, Trust & Safety, Executive, etc.
   jobTitle          String?                // Super Administrator, Regional Operations Admin, etc.
@@ -45,6 +48,8 @@ model User {
   updatedAt         DateTime  @updatedAt
 
   // Relations
+  supervisor        User?              @relation("AdminHierarchy", fields: [supervisorId], references: [id], onDelete: SetNull)
+  subordinates      User[]             @relation("AdminHierarchy")
   ownedRestaurants  Restaurant[]
   orders            Order[]            @relation("CustomerOrders")
   courierDeliveries Order[]            @relation("CourierDeliveries")

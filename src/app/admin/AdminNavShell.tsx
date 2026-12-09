@@ -19,31 +19,41 @@ interface AdminNavShellProps {
   adminName: string;
   adminEmail: string;
   adminJurisdiction: string[];
+  adminTier?: string | null;
+  adminScopeRegion?: string | null;
   employeeNumber?: string | null;
   jobTitle?: string | null;
   children: React.ReactNode;
 }
 
-const NAV_ITEMS = [
-  { href: '/admin', label: 'Command Center', icon: LayoutDashboard, exact: true, superAdminOnly: false },
-  { href: '/admin/requests', label: 'Change Requests', icon: FileDiff, exact: false, superAdminOnly: false },
-  { href: '/admin/marketing', label: 'Marketing', icon: Tag, exact: false, superAdminOnly: false },
-  { href: '/admin/support', label: 'Support Desk', icon: MessageSquare, exact: false, superAdminOnly: false },
-  { href: '/admin/users/admins', label: 'Admin Staff', icon: UserCog, exact: false, superAdminOnly: true },
-  { href: '/admin/logs', label: 'Audit Logs', icon: ScrollText, exact: false, superAdminOnly: false },
-];
-
 export function AdminNavShell({
   adminName,
   adminEmail,
   adminJurisdiction,
+  adminTier,
+  adminScopeRegion,
   employeeNumber,
   jobTitle,
   children,
 }: AdminNavShellProps) {
   const pathname = usePathname();
-  const isGlobal = adminJurisdiction.length === 0;
-  const visibleNavItems = NAV_ITEMS.filter((item) => !item.superAdminOnly || isGlobal);
+  const isGlobal = adminJurisdiction.length === 0 || adminTier === 'GLOBAL';
+  const isRegion = !isGlobal && adminTier === 'REGION';
+
+  const navItems = [
+    { href: '/admin', label: 'Command Center', icon: LayoutDashboard, exact: true, show: true },
+    { href: '/admin/requests', label: 'Change Requests', icon: FileDiff, exact: false, show: true },
+    { href: '/admin/marketing', label: 'Marketing', icon: Tag, exact: false, show: true },
+    { href: '/admin/support', label: 'Support Desk', icon: MessageSquare, exact: false, show: true },
+    {
+      href: '/admin/users/admins',
+      label: isGlobal ? 'Admin Staff' : 'My Region Team',
+      icon: UserCog,
+      exact: false,
+      show: isGlobal || isRegion,
+    },
+    { href: '/admin/logs', label: 'Audit Logs', icon: ScrollText, exact: false, show: true },
+  ].filter((item) => item.show);
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -55,7 +65,9 @@ export function AdminNavShell({
                 className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                   isGlobal
                     ? 'bg-gradient-to-br from-purple-600 to-indigo-600'
-                    : 'bg-gradient-to-br from-red-500 to-orange-500'
+                    : isRegion
+                      ? 'bg-gradient-to-br from-indigo-500 to-blue-600'
+                      : 'bg-gradient-to-br from-red-500 to-orange-500'
                 }`}
               >
                 {isGlobal ? (
@@ -79,18 +91,38 @@ export function AdminNavShell({
               </div>
             </div>
 
-            {/* Regional / Global Jurisdiction Scope Badge */}
+            {/* 3-Tier Pyramid Scope Badge */}
             <div className="flex flex-wrap items-center gap-1.5">
               {isGlobal ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-full text-xs font-semibold">
                   <Globe className="w-3.5 h-3.5" />
                   Super Admin · Global (All World Cities)
                 </span>
+              ) : isRegion ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-full text-xs font-semibold">
+                    <Globe className="w-3.5 h-3.5" />
+                    Normal Admin · Region Access{adminScopeRegion ? ` (${adminScopeRegion})` : ''}
+                  </span>
+                  {adminJurisdiction.slice(0, 4).map((city) => (
+                    <span
+                      key={city}
+                      className="px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-full text-xs font-medium"
+                    >
+                      {city}
+                    </span>
+                  ))}
+                  {adminJurisdiction.length > 4 && (
+                    <span className="text-xs text-gray-500 font-medium">
+                      +{adminJurisdiction.length - 4} more
+                    </span>
+                  )}
+                </>
               ) : (
                 <>
                   <span className="text-xs font-medium text-gray-500 inline-flex items-center gap-1">
                     <MapPin className="w-3.5 h-3.5 text-red-500" />
-                    Regional Admin:
+                    Normal Admin (City Access):
                   </span>
                   {adminJurisdiction.map((city) => (
                     <span
@@ -106,7 +138,7 @@ export function AdminNavShell({
           </div>
 
           <nav className="flex gap-1 -mb-px overflow-x-auto" aria-label="Admin sections">
-            {visibleNavItems.map((item) => {
+            {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = item.exact
                 ? pathname === item.href

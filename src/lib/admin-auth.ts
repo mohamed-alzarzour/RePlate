@@ -3,11 +3,15 @@ import type { Prisma } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { canAccessRegion, isGlobalAdmin } from '@/lib/admin-jurisdiction';
+import { resolveAdminTier, type AdminTier } from '@/lib/admin-hierarchy';
 
 export interface AdminContext {
   adminId: string;
   adminJurisdiction: string[];
   isGlobal: boolean;
+  adminTier: AdminTier;
+  adminScopeRegion: string | null;
+  supervisorId: string | null;
   allCoveredRegions: string[];
 }
 
@@ -23,7 +27,15 @@ export async function requireAdmin(): Promise<AdminAuthResult> {
 
   const adminUser = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { id: true, role: true, isActive: true, adminJurisdiction: true },
+    select: {
+      id: true,
+      role: true,
+      isActive: true,
+      adminJurisdiction: true,
+      adminTier: true,
+      adminScopeRegion: true,
+      supervisorId: true,
+    },
   });
 
   if (!adminUser || !adminUser.isActive || adminUser.role !== 'ADMIN') {
@@ -32,6 +44,11 @@ export async function requireAdmin(): Promise<AdminAuthResult> {
 
   const adminJurisdiction = adminUser.adminJurisdiction || [];
   const isGlobal = isGlobalAdmin(adminJurisdiction);
+  const adminTier = resolveAdminTier({
+    adminTier: adminUser.adminTier,
+    adminJurisdiction,
+    isGlobal,
+  });
 
   let allCoveredRegions: string[] = [];
   if (!isGlobal) {
@@ -48,6 +65,9 @@ export async function requireAdmin(): Promise<AdminAuthResult> {
       adminId: adminUser.id,
       adminJurisdiction,
       isGlobal,
+      adminTier,
+      adminScopeRegion: adminUser.adminScopeRegion ?? null,
+      supervisorId: adminUser.supervisorId ?? null,
       allCoveredRegions,
     },
   };

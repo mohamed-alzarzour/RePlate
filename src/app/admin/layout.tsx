@@ -26,6 +26,8 @@ export default async function AdminLayout({
       role: true,
       isActive: true,
       adminJurisdiction: true,
+      adminTier: true,
+      adminScopeRegion: true,
       employeeNumber: true,
       jobTitle: true,
     },
@@ -40,6 +42,8 @@ export default async function AdminLayout({
       adminName={adminUser.name}
       adminEmail={adminUser.email}
       adminJurisdiction={adminUser.adminJurisdiction || []}
+      adminTier={adminUser.adminTier}
+      adminScopeRegion={adminUser.adminScopeRegion}
       employeeNumber={adminUser.employeeNumber}
       jobTitle={adminUser.jobTitle}
     >

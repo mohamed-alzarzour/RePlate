@@ -6,6 +6,11 @@ import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { isGlobalAdmin } from '@/lib/admin-jurisdiction';
+import {
+  getVisibleLogAdminIds,
+  resolveAdminTier,
+  type AdminHierarchyNode,
+} from '@/lib/admin-hierarchy';
 import { normalizeJurisdictionCities } from '@/lib/world-cities';
 import { normalizeEmail, strongPasswordSchema } from '@/lib/security';
 
@@ -17,6 +22,8 @@ const optionalTrimmed = (max: number) =>
     .optional()
     .nullable()
     .transform((v) => (v && v.length > 0 ? v : null));
+
+const adminTierSchema = z.enum(['GLOBAL', 'REGION', 'CITY']);
 
 const createAdminSchema = z
   .object({
@@ -30,6 +37,9 @@ const createAdminSchema = z
     jobTitle: optionalTrimmed(100),
     adminNotes: optionalTrimmed(500),
     password: strongPasswordSchema,
+    adminTier: adminTierSchema.optional(),
+    adminScopeRegion: optionalTrimmed(100),
+    supervisorId: optionalTrimmed(80),
     adminJurisdiction: z.array(z.string().trim().min(1).max(100)).default([]),
   })
   .refine((data) => Boolean(data.firstName || data.name), {
@@ -47,6 +57,9 @@ const updateAdminSchema = z.object({
   department: optionalTrimmed(80),
   jobTitle: optionalTrimmed(100),
   adminNotes: optionalTrimmed(500),
+  adminTier: adminTierSchema.optional(),
+  adminScopeRegion: optionalTrimmed(100),
+  supervisorId: optionalTrimmed(80),
   adminJurisdiction: z.array(z.string().trim().min(1).max(100)).optional(),
   isActive: z.boolean().optional(),
 });
@@ -61,6 +74,17 @@ const ADMIN_PUBLIC_SELECT = {
   department: true,
   jobTitle: true,
   adminNotes: true,
+  adminTier: true,
+  adminScopeRegion: true,
+  supervisorId: true,
+  supervisor: {
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      employeeNumber: true,
+    },
+  },
   role: true,
   isActive: true,
   adminJurisdiction: true,
@@ -73,7 +97,10 @@ function composeFullName(firstName?: string, name?: string, surname?: string | n
     return surname ? `${firstName.trim()} ${surname.trim()}` : firstName.trim();
   }
   const base = (name || '').trim();
-  if (surname && !base.toLocaleLowerCase('tr-TR').endsWith(` ${surname.trim().toLocaleLowerCase('tr-TR')}`)) {
+  if (
+    surname &&
+    !base.toLocaleLowerCase('tr-TR').endsWith(` ${surname.trim().toLocaleLowerCase('tr-TR')}`)
+  ) {
     return `${base} ${surname.trim()}`;
   }
   return base;
@@ -86,7 +113,17 @@ async function getAuthenticatedAdmin() {
   }
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { id: true, role: true, isActive: true, adminJurisdiction: true },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      isActive: true,
+      adminJurisdiction: true,
+      adminTier: true,
+      adminScopeRegion: true,
+      supervisorId: true,
+    },
   });
   if (!user || !user.isActive || user.role !== 'ADMIN') {
     return { error: 'Forbidden', status: 403 as const, user: null };
@@ -102,21 +139,44 @@ export async function GET() {
     }
 
     const callerIsGlobal = isGlobalAdmin(authResult.user.adminJurisdiction);
+    const callerTier = resolveAdminTier({
+      adminTier: authResult.user.adminTier,
+      adminJurisdiction: authResult.user.adminJurisdiction,
+      isGlobal: callerIsGlobal,
+    });
 
-    const admins = await prisma.user.findMany({
+    const allAdmins = await prisma.user.findMany({
       where: { role: 'ADMIN' },
       select: ADMIN_PUBLIC_SELECT,
       orderBy: { createdAt: 'desc' },
     });
 
-    // Hide internal Super Admin HR notes from regional admins
-    const sanitizedAdmins = callerIsGlobal
-      ? admins
-      : admins.map((a) => ({ ...a, adminNotes: null }));
+    // Respect pyramid visibility:
+    // - Super Admin sees all admins + internal notes
+    // - Region-access Normal Admin sees themselves + their subordinate City Admins (no internal notes)
+    // - City-access Normal Admin sees only themselves (no internal notes)
+    const callerNode: AdminHierarchyNode = {
+      id: authResult.user.id,
+      name: authResult.user.name,
+      email: authResult.user.email,
+      adminTier: callerTier,
+      adminScopeRegion: authResult.user.adminScopeRegion ?? null,
+      supervisorId: authResult.user.supervisorId ?? null,
+      adminJurisdiction: authResult.user.adminJurisdiction || [],
+    };
+    const allowedIds = getVisibleLogAdminIds(callerNode, allAdmins);
+
+    const visibleAdmins =
+      allowedIds === null
+        ? allAdmins
+        : allAdmins
+            .filter((a) => allowedIds.includes(a.id))
+            .map((a) => ({ ...a, adminNotes: null }));
 
     return NextResponse.json({
-      admins: sanitizedAdmins,
+      admins: visibleAdmins,
       isCurrentGlobalAdmin: callerIsGlobal,
+      currentAdminTier: callerTier,
       currentAdminId: authResult.user.id,
     });
   } catch (error) {
@@ -159,11 +219,27 @@ export async function POST(request: NextRequest) {
       jobTitle,
       adminNotes,
       password,
+      adminTier: requestedTier,
+      adminScopeRegion,
+      supervisorId,
     } = validated.data;
 
     const email = normalizeEmail(validated.data.email);
     const fullName = composeFullName(firstName, rawName, surname);
     const cleanJurisdictions = normalizeJurisdictionCities(validated.data.adminJurisdiction);
+
+    const effectiveTier =
+      requestedTier ?? (cleanJurisdictions.length === 0 ? 'GLOBAL' : 'CITY');
+    const finalJurisdictions = effectiveTier === 'GLOBAL' ? [] : cleanJurisdictions;
+    const finalScopeRegion = effectiveTier === 'GLOBAL' ? null : (adminScopeRegion ?? null);
+    const finalSupervisorId = effectiveTier === 'GLOBAL' ? null : (supervisorId ?? null);
+
+    if (effectiveTier !== 'GLOBAL' && finalJurisdictions.length === 0) {
+      return NextResponse.json(
+        { error: 'Please assign at least one city for a Normal Admin account' },
+        { status: 400 }
+      );
+    }
 
     const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
     if (existing) {
@@ -196,11 +272,18 @@ export async function POST(request: NextRequest) {
         department: department ?? null,
         jobTitle:
           jobTitle ??
-          (cleanJurisdictions.length === 0 ? 'Super Administrator' : 'Regional Operations Admin'),
+          (effectiveTier === 'GLOBAL'
+            ? 'Super Administrator'
+            : effectiveTier === 'REGION'
+              ? 'Regional Operations Admin'
+              : 'City Operations Admin'),
         adminNotes: adminNotes ?? null,
+        adminTier: effectiveTier,
+        adminScopeRegion: finalScopeRegion,
+        supervisorId: finalSupervisorId,
         passwordHash: hashedPassword,
         role: 'ADMIN',
-        adminJurisdiction: cleanJurisdictions,
+        adminJurisdiction: finalJurisdictions,
         emailVerified: true,
       },
       select: ADMIN_PUBLIC_SELECT,
@@ -219,7 +302,10 @@ export async function POST(request: NextRequest) {
         phone: phone ?? null,
         employeeNumber: employeeNumber ?? null,
         department: department ?? null,
-        jurisdiction: cleanJurisdictions,
+        adminTier: effectiveTier,
+        adminScopeRegion: finalScopeRegion,
+        supervisorId: finalSupervisorId,
+        jurisdiction: finalJurisdictions,
       },
       ipAddress: getClientIP(request),
     });
@@ -266,7 +352,15 @@ export async function PATCH(request: NextRequest) {
 
     const target = await prisma.user.findUnique({
       where: { id: input.id },
-      select: { id: true, role: true, name: true, surname: true, employeeNumber: true },
+      select: {
+        id: true,
+        role: true,
+        name: true,
+        surname: true,
+        employeeNumber: true,
+        adminTier: true,
+        adminJurisdiction: true,
+      },
     });
     if (!target || target.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Admin not found' }, { status: 404 });
@@ -300,9 +394,39 @@ export async function PATCH(request: NextRequest) {
     if (input.department !== undefined) updateData.department = input.department;
     if (input.jobTitle !== undefined) updateData.jobTitle = input.jobTitle;
     if (input.adminNotes !== undefined) updateData.adminNotes = input.adminNotes;
-    if (input.adminJurisdiction !== undefined) {
-      updateData.adminJurisdiction = normalizeJurisdictionCities(input.adminJurisdiction);
+
+    const nextTier =
+      input.adminTier ??
+      (input.adminJurisdiction !== undefined
+        ? input.adminJurisdiction.length === 0
+          ? 'GLOBAL'
+          : target.adminTier === 'REGION'
+            ? 'REGION'
+            : 'CITY'
+        : undefined);
+
+    if (nextTier === 'GLOBAL') {
+      updateData.adminTier = 'GLOBAL';
+      updateData.adminJurisdiction = [];
+      updateData.adminScopeRegion = null;
+      updateData.supervisor = { disconnect: true };
+    } else {
+      if (nextTier) updateData.adminTier = nextTier;
+      if (input.adminJurisdiction !== undefined) {
+        updateData.adminJurisdiction = normalizeJurisdictionCities(input.adminJurisdiction);
+      }
+      if (input.adminScopeRegion !== undefined) {
+        updateData.adminScopeRegion = input.adminScopeRegion;
+      }
+      if (input.supervisorId !== undefined) {
+        if (input.supervisorId && input.supervisorId !== input.id) {
+          updateData.supervisor = { connect: { id: input.supervisorId } };
+        } else {
+          updateData.supervisor = { disconnect: true };
+        }
+      }
     }
+
     if (input.isActive !== undefined) {
       updateData.isActive = input.isActive;
       updateData.tokenVersion = { increment: 1 };
@@ -323,6 +447,9 @@ export async function PATCH(request: NextRequest) {
         event: 'update_admin_profile',
         name: updated.name,
         employeeNumber: updated.employeeNumber,
+        adminTier: updated.adminTier,
+        adminScopeRegion: updated.adminScopeRegion,
+        supervisorId: updated.supervisorId,
         adminJurisdiction: updated.adminJurisdiction,
         isActive: updated.isActive,
       },
@@ -372,6 +499,9 @@ export async function DELETE(request: NextRequest) {
       where: { id: adminId },
       data: {
         role: 'CUSTOMER',
+        adminTier: 'CITY',
+        adminScopeRegion: null,
+        supervisorId: null,
         adminJurisdiction: [],
         tokenVersion: { increment: 1 },
       },
