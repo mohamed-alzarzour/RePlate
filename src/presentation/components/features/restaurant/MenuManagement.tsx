@@ -1,33 +1,42 @@
-// Menu Management Component - CRUD for menu items
+// Menu Management Pro - zodResolver, Options/Modifiers builder, Dietary/Allergens, Rescue trigger
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  Plus, 
-  Pencil, 
-  Trash2, 
-  X, 
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  X,
   Search,
-  Image as ImageIcon,
-  DollarSign,
-  Tag,
-  FileText,
   Loader2,
   Check,
   AlertTriangle,
-  Upload,
-  ClipboardList,
-  Sparkles
+  Sparkles,
+  SlidersHorizontal,
+  Clock,
+  Flame,
 } from 'lucide-react';
 import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { UploadDropzone } from '@/lib/uploadthing';
 import { RescueSettingsModal } from './RescueSettingsModal';
 import { DualImageInput } from '../../common/DualImageInput';
 
-// Types
-interface MenuItem {
+export interface ModifierChoiceDraft {
+  name: string;
+  priceAdd: number;
+}
+
+export interface ModifierGroupDraft {
+  name: string;
+  isRequired: boolean;
+  minSelect: number;
+  maxSelect: number;
+  choices: ModifierChoiceDraft[];
+}
+
+export interface MenuItem {
   id: string;
   name: string;
   description: string;
@@ -35,35 +44,80 @@ interface MenuItem {
   category: string;
   imageUrl: string | null;
   isAvailable: boolean;
-  ingredients?: string;
-  nutritionInfo?: string;
-  maxDailyQuantity?: number;
+  ingredients?: string | null;
+  nutritionInfo?: string | null;
+  maxDailyQuantity?: number | null;
   soldCount?: number;
-  nightlyRescueItems?: any[]; // Simplified for display
+  calories?: number | null;
+  prepTime?: number | null;
+  allergens?: string[];
+  dietaryTags?: string[];
+  itemOptions?: Array<{
+    id?: string;
+    name: string;
+    isRequired: boolean;
+    minSelect: number;
+    maxSelect: number;
+    choices: Array<{ id?: string; name: string; priceAdd: number }>;
+  }>;
+  nightlyRescueItems?: Array<{ id: string; status: string; discountPercent?: number }>;
   approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
 }
 
-// Mock data
-const MOCK_MENU_ITEMS: MenuItem[] = [
-  { id: '1', name: 'Grilled Salmon', description: 'Fresh Atlantic salmon with herbs', price: 24.99, category: 'Main Course', imageUrl: '/images/food/salmon.jpg', isAvailable: true, maxDailyQuantity: 20 },
-  { id: '2', name: 'Caesar Salad', description: 'Romaine lettuce with Caesar dressing', price: 12.99, category: 'Salads', imageUrl: '/images/food/caesar.jpg', isAvailable: true },
-  { id: '3', name: 'Margherita Pizza', description: 'Classic tomato, mozzarella, basil', price: 16.99, category: 'Pizza', imageUrl: '/images/food/pizza.jpg', isAvailable: true, maxDailyQuantity: 50 },
-  { id: '4', name: 'Chocolate Cake', description: 'Rich chocolate with ganache', price: 8.99, category: 'Desserts', imageUrl: '/images/food/cake.jpg', isAvailable: false },
-  { id: '5', name: 'Beef Burger', description: 'Angus beef with all the fixings', price: 14.99, category: 'Main Course', imageUrl: '/images/food/burger.jpg', isAvailable: true },
+const DEFAULT_CATEGORIES = [
+  'Main Course',
+  'Starters',
+  'Kebabs & Grill',
+  'Burgers',
+  'Pizza',
+  'Salads',
+  'Sides',
+  'Desserts',
+  'Drinks',
+  'Healthy',
+  'Traditional',
 ];
 
-const CATEGORIES = ['Burgers', 'Pizza', 'Sushi', 'Desserts', 'Drinks', 'Healthy', 'Traditional', 'Main Course', 'Starter', 'Sides', 'Salads'];
+const ALLERGEN_OPTIONS = [
+  'GLUTEN',
+  'MILK',
+  'EGGS',
+  'TREE_NUTS',
+  'PEANUTS',
+  'SESAME',
+  'SOY',
+  'FISH',
+  'SHELLFISH',
+  'WHEAT',
+  'MUSTARD',
+] as const;
 
-// Form schema
+const DIETARY_OPTIONS = [
+  'HALAL',
+  'VEGETARIAN',
+  'VEGAN',
+  'GLUTEN_FREE',
+  'DAIRY_FREE',
+  'NUT_FREE',
+  'ORGANIC',
+  'HIGH_PROTEIN',
+  'LOW_CARB',
+  'SUGAR_FREE',
+] as const;
+
 const menuItemSchema = z.object({
-  name: z.string().min(2, 'Name must be at least 2 characters'),
-  description: z.string().min(10, 'Description must be at least 10 characters'),
-  price: z.number().min(0.01, 'Price must be greater than 0'),
-  category: z.string().min(1, 'Please select a category'),
-  imageUrl: z.string().url('Please enter a valid URL').or(z.string().length(0)),
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(120),
+  description: z.string().trim().min(10, 'Description must be at least 10 characters').max(1000),
+  price: z
+    .number({ message: 'Enter a valid price' })
+    .min(0.01, 'Price must be greater than ₺0.00'),
+  category: z.string().min(1, 'Select a category'),
   ingredients: z.string().optional(),
   nutritionInfo: z.string().optional(),
-  maxDailyQuantity: z.number().optional(),
+  maxDailyQuantity: z.union([z.number().int().min(1), z.nan()]).optional(),
+  calories: z.union([z.number().int().min(0), z.nan()]).optional(),
+  prepTime: z.union([z.number().int().min(1).max(240), z.nan()]).optional(),
+  isAvailable: z.boolean(),
 });
 
 type MenuItemFormData = z.infer<typeof menuItemSchema>;
@@ -75,159 +129,293 @@ interface MenuManagementProps {
   onUpdate?: () => void;
 }
 
-export function MenuManagement({ restaurantId, initialItems = [], availableCategories = [], onUpdate }: MenuManagementProps) {
+export function MenuManagement({
+  restaurantId,
+  initialItems = [],
+  availableCategories = [],
+  onUpdate,
+}: MenuManagementProps) {
   const [items, setItems] = useState<MenuItem[]>(initialItems);
+  const [prevInitialItems, setPrevInitialItems] = useState<MenuItem[]>(initialItems);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isRescueModalOpen, setIsRescueModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [uploadedImageUrl, setUploadedImageUrl] = useState<string>('');
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(
+    null
+  );
 
-  // Sync items when props change
-  useEffect(() => {
-    if (initialItems) {
-      setItems(initialItems);
-    }
-  }, [initialItems]);
+  // Extended state outside scalar RHF inputs
+  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
+  const [allergens, setAllergens] = useState<string[]>([]);
+  const [dietaryTags, setDietaryTags] = useState<string[]>([]);
+  const [itemOptions, setItemOptions] = useState<ModifierGroupDraft[]>([]);
 
-  const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm<MenuItemFormData>();
+  if (initialItems !== prevInitialItems) {
+    setPrevInitialItems(initialItems);
+    setItems(initialItems);
+  }
 
-  const [isRescueModalOpen, setIsRescueModalOpen] = useState(false);
+  const {
+    register,
+    handleSubmit,
+    reset,
+    formState: { errors },
+  } = useForm<MenuItemFormData>({
+    resolver: zodResolver(menuItemSchema),
+    defaultValues: {
+      name: '',
+      description: '',
+      price: 0,
+      category: availableCategories[0] || 'Main Course',
+      ingredients: '',
+      nutritionInfo: '',
+      isAvailable: true,
+    },
+  });
 
+  const categories = availableCategories.length > 0 ? availableCategories : DEFAULT_CATEGORIES;
 
-
-  // Filter items
-  const filteredItems = items.filter(item => {
-    const matchesSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         item.description.toLowerCase().includes(searchQuery.toLowerCase());
+  const filteredItems = items.filter((item) => {
+    const matchesSearch =
+      item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      item.description.toLowerCase().includes(searchQuery.toLowerCase());
     const matchesCategory = !selectedCategory || item.category === selectedCategory;
     return matchesSearch && matchesCategory;
   });
 
-  // Open modal for create/edit
-  const openModal = useCallback((item?: MenuItem) => {
-    if (item) {
-      setEditingItem(item);
-      setValue('name', item.name);
-      setValue('description', item.description);
-      setValue('price', item.price);
-      setValue('category', item.category);
-      setValue('imageUrl', item.imageUrl || '');
-      setValue('ingredients', item.ingredients || '');
-      setValue('nutritionInfo', item.nutritionInfo || '');
-      setValue('maxDailyQuantity', item.maxDailyQuantity);
-    } else {
-      setEditingItem(null);
-      reset();
-    }
-    setIsModalOpen(true);
-  }, [reset, setValue]);
-
-  // Close modal
-  const closeModal = useCallback(() => {
-    setIsModalOpen(false);
+  const openAddModal = () => {
     setEditingItem(null);
-    reset();
-  }, [reset]);
+    setUploadedImageUrl(null);
+    setAllergens([]);
+    setDietaryTags([]);
+    setItemOptions([]);
+    setFeedback(null);
+    reset({
+      name: '',
+      description: '',
+      price: 0,
+      category: categories[0] || 'Main Course',
+      ingredients: '',
+      nutritionInfo: '',
+      maxDailyQuantity: Number.NaN,
+      calories: Number.NaN,
+      prepTime: Number.NaN,
+      isAvailable: true,
+    });
+    setIsModalOpen(true);
+  };
 
-  // Submit handler
-  const onSubmit = useCallback(async (data: MenuItemFormData) => {
-    if (!restaurantId) return;
-    
+  const openEditModal = (item: MenuItem) => {
+    setEditingItem(item);
+    setUploadedImageUrl(item.imageUrl || null);
+    setAllergens(item.allergens || []);
+    setDietaryTags(item.dietaryTags || []);
+    setItemOptions(
+      (item.itemOptions || []).map((opt) => ({
+        name: opt.name,
+        isRequired: opt.isRequired,
+        minSelect: opt.minSelect,
+        maxSelect: opt.maxSelect,
+        choices: opt.choices.map((c) => ({ name: c.name, priceAdd: c.priceAdd })),
+      }))
+    );
+    setFeedback(null);
+    reset({
+      name: item.name,
+      description: item.description,
+      price: item.price,
+      category: item.category,
+      ingredients: item.ingredients || '',
+      nutritionInfo: item.nutritionInfo || '',
+      maxDailyQuantity: item.maxDailyQuantity ?? Number.NaN,
+      calories: item.calories ?? Number.NaN,
+      prepTime: item.prepTime ?? Number.NaN,
+      isAvailable: item.isAvailable,
+    });
+    setIsModalOpen(true);
+  };
+
+  const addOptionGroup = () => {
+    setItemOptions((prev) => [
+      ...prev,
+      {
+        name: 'Size',
+        isRequired: true,
+        minSelect: 1,
+        maxSelect: 1,
+        choices: [
+          { name: 'Regular', priceAdd: 0 },
+          { name: 'Large', priceAdd: 30 },
+        ],
+      },
+    ]);
+  };
+
+  const updateOptionGroup = (idx: number, patch: Partial<ModifierGroupDraft>) => {
+    setItemOptions((prev) => prev.map((g, i) => (i === idx ? { ...g, ...patch } : g)));
+  };
+
+  const removeOptionGroup = (idx: number) => {
+    setItemOptions((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const addChoice = (groupIdx: number) => {
+    setItemOptions((prev) =>
+      prev.map((g, i) =>
+        i === groupIdx ? { ...g, choices: [...g.choices, { name: '', priceAdd: 0 }] } : g
+      )
+    );
+  };
+
+  const updateChoice = (
+    groupIdx: number,
+    choiceIdx: number,
+    patch: Partial<ModifierChoiceDraft>
+  ) => {
+    setItemOptions((prev) =>
+      prev.map((g, i) =>
+        i === groupIdx
+          ? {
+              ...g,
+              choices: g.choices.map((c, ci) => (ci === choiceIdx ? { ...c, ...patch } : c)),
+            }
+          : g
+      )
+    );
+  };
+
+  const removeChoice = (groupIdx: number, choiceIdx: number) => {
+    setItemOptions((prev) =>
+      prev.map((g, i) =>
+        i === groupIdx ? { ...g, choices: g.choices.filter((_, ci) => ci !== choiceIdx) } : g
+      )
+    );
+  };
+
+  const onSubmit = async (data: MenuItemFormData) => {
+    if (!restaurantId) {
+      setFeedback({ type: 'error', text: 'Restaurant ID missing. Refresh the dashboard.' });
+      return;
+    }
+
+    const sanitizedOptions = itemOptions
+      .map((g) => ({
+        name: g.name.trim(),
+        isRequired: g.isRequired,
+        minSelect: g.isRequired ? Math.max(1, g.minSelect) : g.minSelect,
+        maxSelect: Math.max(1, g.maxSelect),
+        choices: g.choices
+          .filter((c) => c.name.trim().length > 0)
+          .map((c) => ({ name: c.name.trim(), priceAdd: Math.max(0, Number(c.priceAdd) || 0) })),
+      }))
+      .filter((g) => g.name.length > 0 && g.choices.length > 0);
+
     setIsSubmitting(true);
-    
+    setFeedback(null);
     try {
-      // Sanitize data
       const payload = {
-        ...data,
+        name: data.name,
+        description: data.description,
         price: Number(data.price),
-        maxDailyQuantity: data.maxDailyQuantity ? Number(data.maxDailyQuantity) : null,
-        imageUrl: data.imageUrl || (editingItem ? editingItem.imageUrl : null),
+        category: data.category,
+        imageUrl: uploadedImageUrl || null,
+        ingredients: data.ingredients || null,
+        nutritionInfo: data.nutritionInfo || null,
+        maxDailyQuantity:
+          typeof data.maxDailyQuantity === 'number' && !Number.isNaN(data.maxDailyQuantity)
+            ? data.maxDailyQuantity
+            : null,
+        calories:
+          typeof data.calories === 'number' && !Number.isNaN(data.calories) ? data.calories : null,
+        prepTime:
+          typeof data.prepTime === 'number' && !Number.isNaN(data.prepTime) ? data.prepTime : null,
+        allergens,
+        dietaryTags,
+        itemOptions: sanitizedOptions,
+        isAvailable: data.isAvailable,
+        restaurantId,
       };
 
-      let response;
-      if (editingItem) {
-        // Update existing item
-        response = await fetch(`/api/restaurant/menu/${editingItem.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+      const res = editingItem
+        ? await fetch(`/api/restaurant/menu/${editingItem.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+        : await fetch('/api/restaurant/menu', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+
+      const result = await res.json();
+      if (!res.ok) {
+        throw new Error(result.error || 'Failed to save menu item');
+      }
+
+      if (result.pendingApproval) {
+        setFeedback({
+          type: 'info',
+          text: 'Changes submitted for Admin Approval! Your live item remains unchanged until reviewed.',
         });
       } else {
-        // Create new item
-        response = await fetch('/api/restaurant/menu', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...payload,
-            restaurantId,
-          }),
+        setFeedback({
+          type: 'success',
+          text: editingItem
+            ? 'Menu item updated.'
+            : 'New menu item created and submitted for Admin Approval.',
         });
       }
 
-      if (!response.ok) {
-        const text = await response.text();
-        console.error('Server error status:', response.status, response.statusText);
-        console.error('Server error raw body:', text);
-        
-        let errorData = {};
-        try {
-            errorData = JSON.parse(text);
-        } catch (e) {
-            // Not JSON
-        }
-        console.error('Server error parsed:', errorData);
-        throw new Error((errorData as any).details || (errorData as any).error || `Request failed: ${response.status} ${response.statusText}`);
-      }
-      
-      if (onUpdate) {
-        onUpdate(); // Refresh parent data
-      }
-      closeModal();
-      
-    } catch (error) {
-      console.error('Menu save error:', error);
-      alert(error instanceof Error ? error.message : 'Failed to save menu item');
+      setIsModalOpen(false);
+      onUpdate?.();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to save menu item',
+      });
     } finally {
       setIsSubmitting(false);
     }
-  }, [editingItem, closeModal, restaurantId, onUpdate]);
+  };
 
-  // Delete handler
-  const handleDelete = useCallback(async (id: string) => {
+  const toggleAvailability = useCallback(async (item: MenuItem) => {
+    const nextState = !item.isAvailable;
+    setItems((prev) =>
+      prev.map((i) => (i.id === item.id ? { ...i, isAvailable: nextState } : i))
+    );
     try {
-      const response = await fetch(`/api/restaurant/menu/${id}`, {
-        method: 'DELETE',
-      });
-
-      if (!response.ok) throw new Error('Failed to delete item');
-
-      if (onUpdate) onUpdate();
-      setDeleteConfirm(null);
-    } catch (error) {
-      console.error('Delete error:', error);
-      alert('Failed to delete item');
-    }
-  }, [onUpdate]);
-
-  // Toggle availability
-  const toggleAvailability = useCallback(async (id: string, currentStatus: boolean) => {
-    try {
-      const response = await fetch(`/api/restaurant/menu/${id}`, {
+      const res = await fetch(`/api/restaurant/menu/${item.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isAvailable: !currentStatus }),
+        body: JSON.stringify({ isAvailable: nextState }),
       });
-
-      if (!response.ok) throw new Error('Failed to update status');
-
-      if (onUpdate) onUpdate();
-    } catch (error) {
-      console.error('Status update error:', error);
+      if (!res.ok) throw new Error('Failed to toggle availability');
+    } catch {
+      setItems((prev) =>
+        prev.map((i) => (i.id === item.id ? { ...i, isAvailable: !nextState } : i))
+      );
     }
-  }, [onUpdate]);
+  }, []);
+
+  const handleDelete = useCallback(
+    async (id: string) => {
+      try {
+        const res = await fetch(`/api/restaurant/menu/${id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Delete failed');
+        setItems((prev) => prev.filter((item) => item.id !== id));
+        setDeleteConfirm(null);
+        onUpdate?.();
+      } catch {
+        setFeedback({ type: 'error', text: 'Failed to delete menu item' });
+      }
+    },
+    [onUpdate]
+  );
 
   return (
     <div className="space-y-6">
@@ -235,441 +423,601 @@ export function MenuManagement({ restaurantId, initialItems = [], availableCateg
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold text-gray-900">Menu Management</h2>
-          <p className="text-gray-500">{items.length} items in your menu</p>
+          <p className="text-sm text-gray-500">
+            Manage dishes, customizable modifiers, dietary labels, and Nightly Rescue deals
+          </p>
         </div>
-        <div className="flex gap-3">
-          <motion.button
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            type="button"
             onClick={() => setIsRescueModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-orange-500 to-red-600 text-white rounded-xl font-medium hover:from-orange-600 hover:to-red-700 transition-colors shadow-sm"
+            className="flex items-center gap-2 px-4 py-2.5 bg-green-600 text-white rounded-xl font-semibold text-sm hover:bg-green-700 transition-colors"
           >
-            <Sparkles className="w-5 h-5" />
-            <span className="hidden sm:inline">Rescue Settings</span>
-          </motion.button>
-          <motion.button
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-            onClick={() => openModal()}
-            className="flex items-center gap-2 px-4 py-2 bg-green-500 text-white rounded-xl font-medium hover:bg-green-600 transition-colors"
+            <Sparkles className="w-4 h-4" />
+            Nightly Rescue
+          </button>
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-red-500 text-white rounded-xl font-semibold text-sm hover:from-orange-600 hover:to-red-600 transition-colors"
           >
-            <Plus className="w-5 h-5" />
-            <span className="hidden sm:inline">Add Menu Item</span>
-          </motion.button>
+            <Plus className="w-4 h-4" />
+            Add Menu Item
+          </button>
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-4">
-        {/* Search */}
+      {feedback && (
+        <div
+          className={`p-3.5 rounded-xl border text-sm flex items-center justify-between ${
+            feedback.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-700'
+              : feedback.type === 'info'
+                ? 'bg-blue-50 border-blue-200 text-blue-800'
+                : 'bg-green-50 border-green-200 text-green-800'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="p-1">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Search & Category Filters */}
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
             type="text"
-            placeholder="Search menu items..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
+            placeholder="Search menu items..."
+            className="w-full pl-9 pr-4 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-orange-500 outline-none"
           />
         </div>
-        
-        {/* Category Filter */}
         <select
           value={selectedCategory}
           onChange={(e) => setSelectedCategory(e.target.value)}
-          className="px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
+          className="px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white focus:ring-2 focus:ring-orange-500 outline-none"
         >
           <option value="">All Categories</option>
-          {availableCategories.map(cat => (
-            <option key={cat} value={cat}>{cat}</option>
+          {categories.map((cat) => (
+            <option key={cat} value={cat}>
+              {cat}
+            </option>
           ))}
         </select>
       </div>
 
-      {/* Menu Items Table */}
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-gray-50 border-b border-gray-100">
-              <tr>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Image</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Name</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Category</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Price</th>
-                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Status</th>
-                <th className="px-6 py-4 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              <AnimatePresence>
-                {filteredItems.map((item) => (
-                  <motion.tr
-                    key={item.id}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="hover:bg-gray-50 transition-colors"
-                  >
-                    <td className="px-6 py-4">
-                      <div 
-                        className="w-12 h-12 rounded-lg bg-cover bg-center bg-gray-100"
-                        style={{ backgroundImage: `url(${item.imageUrl})` }}
-                      />
-                    </td>
-                    <td className="px-6 py-4">
-                      <div>
-                        <div className="flex items-center gap-2">
-                           <p className="font-medium text-gray-900">{item.name}</p>
-                           {item.approvalStatus === 'PENDING' && (
-                               <span className="px-1.5 py-0.5 bg-yellow-100 text-yellow-800 text-[10px] font-bold uppercase rounded-md border border-yellow-200">
-                                   Pending Approval
-                               </span>
-                           )}
-                           {item.approvalStatus === 'REJECTED' && (
-                               <span className="px-1.5 py-0.5 bg-red-100 text-red-800 text-[10px] font-bold uppercase rounded-md border border-red-200">
-                                   Rejected
-                               </span>
-                           )}
-                        </div>
-                        <p className="text-sm text-gray-500 truncate max-w-xs">{item.description}</p>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="px-2 py-1 bg-gray-100 text-gray-700 text-sm rounded-lg">
-                        {item.category}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex flex-col gap-1">
-                        {/* Pricing Display */}
-                        {item.nightlyRescueItems && item.nightlyRescueItems.length > 0 ? (
-                            <div className="flex flex-col">
-                                <span className="text-gray-400 line-through text-xs">₺{item.price.toFixed(2)}</span>
-                                <span className="font-bold text-green-600 text-lg">
-                                    ₺{item.nightlyRescueItems[0].rescuePrice?.toFixed(2) || '0.00'}
-                                </span>
-                                <span className="px-2 py-0.5 bg-green-100 text-green-700 text-[10px] uppercase font-bold rounded-full w-fit mt-1">
-                                    Rescue Qty: {item.nightlyRescueItems[0].quantityAvailable}
-                                </span>
-                            </div>
-                        ) : (
-                            <span className="font-semibold text-gray-900">₺{item.price.toFixed(2)}</span>
-                        )}
-
-                        {/* Sold Counts */}
-                        {item.maxDailyQuantity && (
-                          <span className="text-xs text-gray-500 mt-1">
-                            Sold: {item.soldCount || 0} / {item.maxDailyQuantity}
-                          </span>
-                        )}
-                        {!item.maxDailyQuantity && (
-                           <span className="text-xs text-gray-500 mt-1">
-                            Sold: {item.soldCount || 0}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      {item.maxDailyQuantity && (item.soldCount || 0) >= item.maxDailyQuantity ? (
-                        <span className="px-3 py-1 bg-red-100 text-red-700 text-sm font-medium rounded-full">
-                          Sold Out
-                        </span>
-                      ) : (
-                        <button
-                          onClick={() => toggleAvailability(item.id, item.isAvailable)}
-                          className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${
-                            item.isAvailable 
-                              ? 'bg-green-100 text-green-700 hover:bg-green-200' 
-                              : 'bg-red-100 text-red-700 hover:bg-red-200'
-                          }`}
-                        >
-                          {item.isAvailable ? 'Available' : 'Unavailable'}
-                        </button>
-                      )}
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center justify-end gap-2">
-                        <motion.button
-                          whileHover={{ scale: 1.1 }}
-                          whileTap={{ scale: 0.9 }}
-                          onClick={() => openModal(item)}
-                          className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </motion.button>
-                        
-                        {deleteConfirm === item.id ? (
-                          <div className="flex items-center gap-1">
-                            <button
-                              onClick={() => handleDelete(item.id)}
-                              className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                            >
-                              <Check className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => setDeleteConfirm(null)}
-                              className="p-2 text-gray-600 hover:bg-gray-50 rounded-lg transition-colors"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ) : (
-                          <motion.button
-                            whileHover={{ scale: 1.1 }}
-                            whileTap={{ scale: 0.9 }}
-                            onClick={() => setDeleteConfirm(item.id)}
-                            className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </motion.button>
-                        )}
-                      </div>
-                    </td>
-                  </motion.tr>
-                ))}
-              </AnimatePresence>
-            </tbody>
-          </table>
-          
-          {filteredItems.length === 0 && (
-            <div className="p-12 text-center">
-              <p className="text-gray-500">No menu items found</p>
-            </div>
-          )}
+      {/* Menu Grid */}
+      {filteredItems.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-500">
+          <p className="font-semibold text-gray-900 mb-1">No menu items found</p>
+          <p className="text-sm">Add your first dish or clear your search filter.</p>
         </div>
-      </div>
+      ) : (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filteredItems.map((item) => (
+            <div
+              key={item.id}
+              className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden flex flex-col"
+            >
+              <div className="h-36 bg-gray-100 relative overflow-hidden">
+                {item.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={item.imageUrl}
+                    alt={item.name}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-gray-400 text-xs">
+                    No photo
+                  </div>
+                )}
+                <div className="absolute top-2 left-2 flex gap-1.5">
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/90 text-gray-800">
+                    {item.category}
+                  </span>
+                  {item.approvalStatus === 'PENDING' && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">
+                      Pending Review
+                    </span>
+                  )}
+                  {item.approvalStatus === 'REJECTED' && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700">
+                      Rejected
+                    </span>
+                  )}
+                  {item.approvalStatus === 'APPROVED' && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-green-100 text-green-700">
+                      Approved
+                    </span>
+                  )}
+                </div>
+              </div>
 
-      {/* Add/Edit Modal */}
+              <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="font-bold text-gray-900">{item.name}</h3>
+                    <span className="font-bold text-orange-600 shrink-0">
+                      ₺{item.price.toFixed(2)}
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-500 mt-1 line-clamp-2">{item.description}</p>
+
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {item.itemOptions && item.itemOptions.length > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-purple-50 text-purple-700 rounded-full text-[11px] font-medium">
+                        <SlidersHorizontal className="w-3 h-3" />
+                        {item.itemOptions.length} option group{item.itemOptions.length > 1 ? 's' : ''}
+                      </span>
+                    )}
+                    {item.calories && (
+                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full text-[11px]">
+                        <Flame className="w-3 h-3" /> {item.calories} kcal
+                      </span>
+                    )}
+                    {item.prepTime && (
+                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full text-[11px]">
+                        <Clock className="w-3 h-3" /> {item.prepTime}m
+                      </span>
+                    )}
+                    {item.dietaryTags?.slice(0, 2).map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-full text-[10px] font-semibold"
+                      >
+                        {tag.replace(/_/g, ' ')}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-3 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={() => toggleAvailability(item)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                      item.isAvailable
+                        ? 'bg-green-100 text-green-700 hover:bg-green-200'
+                        : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                    }`}
+                  >
+                    {item.isAvailable ? 'In Stock' : 'Sold Out'}
+                  </button>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(item)}
+                      aria-label={`Edit ${item.name}`}
+                      className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteConfirm(item.id)}
+                      aria-label={`Delete ${item.name}`}
+                      className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Add / Edit Item Modal */}
       <AnimatePresence>
         {isModalOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-            onClick={closeModal}
-          >
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
             <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col"
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col"
             >
-              {/* Modal Header */}
-              <div className="flex items-center justify-between p-6 border-b border-gray-100">
-                <h3 className="text-xl font-bold text-gray-900">
-                  {editingItem ? 'Edit Menu Item' : 'Add Menu Item'}
-                </h3>
+              <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                <div>
+                  <h3 className="text-lg font-bold text-gray-900">
+                    {editingItem ? 'Edit Menu Item' : 'Add Menu Item'}
+                  </h3>
+                  {editingItem?.approvalStatus === 'APPROVED' && (
+                    <p className="text-xs text-amber-700">
+                      Content &amp; price changes on approved dishes go through Admin Approval.
+                    </p>
+                  )}
+                </div>
                 <button
-                  onClick={closeModal}
-                  className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="p-1.5 hover:bg-gray-100 rounded-lg"
                 >
                   <X className="w-5 h-5 text-gray-500" />
                 </button>
               </div>
 
-              {/* Modal Form */}
-              <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col flex-1 overflow-hidden">
-                <div className="p-6 space-y-4 overflow-y-auto flex-1">
-                {/* Name */}
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Item Name
-                  </label>
-                  <div className="relative">
-                    <FileText className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
+              <form
+                onSubmit={handleSubmit(onSubmit)}
+                className="p-6 space-y-5 overflow-y-auto flex-1"
+              >
+                <DualImageInput
+                  label="Dish Photo"
+                  value={uploadedImageUrl}
+                  onChange={setUploadedImageUrl}
+                  endpoint="menuItemImage"
+                />
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Item Name *
+                    </label>
                     <input
-                      {...register('name', { required: true })}
-                      type="text"
-                      placeholder="Grilled Salmon"
-                      className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                      {...register('name')}
+                      className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                      placeholder="e.g., Adana Kebap"
                     />
+                    {errors.name && (
+                      <p className="text-xs text-red-600 mt-1">{errors.name.message}</p>
+                    )}
                   </div>
-                  {errors.name && <p className="text-red-500 text-xs mt-1">{errors.name.message}</p>}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Category *
+                    </label>
+                    <select
+                      {...register('category')}
+                      className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
+                    >
+                      {categories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                    {errors.category && (
+                      <p className="text-xs text-red-600 mt-1">{errors.category.message}</p>
+                    )}
+                  </div>
                 </div>
 
-                {/* Description */}
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Description
+                    Description *
                   </label>
                   <textarea
-                    {...register('description', { required: true })}
+                    {...register('description')}
                     rows={3}
-                    placeholder="Describe your dish..."
-                    className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent resize-none"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm resize-none"
+                    placeholder="Describe taste, portion size, and sides..."
                   />
-                  {errors.description && <p className="text-red-500 text-xs mt-1">{errors.description.message}</p>}
+                  {errors.description && (
+                    <p className="text-xs text-red-600 mt-1">{errors.description.message}</p>
+                  )}
                 </div>
 
-                {/* Price & Category Row */}
-                <div className="grid grid-cols-2 gap-4">
-                  {/* Price */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Price
+                    <label className="block text-xs font-medium text-gray-700 mb-1">
+                      Price (₺) *
                     </label>
-                    <div className="relative">
-                      <DollarSign className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
-                      <input
-                        {...register('price', { required: true, valueAsNumber: true })}
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="24.99"
-                        className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
-                      />
-                    </div>
-                    {errors.price && <p className="text-red-500 text-xs mt-1">{errors.price.message}</p>}
-                  </div>
-
-                  {/* Category */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Category
-                    </label>
-                    <div className="relative">
-                      <Tag className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
-                      <select
-                        {...register('category', { required: true })}
-                        className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent appearance-none"
-                      >
-                        <option value="">Select category</option>
-                        {availableCategories.length > 0 ? (
-                          availableCategories.map(cat => (
-                            <option key={cat} value={cat}>{cat}</option>
-                          ))
-                        ) : (
-                          <option value="" disabled>No categories enabled in Settings</option>
-                        )}
-                      </select>
-                      {availableCategories.length === 0 && (
-                        <p className="text-xs text-orange-500 mt-1 flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3" />
-                          Please enable categories in Settings tab first.
-                        </p>
-                      )}
-                    </div>
-                    {errors.category && <p className="text-red-500 text-xs mt-1">{errors.category.message}</p>}
-                  </div>
-                </div>
-
-                {/* Stock Limit */}
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Max Daily Quantity (Optional)
-                  </label>
-                  <div className="relative">
-                    <ClipboardList className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
                     <input
-                      {...register('maxDailyQuantity', { valueAsNumber: true })}
                       type="number"
-                      min="1"
-                      placeholder="e.g. 50 (Leave blank for unlimited)"
-                      className="w-full pl-10 pr-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                      step="0.50"
+                      {...register('price', { valueAsNumber: true })}
+                      className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                    />
+                    {errors.price && (
+                      <p className="text-xs text-red-600 mt-1">{errors.price.message}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">
+                      Daily Stock Cap
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      {...register('maxDailyQuantity', { valueAsNumber: true })}
+                      placeholder="Unlimited"
+                      className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
                     />
                   </div>
-                  <p className="text-xs text-gray-500 mt-1">Set a fixed limit for how many can be sold per day</p>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">
+                      Calories (kcal)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      {...register('calories', { valueAsNumber: true })}
+                      placeholder="e.g., 550"
+                      className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-700 mb-1">
+                      Prep Time (min)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={240}
+                      {...register('prepTime', { valueAsNumber: true })}
+                      placeholder="e.g., 20"
+                      className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
+                    />
+                  </div>
                 </div>
 
-                {/* Image Input */}
                 <div>
-                  <DualImageInput
-                    label="Menu Item Image"
-                    value={watch('imageUrl') || null}
-                    onChange={(url) => {
-                      setValue('imageUrl', url || '', { shouldDirty: true });
-                      // If we keep uploadedImageUrl for local state, we can sync it, but form state is enough
-                    }}
-                    endpoint="menuItemImage"
-                  />
-                  {/* Hidden input not needed if using setValue, handled by react-hook-form via watch/setValue */}
-                </div>
-
-                {/* Ingredients */}
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
                     Ingredients
                   </label>
-                  <textarea
+                  <input
                     {...register('ingredients')}
-                    rows={2}
-                    placeholder="List main ingredients (e.g., Salmon, olive oil, garlic, lemon, fresh herbs)"
-                    className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent resize-none"
+                    placeholder="Minced lamb, red pepper flakes, lavash bread, grilled tomato..."
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm"
                   />
-                  <p className="text-xs text-gray-500 mt-1">Comma-separated list of ingredients</p>
                 </div>
 
-                {/* Nutritional Info */}
+                {/* Dietary Tags */}
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Nutritional Information
+                  <label className="block text-xs font-semibold text-gray-700 mb-2">
+                    Dietary Tags
                   </label>
-                  <textarea
-                    {...register('nutritionInfo')}
-                    rows={2}
-                    placeholder="e.g., Calories: 350, Protein: 28g, Carbs: 12g, Fat: 18g"
-                    className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent resize-none"
-                  />
-                  <p className="text-xs text-gray-500 mt-1">Optional nutritional details for health-conscious customers</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DIETARY_OPTIONS.map((tag) => {
+                      const active = dietaryTags.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() =>
+                            setDietaryTags((prev) =>
+                              prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-full text-xs font-medium border ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-300'
+                          }`}
+                        >
+                          {tag.replace(/_/g, ' ')}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+
+                {/* Allergens */}
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-2">
+                    Allergens Warning
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ALLERGEN_OPTIONS.map((alg) => {
+                      const active = allergens.includes(alg);
+                      return (
+                        <button
+                          key={alg}
+                          type="button"
+                          onClick={() =>
+                            setAllergens((prev) =>
+                              prev.includes(alg) ? prev.filter((a) => a !== alg) : [...prev, alg]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-full text-xs font-medium border ${
+                            active
+                              ? 'bg-amber-500 text-white border-amber-500'
+                              : 'bg-white text-gray-600 border-gray-200 hover:border-amber-300'
+                          }`}
+                        >
+                          {alg.replace(/_/g, ' ')}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
+                {/* Options / Modifiers Builder */}
+                <div className="border border-gray-200 rounded-xl p-4 space-y-3 bg-gray-50/50">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-bold text-gray-900">
+                        Customization Options &amp; Modifiers
+                      </h4>
+                      <p className="text-xs text-gray-500">
+                        Add size choices, spice levels, sauces, or paid extras
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addOptionGroup}
+                      className="px-3 py-1.5 bg-gray-900 text-white rounded-lg text-xs font-semibold hover:bg-gray-800 inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Group
+                    </button>
+                  </div>
 
+                  {itemOptions.map((group, gIdx) => (
+                    <div
+                      key={gIdx}
+                      className="bg-white border border-gray-200 rounded-xl p-3 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          value={group.name}
+                          onChange={(e) => updateOptionGroup(gIdx, { name: e.target.value })}
+                          placeholder="Group name (e.g., Portion Size)"
+                          className="flex-1 min-w-[140px] px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs font-medium"
+                        />
+                        <label className="inline-flex items-center gap-1 text-xs text-gray-600">
+                          <input
+                            type="checkbox"
+                            checked={group.isRequired}
+                            onChange={(e) =>
+                              updateOptionGroup(gIdx, {
+                                isRequired: e.target.checked,
+                                minSelect: e.target.checked ? 1 : 0,
+                              })
+                            }
+                          />
+                          Required
+                        </label>
+                        <div className="flex items-center gap-1 text-xs text-gray-600">
+                          <span>Max:</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={group.maxSelect}
+                            onChange={(e) =>
+                              updateOptionGroup(gIdx, {
+                                maxSelect: Math.max(1, Number(e.target.value) || 1),
+                              })
+                            }
+                            className="w-12 px-1.5 py-1 border rounded text-xs text-center"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeOptionGroup(gIdx)}
+                          className="p-1 text-red-500 hover:bg-red-50 rounded"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
 
-                {/* Submit Button - Sticky Footer */}
-                <div className="sticky bottom-0 bg-white border-t border-gray-100 p-4 flex gap-3">
+                      <div className="space-y-1.5 pl-2 border-l-2 border-orange-200">
+                        {group.choices.map((ch, cIdx) => (
+                          <div key={cIdx} className="flex items-center gap-2">
+                            <input
+                              value={ch.name}
+                              onChange={(e) => updateChoice(gIdx, cIdx, { name: e.target.value })}
+                              placeholder="Choice name (e.g., Double Meat)"
+                              className="flex-1 px-2.5 py-1 border border-gray-200 rounded-lg text-xs"
+                            />
+                            <div className="flex items-center gap-1">
+                              <span className="text-xs text-gray-500">+₺</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step="1"
+                                value={ch.priceAdd}
+                                onChange={(e) =>
+                                  updateChoice(gIdx, cIdx, {
+                                    priceAdd: Math.max(0, Number(e.target.value) || 0),
+                                  })
+                                }
+                                className="w-16 px-2 py-1 border border-gray-200 rounded-lg text-xs"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeChoice(gIdx, cIdx)}
+                              disabled={group.choices.length <= 1}
+                              className="p-1 text-gray-400 hover:text-red-500 disabled:opacity-30"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => addChoice(gIdx)}
+                          className="text-xs text-orange-600 hover:text-orange-700 font-medium inline-flex items-center gap-1 pt-1"
+                        >
+                          <Plus className="w-3 h-3" /> Add Choice
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                  <input type="checkbox" {...register('isAvailable')} className="rounded" />
+                  Currently available for ordering
+                </label>
+
+                <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
                   <button
                     type="button"
-                    onClick={closeModal}
-                    className="flex-1 px-4 py-2 border border-gray-200 text-gray-700 rounded-xl font-medium hover:bg-gray-50 transition-colors"
+                    onClick={() => setIsModalOpen(false)}
+                    className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-xl"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="flex-1 px-4 py-2 bg-green-500 text-white rounded-xl font-medium hover:bg-green-600 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+                    className="px-6 py-2 bg-orange-500 text-white rounded-xl text-sm font-bold hover:bg-orange-600 inline-flex items-center gap-2 disabled:opacity-50"
                   >
                     {isSubmitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        Saving...
-                      </>
+                      <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <>
-                        <Check className="w-4 h-4" />
-                        {editingItem ? 'Update Item' : 'Create Item'}
-                      </>
+                      <Check className="w-4 h-4" />
                     )}
+                    {editingItem ? 'Save Changes' : 'Submit Item'}
                   </button>
                 </div>
               </form>
             </motion.div>
-          </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
+      {/* Delete Confirmation Modal */}
+      {deleteConfirm && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-6 text-center">
+            <AlertTriangle className="w-10 h-10 text-red-500 mx-auto mb-3" />
+            <h3 className="font-bold text-gray-900 mb-1">Delete Menu Item?</h3>
+            <p className="text-sm text-gray-500 mb-5">
+              This dish and its modifier options will be permanently removed.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirm(null)}
+                className="flex-1 py-2 border border-gray-200 rounded-xl text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDelete(deleteConfirm)}
+                className="flex-1 py-2 bg-red-600 text-white rounded-xl text-sm font-semibold hover:bg-red-700"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Rescue Settings Modal */}
-      <RescueSettingsModal
-        isOpen={isRescueModalOpen}
-        onClose={() => setIsRescueModalOpen(false)}
-        restaurantId={restaurantId || ''}
-        menuItems={items.map(i => ({ 
-          id: i.id, 
-          name: i.name, 
-          price: i.price, 
-          category: i.category,
-          isAvailable: i.isAvailable,
-          maxDailyQuantity: i.maxDailyQuantity 
-        }))}
-        onSuccess={() => {
-          // Refresh items and parent dashboard
-          setIsRescueModalOpen(false);
-          if (onUpdate) onUpdate();
-        }}
-      />
+      {restaurantId && (
+        <RescueSettingsModal
+          isOpen={isRescueModalOpen}
+          onClose={() => setIsRescueModalOpen(false)}
+          restaurantId={restaurantId}
+          menuItems={items}
+          onSuccess={() => {
+            setIsRescueModalOpen(false);
+            onUpdate?.();
+          }}
+        />
+      )}
     </div>
   );
 }

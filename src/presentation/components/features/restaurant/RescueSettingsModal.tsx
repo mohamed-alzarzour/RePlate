@@ -11,7 +11,7 @@ interface MenuItem {
   price: number;
   category: string;
   isAvailable: boolean;
-  maxDailyQuantity?: number;
+  maxDailyQuantity?: number | null;
 }
 
 interface ExistingRescueRecord {

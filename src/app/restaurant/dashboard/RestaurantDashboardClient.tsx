@@ -1,13 +1,14 @@
 // Restaurant Dashboard Client Component
+// Includes 4-step Onboarding Wizard, Multi-Restaurant Switcher, Approval Status Banner, Offers & SSE Alerts
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  LayoutDashboard, 
-  UtensilsCrossed, 
-  Settings, 
+import {
+  LayoutDashboard,
+  UtensilsCrossed,
+  Settings,
   ArrowLeft,
   Bell,
   Store,
@@ -18,20 +19,34 @@ import {
   ClipboardList,
   HelpCircle,
   MessageSquare,
+  BarChart3,
+  Tag,
+  Clock,
+  CheckCircle2,
+  ShieldAlert,
 } from 'lucide-react';
 import Link from 'next/link';
 import { RestaurantOverview } from '@/presentation/components/features/restaurant/RestaurantOverview';
-import { MenuManagement } from '@/presentation/components/features/restaurant/MenuManagement';
+import { MenuManagement, type MenuItem } from '@/presentation/components/features/restaurant/MenuManagement';
 import { RestaurantSettings } from '@/presentation/components/features/restaurant/RestaurantSettings';
-
 import { OrdersManagement } from '@/presentation/components/features/restaurant/OrdersManagement';
 import { RescuePickupVerifier } from '@/presentation/components/features/restaurant/RescuePickupVerifier';
 import { PartnerReviewsTab } from '@/presentation/components/features/restaurant/PartnerReviewsTab';
+import { PartnerOffersTab } from '@/presentation/components/features/restaurant/PartnerOffersTab';
+import { RestaurantOnboardingWizard } from '@/presentation/components/features/restaurant/RestaurantOnboardingWizard';
 import { RestaurantAnalytics } from '@/presentation/components/features/restaurant/RestaurantAnalytics';
 import { RestaurantTasks } from '@/presentation/components/features/restaurant/RestaurantTasks';
-import { BarChart3 } from 'lucide-react';
 
-type Tab = 'overview' | 'orders' | 'menu' | 'reviews' | 'settings' | 'analytics' | 'tasks' | 'support';
+type Tab =
+  | 'overview'
+  | 'orders'
+  | 'menu'
+  | 'offers'
+  | 'reviews'
+  | 'settings'
+  | 'analytics'
+  | 'tasks'
+  | 'support';
 
 function playIncomingOrderChime() {
   if (typeof window === 'undefined') return;
@@ -42,7 +57,7 @@ function playIncomingOrderChime() {
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
-    const freqs = [587.33, 880]; // Crisp D5 -> A5 kitchen alert chime
+    const freqs = [587.33, 880];
     freqs.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -57,36 +72,41 @@ function playIncomingOrderChime() {
       osc.stop(now + idx * 0.14 + 0.3);
     });
   } catch {
-    // Browser autoplay policy may require prior user interaction
+    // Autoplay policy may block audio before user gesture
   }
 }
 
-interface DashboardMenuItem {
+interface OwnedRestaurantSummary {
   id: string;
   name: string;
-  description: string;
-  price: number;
-  category: string;
-  imageUrl: string | null;
-  isAvailable: boolean;
-  ingredients?: string;
-  nutritionInfo?: string;
-  maxDailyQuantity?: number;
-  soldCount?: number;
-  approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+  city: string;
+  isApproved: boolean;
+  isVerified?: boolean;
+  isActive: boolean;
+  isRescueActive?: boolean;
 }
 
 interface Restaurant {
   id: string;
   name: string;
+  city?: string;
   description: string | null;
   phone: string | null;
+  isApproved: boolean;
+  isVerified?: boolean;
+  isActive: boolean;
   isRescueActive: boolean;
   enabledCategories: string[];
   cuisineTypes: string[];
   rating: number;
   reviewCount: number;
-  menuItems: DashboardMenuItem[];
+  menuItems: MenuItem[];
+}
+
+interface PendingModReq {
+  id: string;
+  status: string;
+  adminNote?: string | null;
 }
 
 interface RestaurantDashboardClientProps {
@@ -95,24 +115,26 @@ interface RestaurantDashboardClientProps {
 
 const VALID_TABS: Tab[] = [
   'overview',
+  'orders',
   'menu',
+  'offers',
   'reviews',
   'settings',
   'analytics',
   'tasks',
-  'orders',
   'support',
 ];
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
-  { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-5 h-5" /> },
-  { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-5 h-5" /> },
-  { id: 'orders', label: 'Orders', icon: <ClipboardList className="w-5 h-5" /> },
-  { id: 'tasks', label: 'Tasks', icon: <ClipboardList className="w-5 h-5" /> }, // Reusing icon or imports another? Check check.
-  { id: 'menu', label: 'Menu Management', icon: <UtensilsCrossed className="w-5 h-5" /> },
-  { id: 'reviews', label: 'Reviews', icon: <MessageSquare className="w-5 h-5" /> },
-  { id: 'settings', label: 'Settings', icon: <Settings className="w-5 h-5" /> },
-  { id: 'support', label: 'Support', icon: <HelpCircle className="w-5 h-5" /> },
+  { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
+  { id: 'orders', label: 'Orders', icon: <ClipboardList className="w-4 h-4" /> },
+  { id: 'menu', label: 'Menu', icon: <UtensilsCrossed className="w-4 h-4" /> },
+  { id: 'offers', label: 'Offers', icon: <Tag className="w-4 h-4" /> },
+  { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-4 h-4" /> },
+  { id: 'reviews', label: 'Reviews', icon: <MessageSquare className="w-4 h-4" /> },
+  { id: 'tasks', label: 'Tasks', icon: <ClipboardList className="w-4 h-4" /> },
+  { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
+  { id: 'support', label: 'Support', icon: <HelpCircle className="w-4 h-4" /> },
 ];
 
 export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps) {
@@ -123,15 +145,18 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
     tabFromUrl && VALID_TABS.includes(tabFromUrl) ? tabFromUrl : 'overview'
   );
   const [prevTabFromUrl, setPrevTabFromUrl] = useState<Tab | null>(tabFromUrl);
+  const [selectedRestaurantId, setSelectedRestaurantId] = useState<string | undefined>(undefined);
+  const [ownedRestaurants, setOwnedRestaurants] = useState<OwnedRestaurantSummary[]>([]);
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
+  const [pendingRequest, setPendingRequest] = useState<PendingModReq | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [showAddBranchWizard, setShowAddBranchWizard] = useState(false);
   const [isTogglingRescue, setIsTogglingRescue] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasNewOrders, setHasNewOrders] = useState(false);
   const [pendingOrderCount, setPendingOrderCount] = useState(0);
 
-  // Sync active tab when URL search params change without triggering cascading effect renders
   if (tabFromUrl !== prevTabFromUrl) {
     setPrevTabFromUrl(tabFromUrl);
     if (tabFromUrl && VALID_TABS.includes(tabFromUrl)) {
@@ -139,45 +164,54 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
     }
   }
 
-  // Fetch restaurant data
-  const fetchRestaurant = useCallback(async () => {
+  const fetchRestaurant = useCallback(async (targetId?: string) => {
     try {
       setIsLoading(true);
       setError(null);
-      
-      const response = await fetch('/api/restaurant');
+      const idToFetch = targetId ?? selectedRestaurantId;
+      const qs = idToFetch ? `?restaurantId=${encodeURIComponent(idToFetch)}` : '';
+      const response = await fetch(`/api/restaurant${qs}`);
       const data = await response.json();
-      
+
       if (!response.ok) {
         throw new Error(data.details || data.error || 'Failed to fetch restaurant');
       }
-      
+
+      setOwnedRestaurants(data.restaurants || []);
+      setPendingRequest(data.pendingRequest || null);
+
       if (data.needsSetup || !data.restaurant) {
         setNeedsSetup(true);
         setRestaurant(null);
       } else {
         setRestaurant(data.restaurant);
+        setSelectedRestaurantId(data.restaurant.id);
         setNeedsSetup(false);
       }
     } catch (err) {
-      console.error('Fetch restaurant error:', err);
       setError(err instanceof Error ? err.message : 'Failed to load restaurant');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [selectedRestaurantId]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const response = await fetch('/api/restaurant');
+        const qs = selectedRestaurantId
+          ? `?restaurantId=${encodeURIComponent(selectedRestaurantId)}`
+          : '';
+        const response = await fetch(`/api/restaurant${qs}`);
         const data = await response.json();
         if (cancelled) return;
 
         if (!response.ok) {
           throw new Error(data.details || data.error || 'Failed to fetch restaurant');
         }
+
+        setOwnedRestaurants(data.restaurants || []);
+        setPendingRequest(data.pendingRequest || null);
 
         if (data.needsSetup || !data.restaurant) {
           setNeedsSetup(true);
@@ -188,7 +222,6 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
         }
       } catch (err) {
         if (!cancelled) {
-          console.error('Fetch restaurant error:', err);
           setError(err instanceof Error ? err.message : 'Failed to load restaurant');
         }
       } finally {
@@ -198,7 +231,7 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [selectedRestaurantId]);
 
   // Real-time SSE incoming-order stream with Web Audio chime alert
   useEffect(() => {
@@ -213,9 +246,15 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
       playIncomingOrderChime();
       try {
         const payload = JSON.parse((ev as MessageEvent).data);
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
           new Notification(`New Order ${payload.orderNumber || ''}`, {
-            body: payload.total ? `New ₺${Number(payload.total).toFixed(2)} order received!` : 'A new order has arrived.',
+            body: payload.total
+              ? `New ₺${Number(payload.total).toFixed(2)} order received!`
+              : 'A new order has arrived.',
           });
         }
       } catch {
@@ -239,104 +278,53 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
     };
   }, [restaurant?.id]);
 
-  // Toggle rescue mode
   const toggleRescueMode = async () => {
     if (!restaurant || isTogglingRescue) return;
-    
     setIsTogglingRescue(true);
     try {
       const response = await fetch('/api/restaurant/rescue-mode', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isRescueActive: !restaurant.isRescueActive }),
+        body: JSON.stringify({
+          restaurantId: restaurant.id,
+          isRescueActive: !restaurant.isRescueActive,
+        }),
       });
-      
       const data = await response.json();
-      
       if (!response.ok) {
         throw new Error(data.error || 'Failed to toggle rescue mode');
       }
-      
-      setRestaurant(prev => prev ? { ...prev, isRescueActive: data.isRescueActive } : null);
+      setRestaurant((prev) => (prev ? { ...prev, isRescueActive: data.isRescueActive } : null));
     } catch (err) {
-      console.error('Toggle rescue error:', err);
       setError(err instanceof Error ? err.message : 'Failed to toggle rescue mode');
     } finally {
       setIsTogglingRescue(false);
     }
   };
 
-  // Create new restaurant
-  const createRestaurant = async () => {
-    try {
-      setIsLoading(true);
-      const response = await fetch('/api/restaurant', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'My Restaurant' }),
-      });
-      
-      const data = await response.json();
-      
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to create restaurant');
-      }
-      
-      setRestaurant(data.restaurant);
-      setNeedsSetup(false);
-      setActiveTab('settings'); // Go to settings to complete setup
-    } catch (err) {
-      console.error('Create restaurant error:', err);
-      setError(err instanceof Error ? err.message : 'Failed to create restaurant');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Loading state
   if (isLoading) {
     return (
       <div className="min-h-screen bg-gray-100 flex items-center justify-center">
         <div className="text-center">
           <Loader2 className="w-12 h-12 text-orange-500 animate-spin mx-auto mb-4" />
-          <p className="text-gray-600">Loading your restaurant...</p>
+          <p className="text-gray-600">Loading your restaurant portal...</p>
         </div>
       </div>
     );
   }
 
-  // Setup prompt for new restaurant owners
+  // First-time Partner 4-Step Onboarding Wizard
   if (needsSetup) {
     return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="bg-white rounded-2xl shadow-xl p-8 max-w-md w-full text-center"
-        >
-          <div className="w-16 h-16 bg-gradient-to-br from-orange-400 to-red-500 rounded-2xl flex items-center justify-center mx-auto mb-6">
-            <Store className="w-8 h-8 text-white" />
-          </div>
-          <h1 className="text-2xl font-bold text-gray-900 mb-2">Welcome to RePlate Partner Portal!</h1>
-          <p className="text-gray-500 mb-6">
-            Let&apos;s set up your restaurant profile so you can start receiving orders and participating in our Nightly Food Rescue program.
-          </p>
-          <button
-            onClick={createRestaurant}
-            className="w-full flex items-center justify-center gap-2 px-6 py-3 bg-gradient-to-r from-orange-500 to-red-500 text-white rounded-xl font-bold hover:from-orange-600 hover:to-red-600 transition-colors"
-          >
-            <Plus className="w-5 h-5" />
-            Create My Restaurant
-          </button>
-          <Link href="/" className="block mt-4 text-gray-500 hover:text-gray-700 text-sm">
-            ← Back to Home
-          </Link>
-        </motion.div>
-      </div>
+      <RestaurantOnboardingWizard
+        onSuccess={(created) => {
+          setSelectedRestaurantId(created.id);
+          void fetchRestaurant(created.id);
+        }}
+      />
     );
   }
 
-  // Error state
   if (error) {
     return (
       <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
@@ -345,7 +333,8 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
           <h2 className="text-xl font-bold text-gray-900 mb-2">Something went wrong</h2>
           <p className="text-gray-500 mb-4">{error}</p>
           <button
-            onClick={fetchRestaurant}
+            type="button"
+            onClick={() => fetchRestaurant()}
             className="px-6 py-2 bg-gray-900 text-white rounded-xl font-medium hover:bg-gray-800"
           >
             Try Again
@@ -360,29 +349,62 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
       {/* Header */}
       <header className="bg-white border-b border-gray-200 sticky top-16 z-40">
         <div className="container mx-auto px-4">
-          <div className="flex items-center justify-between h-16">
-            <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="flex items-center gap-3">
               <Link href="/" className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
                 <ArrowLeft className="w-5 h-5 text-gray-600" />
               </Link>
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-gradient-to-br from-orange-400 to-red-500 rounded-xl flex items-center justify-center">
-                  <Store className="w-6 h-6 text-white" />
-                </div>
+              <div className="w-10 h-10 bg-gradient-to-br from-orange-400 to-red-500 rounded-xl flex items-center justify-center shrink-0">
+                <Store className="w-5 h-5 text-white" />
+              </div>
+
+              {/* Multi-Restaurant Branch Switcher */}
+              <div className="flex items-center gap-2">
                 <div>
-                  <h1 className="font-bold text-gray-900">Restaurant Portal</h1>
-                  <p className="text-xs text-gray-500">{restaurant?.name || 'My Restaurant'}</p>
+                  <p className="text-[11px] uppercase tracking-wider text-gray-400 font-semibold">
+                    Partner Portal
+                  </p>
+                  {ownedRestaurants.length > 1 ? (
+                    <select
+                      aria-label="Select restaurant branch"
+                      value={restaurant?.id || ''}
+                      onChange={(e) => {
+                        setIsLoading(true);
+                        setSelectedRestaurantId(e.target.value);
+                      }}
+                      className="font-bold text-gray-900 text-sm bg-transparent border border-gray-200 rounded-lg px-2 py-0.5 focus:ring-2 focus:ring-orange-500 outline-none"
+                    >
+                      {ownedRestaurants.map((branch) => (
+                        <option key={branch.id} value={branch.id}>
+                          {branch.name} ({branch.city})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="font-bold text-gray-900 text-sm">
+                      {restaurant?.name || 'My Restaurant'}
+                    </p>
+                  )}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAddBranchWizard(true)}
+                  title="Add another restaurant branch"
+                  className="ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-xs font-semibold transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Add Branch</span>
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-4">
-              {/* Interactive Rescue Mode Toggle */}
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={toggleRescueMode}
                 disabled={isTogglingRescue}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl font-medium transition-colors disabled:opacity-60 ${
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl font-medium text-sm transition-colors disabled:opacity-60 ${
                   restaurant?.isRescueActive
                     ? 'bg-gradient-to-r from-green-500 to-emerald-600 text-white shadow-sm'
                     : 'bg-gray-100 text-gray-600 border border-gray-200 hover:bg-gray-200'
@@ -415,11 +437,12 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
 
           {/* Tabs */}
           <div className="flex gap-1 -mb-px overflow-x-auto">
-            {TABS.map(tab => (
+            {TABS.map((tab) => (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-2 px-4 py-3 font-medium text-sm border-b-2 transition-colors whitespace-nowrap ${
+                className={`flex items-center gap-1.5 px-3.5 py-3 font-medium text-sm border-b-2 transition-colors whitespace-nowrap ${
                   activeTab === tab.id
                     ? 'border-orange-500 text-orange-600'
                     : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
@@ -433,65 +456,135 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
         </div>
       </header>
 
-      {/* Content */}
-      <main className="container mx-auto px-4 py-8">
+      {/* Live Approval / Status Banner */}
+      {restaurant && (
+        <div className="container mx-auto px-4 pt-5">
+          {!restaurant.isActive ? (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center gap-3 text-sm text-red-800">
+              <ShieldAlert className="w-5 h-5 text-red-600 shrink-0" />
+              <span>
+                <strong>Branch Suspended or Inactive:</strong> Your restaurant is currently hidden
+                from customers. Contact Admin Support for reinstatement.
+              </span>
+            </div>
+          ) : !restaurant.isApproved ? (
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-3 text-sm text-amber-900">
+              <Clock className="w-5 h-5 text-amber-600 shrink-0" />
+              <span>
+                <strong>Pending Admin Review:</strong> Your restaurant application is under review.
+                You can build your menu and promotions now—once approved, your store goes live
+                automatically!
+              </span>
+            </div>
+          ) : pendingRequest?.status === 'CHANGES_REQUESTED' ? (
+            <div className="p-3.5 bg-orange-50 border border-orange-200 rounded-xl flex items-center justify-between gap-3 text-sm text-orange-900">
+              <div className="flex items-center gap-3">
+                <AlertCircle className="w-5 h-5 text-orange-600 shrink-0" />
+                <span>
+                  <strong>Changes Requested:</strong> {pendingRequest.adminNote || 'An admin left feedback on your profile update.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="px-3 py-1 bg-orange-600 text-white rounded-lg text-xs font-semibold shrink-0"
+              >
+                Review Settings
+              </button>
+            </div>
+          ) : (
+            <div className="px-3.5 py-2 bg-green-50/80 border border-green-200 rounded-xl flex items-center gap-2 text-xs text-green-800">
+              <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
+              <span>
+                <strong>Approved &amp; Live</strong> — Accepting orders in {restaurant.city || 'Turkey'}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="container mx-auto px-4 py-6">
         <AnimatePresence mode="wait">
           <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, y: 10 }}
+            key={`${restaurant?.id}-${activeTab}`}
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.2 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.18 }}
           >
             {activeTab === 'overview' && (
-              <RestaurantOverview onNavigate={(tab) => setActiveTab(tab)} />
+              <RestaurantOverview
+                restaurantId={restaurant?.id}
+                onNavigate={(tab) => setActiveTab(tab)}
+              />
             )}
-            {activeTab === 'analytics' && (
-              <RestaurantAnalytics />
-            )}
-             {activeTab === 'tasks' && (
-              <RestaurantTasks />
-            )}
+            {activeTab === 'analytics' && <RestaurantAnalytics restaurantId={restaurant?.id} />}
+            {activeTab === 'tasks' && <RestaurantTasks restaurantId={restaurant?.id} />}
             {activeTab === 'orders' && (
-              <div>
+              <div className="space-y-6">
                 <RescuePickupVerifier restaurantId={restaurant?.id} />
                 <OrdersManagement restaurantId={restaurant?.id} />
               </div>
             )}
             {activeTab === 'menu' && (
-              <MenuManagement 
-                restaurantId={restaurant?.id} 
+              <MenuManagement
+                restaurantId={restaurant?.id}
                 initialItems={restaurant?.menuItems}
                 availableCategories={restaurant?.enabledCategories || []}
-                onUpdate={fetchRestaurant}
+                onUpdate={() => fetchRestaurant(restaurant?.id)}
               />
             )}
-            {activeTab === 'reviews' && (
-              <PartnerReviewsTab restaurantId={restaurant?.id} />
-            )}
-            {activeTab === 'settings' && (
-              <RestaurantSettings 
+            {activeTab === 'offers' && (
+              <PartnerOffersTab
                 restaurantId={restaurant?.id}
-                onUpdate={fetchRestaurant}
+                menuItems={(restaurant?.menuItems || []).map((i) => ({
+                  id: i.id,
+                  name: i.name,
+                  price: i.price,
+                }))}
+              />
+            )}
+            {activeTab === 'reviews' && <PartnerReviewsTab restaurantId={restaurant?.id} />}
+            {activeTab === 'settings' && (
+              <RestaurantSettings
+                restaurantId={restaurant?.id}
+                onUpdate={() => fetchRestaurant(restaurant?.id)}
               />
             )}
             {activeTab === 'support' && (
-              <div className="max-w-2xl mx-auto text-center py-12">
-                <HelpCircle className="w-16 h-16 text-orange-300 mx-auto mb-4" />
-                <h2 className="text-xl font-bold text-gray-900 mb-2">Need Help?</h2>
-                <p className="text-gray-500 mb-6">Visit our Support Center to create a ticket or check your existing requests.</p>
-                <a
+              <div className="max-w-2xl mx-auto text-center py-12 bg-white rounded-2xl border border-gray-100 shadow-sm p-8">
+                <HelpCircle className="w-16 h-16 text-orange-400 mx-auto mb-4" />
+                <h2 className="text-xl font-bold text-gray-900 mb-2">Partner Support Center</h2>
+                <p className="text-gray-500 mb-6 text-sm">
+                  Need help with payouts, menu approvals, or delivery disputes? Open a support
+                  ticket directly with your regional Admin team.
+                </p>
+                <Link
                   href="/profile/support"
                   className="inline-flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-orange-500 to-red-500 text-white rounded-xl font-bold hover:from-orange-600 hover:to-red-600 transition-colors"
                 >
                   <HelpCircle className="w-5 h-5" />
                   Go to Support Center
-                </a>
+                </Link>
               </div>
             )}
           </motion.div>
         </AnimatePresence>
       </main>
+
+      {/* Add Additional Branch Modal */}
+      {showAddBranchWizard && (
+        <RestaurantOnboardingWizard
+          isModal
+          onCancel={() => setShowAddBranchWizard(false)}
+          onSuccess={(created) => {
+            setShowAddBranchWizard(false);
+            setSelectedRestaurantId(created.id);
+            void fetchRestaurant(created.id);
+          }}
+        />
+      )}
     </div>
   );
 }
