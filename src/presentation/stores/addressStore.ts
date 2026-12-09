@@ -1,16 +1,30 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
-import { Address } from '@/types/address';
+import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
+import type { Address } from '@/types/address';
 
 interface AddressState {
   selectedAddress: Address | null;
   isLoading: boolean;
-  
+
   // Actions
   setSelectedAddress: (address: Address | null) => void;
   fetchDefaultAddress: () => Promise<void>;
   detectLocation: () => Promise<void>;
 }
+
+const safeLocalStorage: StateStorage = {
+  getItem: (name) => (typeof window !== 'undefined' ? window.localStorage.getItem(name) : null),
+  setItem: (name, value) => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(name, value);
+    }
+  },
+  removeItem: (name) => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(name);
+    }
+  },
+};
 
 export const useAddressStore = create<AddressState>()(
   persist(
@@ -24,76 +38,97 @@ export const useAddressStore = create<AddressState>()(
         set({ isLoading: true });
         try {
           const res = await fetch('/api/user/addresses');
-          const data = await res.json();
-          if (data.success && data.addresses.length > 0) {
-            // Find default or first
-            const defaultAddr = data.addresses.find((a: Address) => a.isDefault) || data.addresses[0];
-          } else {
-            // No default address found from API, try browser location if valid
-            set({ selectedAddress: null });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.success && Array.isArray(data.addresses) && data.addresses.length > 0) {
+              const defaultAddr =
+                data.addresses.find((a: Address) => a.isDefault) || data.addresses[0];
+              set({ selectedAddress: defaultAddr });
+              return;
+            }
+          }
+          // Only fall back to geolocation if no address is currently selected
+          if (!get().selectedAddress) {
             await get().detectLocation();
           }
         } catch (error) {
           console.error('Failed to fetch default address:', error);
-          // Fallback to browser location on error
-          set({ selectedAddress: null });
-          await get().detectLocation();
+          if (!get().selectedAddress) {
+            await get().detectLocation();
+          }
         } finally {
           set({ isLoading: false });
         }
       },
 
       detectLocation: async () => {
-        if (!navigator.geolocation) {
-           console.warn('Geolocation is not supported by this browser.');
-           return;
+        if (typeof window === 'undefined' || !navigator.geolocation) {
+          return;
         }
 
-        return new Promise((resolve) => {
-           navigator.geolocation.getCurrentPosition(
-             async (position) => {
-               try {
-                 // OpenStreetMap Nominatim for Reverse Geocoding (Free, no API key required for low usage)
-                 // In production, use Google Maps or Mapbox
-                 const { latitude, longitude } = position.coords;
-                 const res = await fetch(
-                   `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`
-                 );
-                 const data = await res.json();
-                 
-                 const address: Address = {
-                   id: 'temp-geo-' + Date.now(),
-                   street: data.address.road || data.address.suburb || 'Unknown Street',
-                   city: data.address.city || data.address.town || data.address.village || 'Unknown City',
-                   state: data.address.state || '',
-                   zipCode: data.address.postcode || '',
-                   country: data.address.country || 'USA',
-                   isDefault: true,
-                   label: 'Current Location',
-                   latitude: latitude,
-                   longitude: longitude,
-                 };
-                 
-                 set({ selectedAddress: address });
-                 resolve();
-               } catch (error) {
-                 console.error('Reverse geocoding failed:', error);
-                 resolve();
-               }
-             },
-             (error) => {
-                console.warn('Geolocation permission denied or failed:', error);
+        return new Promise<void>((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            async (position) => {
+              const { latitude, longitude } = position.coords;
+              try {
+                const res = await fetch(
+                  `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`
+                );
+                const data = res.ok ? await res.json() : null;
+                const addr = data?.address ?? {};
+
+                const address: Address = {
+                  id: `temp-geo-${Date.now()}`,
+                  street:
+                    addr.road ||
+                    addr.neighbourhood ||
+                    addr.suburb ||
+                    addr.pedestrian ||
+                    'Current Location',
+                  city: addr.city || addr.town || addr.province || addr.village || 'Karabük',
+                  state: addr.state || addr.province || '',
+                  zipCode: addr.postcode || '',
+                  country: addr.country || 'Turkey',
+                  isDefault: true,
+                  label: 'Current Location',
+                  latitude,
+                  longitude,
+                };
+
+                set({ selectedAddress: address });
+              } catch (error) {
+                console.error('Reverse geocoding failed:', error);
+                set({
+                  selectedAddress: {
+                    id: `temp-geo-${Date.now()}`,
+                    street: `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`,
+                    city: 'Karabük',
+                    state: 'Karabük',
+                    zipCode: '',
+                    country: 'Turkey',
+                    isDefault: true,
+                    label: 'Current Location',
+                    latitude,
+                    longitude,
+                  },
+                });
+              } finally {
                 resolve();
-             }
-           );
+              }
+            },
+            () => {
+              resolve();
+            },
+            { timeout: 8000 }
+          );
         });
       },
     }),
     {
       name: 'replate-address',
-      storage: createJSONStorage(() => localStorage),
-      partialize: (state) => ({ 
-        selectedAddress: state.selectedAddress 
+      storage: createJSONStorage(() => safeLocalStorage),
+      partialize: (state) => ({
+        selectedAddress: state.selectedAddress,
       }),
     }
   )
