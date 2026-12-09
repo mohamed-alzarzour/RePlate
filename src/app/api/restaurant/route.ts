@@ -18,7 +18,15 @@ export async function GET(request: NextRequest) {
 
     const ownedRestaurants = await prisma.restaurant.findMany({
       where: { ownerId: session.user.id },
-      select: { id: true, name: true, city: true, isApproved: true, isActive: true },
+      select: {
+        id: true,
+        name: true,
+        city: true,
+        isApproved: true,
+        isVerified: true,
+        isActive: true,
+        isRescueActive: true,
+      },
       orderBy: { createdAt: 'asc' },
     });
 
@@ -83,6 +91,8 @@ const operatingHoursSchema = z.object({
   openTime: z.string(),
   closeTime: z.string(),
   isClosed: z.boolean(),
+  rescueStartTime: z.string().optional().nullable(),
+  rescueEndTime: z.string().optional().nullable(),
 });
 
 const updateRestaurantSchema = z.object({
@@ -92,6 +102,13 @@ const updateRestaurantSchema = z.object({
   phone: z.string().trim().max(30).optional(),
   email: z.string().trim().email().optional().or(z.literal('')),
   website: z.string().trim().url().optional().or(z.literal('')),
+  socialMedia: z
+    .object({
+      facebook: z.string().optional(),
+      instagram: z.string().optional(),
+      twitter: z.string().optional(),
+    })
+    .optional(),
   priceRange: z.string().trim().max(10).optional(),
   paymentMethods: z.array(z.string()).optional(),
   amenities: z.array(z.string()).optional(),
@@ -160,6 +177,9 @@ export async function PATCH(request: NextRequest) {
     if (data.enabledCategories !== undefined) directUpdate.enabledCategories = data.enabledCategories;
     if (data.email !== undefined) directUpdate.email = data.email || null;
     if (data.website !== undefined) directUpdate.website = data.website || null;
+    if (data.socialMedia !== undefined) {
+      directUpdate.socialMedia = data.socialMedia as Prisma.InputJsonValue;
+    }
     if (data.priceRange !== undefined) directUpdate.priceRange = data.priceRange;
     if (data.paymentMethods !== undefined) directUpdate.paymentMethods = data.paymentMethods;
     if (data.amenities !== undefined) directUpdate.amenities = data.amenities;
@@ -221,6 +241,18 @@ export async function PATCH(request: NextRequest) {
       }
       if (data.operatingHours !== undefined) {
         modificationData.operatingHours = data.operatingHours;
+        const currentHours = await prisma.operatingHours.findMany({
+          where: { restaurantId: restaurant.id },
+          select: {
+            dayOfWeek: true,
+            openTime: true,
+            closeTime: true,
+            isClosed: true,
+            rescueStartTime: true,
+            rescueEndTime: true,
+          },
+        });
+        originalData.operatingHours = currentHours;
       }
 
       const pendingRequest = await prisma.$transaction(async (tx) => {
@@ -296,7 +328,11 @@ const createRestaurantSchema = z.object({
   name: z.string().trim().min(2, 'Restaurant name must be at least 2 characters').max(120),
   description: z.string().trim().max(1000).default(''),
   phone: z.string().trim().max(30).optional(),
+  email: z.string().trim().email().optional().or(z.literal('')),
   address: z.string().trim().min(2).default('Merkez Mah. Ana Cadde'),
+  buildingNo: z.string().trim().max(20).optional(),
+  floor: z.string().trim().max(20).optional(),
+  suite: z.string().trim().max(20).optional(),
   city: z.string().trim().min(2).default('Karabük'),
   state: z.string().trim().default('Karabük'),
   zipCode: z.string().trim().default('78000'),
@@ -304,11 +340,13 @@ const createRestaurantSchema = z.object({
   latitude: z.coerce.number().min(-90).max(90).default(41.2061),
   longitude: z.coerce.number().min(-180).max(180).default(32.6204),
   cuisineTypes: z.array(z.string()).optional(),
-  deliveryFee: z.coerce.number().min(0).default(15),
-  minimumOrderAmount: z.coerce.number().min(0).default(80),
+  deliveryFee: z.coerce.number().min(0).max(500).default(15),
+  minimumOrderAmount: z.coerce.number().min(0).max(5000).default(80),
   estimatedPrepTime: z.coerce.number().int().min(10).max(120).default(30),
+  deliveryRadius: z.coerce.number().min(1).max(100).default(10),
   imageUrl: z.string().optional().nullable(),
   coverImage: z.string().optional().nullable(),
+  operatingHours: z.array(operatingHoursSchema).optional(),
 });
 
 function slugify(name: string): string {
@@ -359,6 +397,10 @@ export async function POST(request: NextRequest) {
       .map((c) => normalizeCuisineType(c))
       .filter((c): c is CuisineType => Boolean(c));
 
+    const hourByDay = new Map(
+      (d.operatingHours ?? []).map((h) => [h.day.toUpperCase(), h])
+    );
+
     const restaurant = await prisma.restaurant.create({
       data: {
         ownerId: session.user.id,
@@ -366,7 +408,11 @@ export async function POST(request: NextRequest) {
         slug: slugify(d.name),
         description: d.description,
         phone: d.phone || null,
+        email: d.email || null,
         address: d.address,
+        buildingNo: d.buildingNo || null,
+        floor: d.floor || null,
+        suite: d.suite || null,
         city: d.city,
         state: d.state || d.city,
         zipCode: d.zipCode,
@@ -378,20 +424,24 @@ export async function POST(request: NextRequest) {
         deliveryFee: d.deliveryFee,
         minimumOrderAmount: d.minimumOrderAmount,
         estimatedPrepTime: d.estimatedPrepTime,
+        deliveryRadius: d.deliveryRadius,
         imageUrl: d.imageUrl || null,
         coverImage: d.coverImage || null,
         isActive: true,
         isApproved: false,
         isVerified: false,
         operatingHours: {
-          create: DEFAULT_DAYS.map((dayOfWeek) => ({
-            dayOfWeek,
-            openTime: '09:00',
-            closeTime: '23:00',
-            isClosed: false,
-            rescueStartTime: '21:00',
-            rescueEndTime: '02:00',
-          })),
+          create: DEFAULT_DAYS.map((dayOfWeek) => {
+            const custom = hourByDay.get(dayOfWeek);
+            return {
+              dayOfWeek,
+              openTime: custom?.openTime || '09:00',
+              closeTime: custom?.closeTime || '23:00',
+              isClosed: custom?.isClosed ?? false,
+              rescueStartTime: custom?.rescueStartTime || '21:00',
+              rescueEndTime: custom?.rescueEndTime || '02:00',
+            };
+          }),
         },
       },
       include: { operatingHours: true },

@@ -1,33 +1,41 @@
-// Rescue Mode Toggle API
+// Rescue Mode Toggle API (multi-restaurant scoped)
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidateTag } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 
 export async function PATCH(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    if (session.user.role !== 'RESTAURANT_OWNER' && session.user.role !== 'ADMIN') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
 
     const body = await request.json();
-    const { isRescueActive } = body;
+    const { isRescueActive, restaurantId } = body as {
+      isRescueActive?: unknown;
+      restaurantId?: string;
+    };
 
     if (typeof isRescueActive !== 'boolean') {
       return NextResponse.json({ error: 'isRescueActive must be a boolean' }, { status: 400 });
     }
 
-    // Find restaurant owned by this user
     const restaurant = await prisma.restaurant.findFirst({
-      where: { ownerId: session.user.id },
+      where: {
+        ...(session.user.role === 'ADMIN' ? {} : { ownerId: session.user.id }),
+        ...(restaurantId ? { id: restaurantId } : {}),
+      },
+      select: { id: true, name: true },
     });
 
     if (!restaurant) {
       return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 });
     }
 
-    // Update rescue mode status
     const updatedRestaurant = await prisma.restaurant.update({
       where: { id: restaurant.id },
       data: { isRescueActive },
@@ -38,27 +46,34 @@ export async function PATCH(request: NextRequest) {
       },
     });
 
-    // Create notification when rescue mode is activated
     if (isRescueActive) {
-      await prisma.notification.create({
-        data: {
-          userId: session.user.id,
-          type: 'RESCUE_AVAILABLE',
-          title: '🔥 Rescue Mode Activated!',
-          message: `${updatedRestaurant.name} is now in rescue mode. Start adding rescue items!`,
-          data: { restaurantId: restaurant.id },
-        },
-      });
+      await prisma.notification
+        .create({
+          data: {
+            userId: session.user.id,
+            type: 'RESCUE_AVAILABLE',
+            title: 'Rescue Mode Activated!',
+            message: `${updatedRestaurant.name} is now in Nightly Rescue mode. Configure your surplus items!`,
+            data: { restaurantId: restaurant.id, url: '/restaurant/dashboard?tab=menu' },
+          },
+        })
+        .catch(() => {});
     }
 
-    return NextResponse.json({ 
+    try {
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+    } catch {
+      // Ignore outside Next.js cache context
+    }
+
+    return NextResponse.json({
       success: true,
       isRescueActive: updatedRestaurant.isRescueActive,
-      message: isRescueActive ? 'Rescue mode activated!' : 'Rescue mode deactivated'
+      message: isRescueActive ? 'Rescue mode activated!' : 'Rescue mode deactivated',
     });
-
   } catch (error) {
-    console.error('Toggle rescue mode error:', error);
+    console.error('[RescueMode PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to toggle rescue mode' }, { status: 500 });
   }
 }

@@ -1,80 +1,86 @@
-// API Route: GET /api/restaurant/orders - Get restaurant orders
-import { NextResponse } from 'next/server';
+// API Route: GET /api/restaurant/orders - Get restaurant orders (multi-restaurant scoped)
+import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 
-// GET - Get all orders for the restaurant
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    if (session.user.role !== 'RESTAURANT_OWNER' && session.user.role !== 'ADMIN') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
 
-    // Find restaurant owned by this user
+    const requestedRestaurantId = request.nextUrl.searchParams.get('restaurantId') || undefined;
+
     const restaurant = await prisma.restaurant.findFirst({
-      where: { ownerId: session.user.id },
+      where: {
+        ...(session.user.role === 'ADMIN' ? {} : { ownerId: session.user.id }),
+        ...(requestedRestaurantId ? { id: requestedRestaurantId } : {}),
+      },
+      select: { id: true },
     });
 
     if (!restaurant) {
-      // Return empty orders if no restaurant yet
       return NextResponse.json({ orders: [] });
     }
 
-    // Fetch orders for this restaurant
     const orders = await prisma.order.findMany({
       where: { restaurantId: restaurant.id },
       include: {
         items: {
           include: {
             menuItem: {
-              select: {
-                name: true,
-                price: true,
-              },
+              select: { name: true, price: true },
             },
           },
         },
         customer: {
-          select: {
-            name: true,
-            phone: true,
-          },
+          select: { name: true, phone: true },
+        },
+        courier: {
+          select: { name: true, phone: true },
         },
       },
       orderBy: { createdAt: 'desc' },
-      take: 100, // Limit to last 100 orders
+      take: 100,
     });
 
-    // Transform orders
-    const transformedOrders = orders.map(order => ({
+    const transformedOrders = orders.map((order) => ({
       id: order.id,
       orderNumber: order.orderNumber,
       status: order.status,
+      deliveryType: order.deliveryType,
+      paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
+      subtotal: order.subtotal,
+      discount: order.discount,
+      deliveryFee: order.deliveryFee,
       total: order.total,
       createdAt: order.createdAt.toISOString(),
       isRescueOrder: order.isRescueOrder,
-      items: order.items.map(item => ({
+      items: order.items.map((item) => ({
         id: item.id,
         name: item.menuItem?.name || item.name,
         quantity: item.quantity,
         price: item.unitPrice,
         specialInstructions: item.specialInstructions,
       })),
-      customer: order.customer ? {
-        name: order.customer.name,
-        phone: order.customer.phone,
-      } : null,
+      customer: order.customer
+        ? { name: order.customer.name, phone: order.customer.phone }
+        : null,
+      courier: order.courier
+        ? { name: order.courier.name, phone: order.courier.phone }
+        : null,
       deliveryAddress: order.deliveryAddress || null,
+      deliveryInstructions: order.deliveryInstructions || null,
     }));
 
     return NextResponse.json({ orders: transformedOrders });
   } catch (error) {
-    console.error('Fetch orders error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch orders' },
-      { status: 500 }
-    );
+    console.error('[RestaurantOrders GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch orders' }, { status: 500 });
   }
 }
