@@ -1,0 +1,113 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import {
+  Shield,
+  LayoutDashboard,
+  FileDiff,
+  Tag,
+  MessageSquare,
+  UserCog,
+  ScrollText,
+  Globe,
+  MapPin,
+} from 'lucide-react';
+
+interface AdminNavShellProps {
+  adminName: string;
+  adminEmail: string;
+  adminJurisdiction: string[];
+  children: React.ReactNode;
+}
+
+const NAV_ITEMS = [
+  { href: '/admin', label: 'Command Center', icon: LayoutDashboard, exact: true },
+  { href: '/admin/requests', label: 'Change Requests', icon: FileDiff, exact: false },
+  { href: '/admin/marketing', label: 'Marketing', icon: Tag, exact: false },
+  { href: '/admin/support', label: 'Support Desk', icon: MessageSquare, exact: false },
+  { href: '/admin/users/admins', label: 'Admins', icon: UserCog, exact: false },
+  { href: '/admin/logs', label: 'Audit Logs', icon: ScrollText, exact: false },
+];
+
+export function AdminNavShell({
+  adminName,
+  adminEmail,
+  adminJurisdiction,
+  children,
+}: AdminNavShellProps) {
+  const pathname = usePathname();
+  const isGlobal = adminJurisdiction.length === 0;
+
+  return (
+    <div className="min-h-screen bg-gray-100">
+      <div className="bg-white border-b border-gray-200 sticky top-16 z-40">
+        <div className="container mx-auto px-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-gradient-to-br from-red-500 to-orange-500 rounded-xl flex items-center justify-center shrink-0">
+                <Shield className="w-5 h-5 text-white" />
+              </div>
+              <div>
+                <h1 className="text-base font-bold text-gray-900">RePlate Admin Command Center</h1>
+                <p className="text-xs text-gray-500">
+                  Signed in as {adminName} ({adminEmail})
+                </p>
+              </div>
+            </div>
+
+            {/* Regional Jurisdiction Scope Badge */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isGlobal ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-full text-xs font-semibold">
+                  <Globe className="w-3.5 h-3.5" />
+                  Global Jurisdiction (All Regions)
+                </span>
+              ) : (
+                <>
+                  <span className="text-xs font-medium text-gray-500 inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-red-500" />
+                    Scope:
+                  </span>
+                  {adminJurisdiction.map((city) => (
+                    <span
+                      key={city}
+                      className="px-2.5 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-full text-xs font-semibold"
+                    >
+                      {city}
+                    </span>
+                  ))}
+                </>
+              )}
+            </div>
+          </div>
+
+          <nav className="flex gap-1 -mb-px overflow-x-auto" aria-label="Admin sections">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = item.exact
+                ? pathname === item.href
+                : pathname.startsWith(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'border-red-500 text-red-600'
+                      : 'border-transparent text-gray-500 hover:text-gray-800 hover:border-gray-300'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  {item.label}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+      </div>
+
+      <div>{children}</div>
+    </div>
+  );
+}
