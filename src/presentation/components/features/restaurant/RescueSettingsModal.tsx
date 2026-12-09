@@ -261,7 +261,7 @@ export function RescueSettingsModal({
                         <div className="font-medium text-gray-900">{item.name}</div>
                         <div className="text-xs text-gray-500">{item.category}</div>
                       </td>
-                      <td className="p-4 text-gray-600">${item.price.toFixed(2)}</td>
+                      <td className="p-4 text-gray-600">₺{item.price.toFixed(2)}</td>
                       <td className="p-4">
                         <div className="relative" onClick={(e) => e.stopPropagation()}>
                           <input
@@ -281,7 +281,7 @@ export function RescueSettingsModal({
                         </div>
                       </td>
                       <td className="p-4 font-medium text-green-600">
-                        ${rescuePrice}
+                        ₺{rescuePrice}
                       </td>
                       <td className="p-4">
                         <div onClick={(e) => e.stopPropagation()}>

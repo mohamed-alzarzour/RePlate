@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500" viewBox="0 0 800 500" role="img" aria-label="RePlate restaurant placeholder">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ecfdf5"/>
+      <stop offset="100%" stop-color="#fff7ed"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="500" fill="url(#bg)"/>
+  <circle cx="400" cy="220" r="78" fill="#ffffff" stroke="#16a34a" stroke-width="10"/>
+  <circle cx="400" cy="220" r="52" fill="none" stroke="#f97316" stroke-width="6" stroke-dasharray="120 45"/>
+  <text x="400" y="348" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="28" font-weight="700" fill="#166534">RePlate Partner Kitchen</text>
+  <text x="400" y="380" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="16" fill="#6b7280">Fresh meals &amp; nightly rescue deals</text>
+</svg>

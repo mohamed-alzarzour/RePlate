@@ -1,21 +1,31 @@
-import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
 
 /**
- * Utility function to merge Tailwind CSS classes with clsx
+ * Merge Tailwind CSS classes safely with clsx + tailwind-merge
  */
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
 /**
- * Format a number as currency
+ * Format a numeric amount as currency. Defaults to Turkish Lira (TRY / ₺).
  */
-export function formatCurrency(amount: number, currency: string = 'USD'): string {
+export function formatCurrency(amount: number, currency: string = 'TRY'): string {
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  if (currency.toUpperCase() === 'TRY') {
+    const sign = safeAmount < 0 ? '-' : '';
+    const formatted = Math.abs(safeAmount).toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    return `${sign}₺${formatted}`;
+  }
+
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency,
-  }).format(amount);
+  }).format(safeAmount);
 }
 
 /**
@@ -53,10 +63,12 @@ export function getEstimatedDeliveryTime(minutes: number): string {
 }
 
 /**
- * Truncate text to a maximum length
+ * Truncate text safely to a maximum length
  */
 export function truncate(text: string, maxLength: number): string {
+  if (maxLength <= 0) return '';
   if (text.length <= maxLength) return text;
+  if (maxLength <= 3) return text.slice(0, maxLength);
   return text.slice(0, maxLength - 3) + '...';
 }
 
@@ -67,9 +79,9 @@ export function debounce<T extends (...args: unknown[]) => void>(
   func: T,
   wait: number
 ): (...args: Parameters<T>) => void {
-  let timeoutId: NodeJS.Timeout;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   return (...args: Parameters<T>) => {
-    clearTimeout(timeoutId);
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
     timeoutId = setTimeout(() => func(...args), wait);
   };
 }
@@ -82,8 +94,11 @@ export function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Generate a random ID
+ * Generate a collision-resistant random ID
  */
 export function generateId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
   return Math.random().toString(36).substring(2) + Date.now().toString(36);
 }

@@ -43,7 +43,7 @@ export function RestaurantCard({ restaurant, variant = 'grid', onFavorite }: Res
     onFavorite?.(restaurant.id);
   };
 
-  const priceDisplay = '$'.repeat(restaurant.priceLevel);
+  const priceDisplay = '₺'.repeat(restaurant.priceLevel);
 
   if (variant === 'list') {
     return (
@@ -100,7 +100,7 @@ export function RestaurantCard({ restaurant, variant = 'grid', onFavorite }: Res
             <div className="flex items-center gap-3 mt-2 text-sm">
               <div className="flex items-center gap-1 text-gray-500">
                 <Truck className="w-4 h-4" />
-                <span>{restaurant.deliveryFee === 0 ? 'Free delivery' : `$${restaurant.deliveryFee.toFixed(2)}`}</span>
+                <span>{restaurant.deliveryFee === 0 ? 'Free delivery' : `₺${restaurant.deliveryFee.toFixed(2)}`}</span>
               </div>
               <span className="text-gray-400">{priceDisplay}</span>
               {restaurant.distance && (
@@ -193,7 +193,7 @@ export function RestaurantCard({ restaurant, variant = 'grid', onFavorite }: Res
             
             <div className="flex items-center gap-1 text-gray-600">
               <Truck className="w-4 h-4" />
-              <span>{restaurant.deliveryFee === 0 ? 'Free' : `$${restaurant.deliveryFee.toFixed(2)}`}</span>
+              <span>{restaurant.deliveryFee === 0 ? 'Free' : `₺${restaurant.deliveryFee.toFixed(2)}`}</span>
             </div>
           </div>
         </div>

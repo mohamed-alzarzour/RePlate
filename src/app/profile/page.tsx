@@ -248,7 +248,7 @@ export default function ProfilePage() {
                 <p className="text-green-100 text-sm">Rescues</p>
               </div>
               <div className="text-center">
-                <p className="text-3xl font-bold">${(user?.stats.savedAmount || 0).toFixed(0)}</p>
+                <p className="text-3xl font-bold">₺{(user?.stats.savedAmount || 0).toFixed(0)}</p>
                 <p className="text-green-100 text-sm">Saved</p>
               </div>
             </div>

@@ -4,26 +4,34 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 
-// Create a global reference for the Prisma client
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
   pool: Pool | undefined;
 };
 
-// Create pg pool (reuse existing or create new)
-const pool = globalForPrisma.pool ?? new Pool({ 
-  connectionString: process.env.DATABASE_URL 
-});
+function createPool(): Pool {
+  const pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: process.env.NODE_ENV === 'production' ? 20 : 10,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+  });
 
-// Create Prisma client with pg adapter (Prisma 7 requirement)
+  pool.on('error', (err) => {
+    console.error('[PostgreSQL Pool] Unexpected idle client error:', err.message);
+  });
+
+  return pool;
+}
+
+const pool = globalForPrisma.pool ?? createPool();
 const adapter = new PrismaPg(pool);
 const prisma = globalForPrisma.prisma ?? new PrismaClient({ adapter });
 
-// Cache in development to prevent too many connections
 if (process.env.NODE_ENV !== 'production') {
   globalForPrisma.prisma = prisma;
   globalForPrisma.pool = pool;
 }
 
-export { prisma };
+export { prisma, pool };
 export default prisma;

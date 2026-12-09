@@ -102,7 +102,7 @@ function FavoriteCard({ restaurant, onRemove }: FavoriteCardProps) {
           </div>
           
           <p className="text-sm text-gray-500 truncate mb-3">
-            {restaurant.cuisineTypes.join(' • ')} • {'$'.repeat(restaurant.priceLevel)}
+            {restaurant.cuisineTypes.join(' • ')} • {'₺'.repeat(restaurant.priceLevel)}
           </p>
 
           <div className="flex items-center justify-between text-sm">

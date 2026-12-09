@@ -131,7 +131,7 @@ export function RestaurantAnalytics() {
             <span className="text-sm font-medium text-gray-500">Net Revenue</span>
             <DollarSign className="w-4 h-4 text-green-500" />
           </div>
-          <h3 className="text-2xl font-bold text-gray-900">${data.sales.net.toFixed(2)}</h3>
+          <h3 className="text-2xl font-bold text-gray-900">₺{data.sales.net.toFixed(2)}</h3>
           <p className="text-xs text-gray-400 mt-1">Gross: ${data.sales.gross.toFixed(2)}</p>
         </motion.div>
 
@@ -191,11 +191,11 @@ export function RestaurantAnalytics() {
                   axisLine={false} 
                   tickLine={false} 
                   tick={{ fontSize: 12, fill: '#6B7280' }}
-                  tickFormatter={(v) => `$${v}`}
+                  tickFormatter={(v) => `₺${v}`}
                 />
                 <Tooltip 
                   contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                  formatter={((value: number) => [`$${value.toFixed(2)}`, 'Revenue']) as any}
+                  formatter={((value: number) => [`₺${value.toFixed(2)}`, 'Revenue']) as any}
                 />
                 <Area type="monotone" dataKey="revenue" stroke="#f97316" fillOpacity={1} fill="url(#colorRev)" strokeWidth={2} />
               </AreaChart>
@@ -267,7 +267,7 @@ export function RestaurantAnalytics() {
                             <span className="w-6 h-6 flex items-center justify-center bg-orange-100 text-orange-600 rounded-full text-xs font-bold">{i + 1}</span>
                             <span className="text-sm font-medium text-gray-700">{item.name}</span>
                         </div>
-                        <span className="font-bold text-gray-900">${item.revenue.toFixed(2)}</span>
+                        <span className="font-bold text-gray-900">₺{item.revenue.toFixed(2)}</span>
                     </div>
                 ))}
             </div>

@@ -34,7 +34,7 @@ export default async function Home() {
     name: r.name,
     slug: r.slug,
     description: r.description || '',
-    imageUrl: r.imageUrl || '/placeholder-restaurant.jpg',
+    imageUrl: r.imageUrl || '/images/placeholder-restaurant.svg',
     rating: r.rating || 0,
     reviewCount: r.reviewCount || 0,
     deliveryTimeMin: r.estimatedPrepTime || 30,

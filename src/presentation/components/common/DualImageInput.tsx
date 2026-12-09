@@ -62,7 +62,7 @@ export function DualImageInput({
             fill
             sizes="(max-width: 768px) 100vw, 33vw"
             className="object-cover" 
-            onError={(e) => { (e.target as HTMLImageElement).src = '/images/placeholder-food.jpg'; }}
+            onError={(e) => { (e.target as HTMLImageElement).src = '/images/placeholder-food.svg'; }}
             unoptimized
           />
           <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">

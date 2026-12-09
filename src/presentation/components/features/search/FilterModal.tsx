@@ -38,9 +38,9 @@ const DELIVERY_OPTIONS = [
 const RATING_OPTIONS = [4.5, 4.0, 3.5, 3.0];
 
 const PRICE_LEVELS = [
-  { label: '$', value: 1, description: 'Under ₺30' },
-  { label: '$$', value: 2, description: '₺30 - ₺60' },
-  { label: '$$$', value: 3, description: 'Over ₺60' },
+  { label: '₺', value: 1, description: 'Under ₺100' },
+  { label: '₺₺', value: 2, description: '₺100 - ₺250' },
+  { label: '₺₺₺', value: 3, description: 'Over ₺250' },
 ];
 
 const DIETARY_OPTIONS = ['Halal', 'Vegan', 'Vegetarian', 'Gluten-Free'];

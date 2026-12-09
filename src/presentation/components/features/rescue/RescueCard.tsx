@@ -73,7 +73,7 @@ function RescueCardComponent({ item, index, onClaim }: RescueCardProps) {
         <div 
           className="absolute inset-0 bg-cover bg-center transform group-hover:scale-110 transition-transform duration-500"
           style={{ 
-            backgroundImage: `url(${item.itemImage || '/images/placeholder-food.jpg'})`,
+            backgroundImage: `url(${item.itemImage || '/images/placeholder-food.svg'})`,
             backgroundColor: '#f3f4f6'
           }}
         />
@@ -108,7 +108,7 @@ function RescueCardComponent({ item, index, onClaim }: RescueCardProps) {
           <div 
             className="w-8 h-8 rounded-full bg-cover bg-center border-2 border-green-500"
             style={{ 
-              backgroundImage: `url(${item.restaurantImage || '/images/placeholder-restaurant.jpg'})`,
+              backgroundImage: `url(${item.restaurantImage || '/images/placeholder-restaurant.svg'})`,
               backgroundColor: '#e5e7eb'
             }}
           />

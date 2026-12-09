@@ -1,21 +1,25 @@
 {
-  "name": "RePlate: Food Delivery & Rescue",
+  "id": "/",
+  "name": "RePlate: Food Delivery & Nightly Rescue",
   "short_name": "RePlate",
-  "description": "Order delicious food and rescue surplus meals at great prices.",
+  "description": "Order delicious food from local restaurants and rescue surplus meals nightly at up to 50% off.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#22c55e",
+  "theme_color": "#16a34a",
   "icons": [
     {
       "src": "/icon-192x192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     },
     {
       "src": "/icon-512x512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }

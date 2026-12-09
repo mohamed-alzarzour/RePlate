@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
       name: fav.restaurant.name,
       slug: fav.restaurant.slug,
       description: fav.restaurant.description,
-      imageUrl: fav.restaurant.imageUrl || '/placeholder-restaurant.jpg',
+      imageUrl: fav.restaurant.imageUrl || '/images/placeholder-restaurant.svg',
       rating: fav.restaurant.rating,
       reviewCount: fav.restaurant.reviewCount,
       deliveryTimeMin: 20, // Mock

@@ -100,7 +100,7 @@ function OrderCard({ order, onReorder }: OrderCardProps) {
           </div>
 
           <div className="text-right">
-            <p className="text-xl font-bold text-gray-900">${order.total.toFixed(2)}</p>
+            <p className="text-xl font-bold text-gray-900">₺{order.total.toFixed(2)}</p>
             <div className={`inline-flex items-center gap-1 mt-2 px-2 py-1 rounded-full text-xs font-medium ${statusConfig.color}`}>
               {statusConfig.icon}
               {statusConfig.label}
@@ -134,7 +134,7 @@ function OrderCard({ order, onReorder }: OrderCardProps) {
                     </span>
                   )}
                 </div>
-                <span className="font-medium text-gray-900">${(item.price * item.quantity).toFixed(2)}</span>
+                <span className="font-medium text-gray-900">₺{(item.price * item.quantity).toFixed(2)}</span>
               </div>
             ))}
           </div>

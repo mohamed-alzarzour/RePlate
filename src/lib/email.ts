@@ -1,19 +1,29 @@
-// Email Service - Centralized email sending using Resend
-// https://resend.com/docs/send-with-nextjs
-
+// Email Service - Centralized email sending using Resend (lazy-initialized)
 import 'server-only';
 import { Resend } from 'resend';
-import { ReactElement } from 'react';
+import type { ReactElement } from 'react';
+import { OrderConfirmationEmail } from '@/emails/OrderConfirmation';
+import { WelcomeEmail } from '@/emails/Welcome';
+import { ResetPasswordEmail } from '@/emails/ResetPassword';
 
-// Initialize Resend client
-const resend = new Resend(process.env.RESEND_API_KEY);
+let resendClient: Resend | null = null;
+let cachedKey: string | undefined;
 
-// From address - use your verified domain
-const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'RePlate <noreply@replate.com>';
+function getResendClient(): Resend | null {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    return null;
+  }
+  if (!resendClient || cachedKey !== apiKey) {
+    resendClient = new Resend(apiKey);
+    cachedKey = apiKey;
+  }
+  return resendClient;
+}
 
-// =============================================================================
-// TYPES
-// =============================================================================
+function getFromEmail(): string {
+  return process.env.RESEND_FROM_EMAIL || 'RePlate <onboarding@resend.dev>';
+}
 
 export interface SendEmailOptions {
   to: string | string[];
@@ -30,27 +40,18 @@ export interface SendEmailResult {
   error?: string;
 }
 
-// =============================================================================
-// MAIN SEND EMAIL FUNCTION
-// =============================================================================
-
-/**
- * Send an email using a React Email template
- * @param options Email options including recipient, subject, and template
- * @returns Result with success status and email ID or error
- */
 export async function sendEmail(options: SendEmailOptions): Promise<SendEmailResult> {
   const { to, subject, template, replyTo, cc, bcc } = options;
 
-  // Check if Resend is configured
-  if (!process.env.RESEND_API_KEY) {
+  const client = getResendClient();
+  if (!client) {
     console.warn('[Email] RESEND_API_KEY not configured. Email not sent.');
     return { success: false, error: 'Email service not configured' };
   }
 
   try {
-    const { data, error } = await resend.emails.send({
-      from: FROM_EMAIL,
+    const { data, error } = await client.emails.send({
+      from: getFromEmail(),
       to: Array.isArray(to) ? to : [to],
       subject,
       react: template,
@@ -60,15 +61,16 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendEmailRes
     });
 
     if (error) {
-      console.error('[Email] Failed to send:', error);
+      console.error('[Email] Failed to send:', error.message);
       return { success: false, error: error.message };
     }
 
-    console.log(`[Email] Sent successfully to ${to}. ID: ${data?.id}`);
     return { success: true, id: data?.id };
-
   } catch (error) {
-    console.error('[Email] Error sending email:', error);
+    console.error(
+      '[Email] Error sending email:',
+      error instanceof Error ? error.message : 'Unknown error'
+    );
     return {
       success: false,
       error: error instanceof Error ? error.message : 'Failed to send email',
@@ -76,16 +78,6 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendEmailRes
   }
 }
 
-// =============================================================================
-// CONVENIENCE FUNCTIONS FOR SPECIFIC EMAIL TYPES
-// =============================================================================
-
-import { OrderConfirmationEmail } from '@/emails/OrderConfirmation';
-import { WelcomeEmail } from '@/emails/Welcome';
-
-/**
- * Send order confirmation email
- */
 export async function sendOrderConfirmationEmail(
   to: string,
   orderData: {
@@ -96,6 +88,10 @@ export async function sendOrderConfirmationEmail(
     items: { name: string; quantity: number; price: number }[];
     subtotal: number;
     deliveryFee: number;
+    serviceFee?: number;
+    tax?: number;
+    tip?: number;
+    discount?: number;
     total: number;
     deliveryAddress: string;
     estimatedDelivery?: string;
@@ -115,16 +111,10 @@ export async function sendOrderConfirmationEmail(
   });
 }
 
-/**
- * Send welcome email to new users
- */
-export async function sendWelcomeEmail(
-  to: string,
-  userName: string
-): Promise<SendEmailResult> {
+export async function sendWelcomeEmail(to: string, userName: string): Promise<SendEmailResult> {
   return sendEmail({
     to,
-    subject: 'Welcome to RePlate! 🍽️',
+    subject: 'Welcome to RePlate!',
     template: WelcomeEmail({
       userName,
       email: to,
@@ -132,17 +122,9 @@ export async function sendWelcomeEmail(
   });
 }
 
-/**
- * Send password reset email
- */
-import { ResetPasswordEmail } from '@/emails/ResetPassword';
-
-export async function sendPasswordResetEmail(
-  to: string,
-  token: string
-): Promise<SendEmailResult> {
+export async function sendPasswordResetEmail(to: string, token: string): Promise<SendEmailResult> {
   const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-  const resetLink = `${baseUrl}/reset-password?token=${token}`;
+  const resetLink = `${baseUrl}/reset-password?token=${encodeURIComponent(token)}`;
 
   return sendEmail({
     to,
@@ -154,21 +136,10 @@ export async function sendPasswordResetEmail(
   });
 }
 
-// =============================================================================
-// BATCH SENDING (for notifications to multiple users)
-// =============================================================================
+export async function sendBatchEmails(emails: SendEmailOptions[]): Promise<SendEmailResult[]> {
+  const results = await Promise.allSettled(emails.map((email) => sendEmail(email)));
 
-/**
- * Send emails to multiple recipients in batch
- */
-export async function sendBatchEmails(
-  emails: SendEmailOptions[]
-): Promise<SendEmailResult[]> {
-  const results = await Promise.allSettled(
-    emails.map(email => sendEmail(email))
-  );
-
-  return results.map(result => {
+  return results.map((result) => {
     if (result.status === 'fulfilled') {
       return result.value;
     }

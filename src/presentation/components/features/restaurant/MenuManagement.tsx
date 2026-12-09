@@ -344,16 +344,16 @@ export function MenuManagement({ restaurantId, initialItems = [], availableCateg
                         {/* Pricing Display */}
                         {item.nightlyRescueItems && item.nightlyRescueItems.length > 0 ? (
                             <div className="flex flex-col">
-                                <span className="text-gray-400 line-through text-xs">${item.price.toFixed(2)}</span>
+                                <span className="text-gray-400 line-through text-xs">₺{item.price.toFixed(2)}</span>
                                 <span className="font-bold text-green-600 text-lg">
-                                    ${item.nightlyRescueItems[0].rescuePrice?.toFixed(2) || '0.00'}
+                                    ₺{item.nightlyRescueItems[0].rescuePrice?.toFixed(2) || '0.00'}
                                 </span>
                                 <span className="px-2 py-0.5 bg-green-100 text-green-700 text-[10px] uppercase font-bold rounded-full w-fit mt-1">
                                     Rescue Qty: {item.nightlyRescueItems[0].quantityAvailable}
                                 </span>
                             </div>
                         ) : (
-                            <span className="font-semibold text-gray-900">${item.price.toFixed(2)}</span>
+                            <span className="font-semibold text-gray-900">₺{item.price.toFixed(2)}</span>
                         )}
 
                         {/* Sold Counts */}

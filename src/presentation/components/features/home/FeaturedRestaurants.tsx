@@ -46,7 +46,7 @@ export function FeaturedRestaurants({ popularRestaurants }: { popularRestaurants
                 <div className="flex items-center gap-2 text-sm text-gray-500">
                   <span>🕐 {restaurant.deliveryTimeMin}-{restaurant.deliveryTimeMax} min</span>
                   <span>•</span>
-                  <span>💵 {restaurant.deliveryFee === 0 ? 'Free' : `$${restaurant.deliveryFee}`}</span>
+                  <span>💵 {restaurant.deliveryFee === 0 ? 'Free' : `₺${restaurant.deliveryFee}`}</span>
                 </div>
               </div>
             </div>
