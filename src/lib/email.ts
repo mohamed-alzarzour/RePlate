@@ -111,13 +111,24 @@ export async function sendOrderConfirmationEmail(
   });
 }
 
-export async function sendWelcomeEmail(to: string, userName: string): Promise<SendEmailResult> {
+export async function sendWelcomeEmail(
+  to: string,
+  userName: string,
+  verificationToken?: string
+): Promise<SendEmailResult> {
+  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+  const verificationUrl = verificationToken
+    ? `${baseUrl}/api/auth/verify-email?token=${encodeURIComponent(verificationToken)}`
+    : undefined;
+
   return sendEmail({
     to,
-    subject: 'Welcome to RePlate!',
+    subject: verificationToken ? 'Welcome to RePlate — Verify Your Email' : 'Welcome to RePlate!',
     template: WelcomeEmail({
       userName,
       email: to,
+      appUrl: baseUrl,
+      verificationUrl,
     }),
   });
 }

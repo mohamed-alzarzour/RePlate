@@ -1,6 +1,3 @@
-// Welcome Email Template
-// Sent to new users after registration
-
 import {
   Body,
   Button,
@@ -18,11 +15,15 @@ import {
 interface WelcomeEmailProps {
   userName: string;
   email: string;
+  appUrl?: string;
+  verificationUrl?: string;
 }
 
 export function WelcomeEmail({
   userName = 'there',
   email = '',
+  appUrl = 'http://localhost:3000',
+  verificationUrl,
 }: WelcomeEmailProps) {
   const previewText = `Welcome to RePlate, ${userName}! Let's save some food together.`;
 
@@ -32,95 +33,62 @@ export function WelcomeEmail({
       <Preview>{previewText}</Preview>
       <Body style={main}>
         <Container style={container}>
-          {/* Header */}
           <Section style={header}>
-            <Text style={logo}>🍽️ RePlate</Text>
+            <Text style={logo}>RePlate</Text>
           </Section>
 
-          {/* Welcome Banner */}
           <Section style={welcomeBanner}>
-            <Text style={waveEmoji}>👋</Text>
             <Heading style={welcomeTitle}>Welcome to RePlate!</Heading>
             <Text style={welcomeSubtitle}>
-              Hi {userName}, we're excited to have you join our mission to reduce food waste.
+              Hi {userName}, we are excited to have you join our mission to reduce food waste.
             </Text>
           </Section>
 
-          {/* Introduction */}
           <Section style={contentSection}>
             <Text style={paragraph}>
-              RePlate connects you with local restaurants offering delicious surplus food at 
-              discounted prices. It's a win-win: you save money, and we save the planet! 🌍
+              RePlate connects you with local restaurants offering freshly prepared meals and
+              nightly surplus food deals at up to 50% off.
             </Text>
           </Section>
 
-          {/* Features */}
-          <Section style={featuresSection}>
-            <Text style={featuresTitle}>Here's what you can do:</Text>
-            
-            <Section style={featureItem}>
-              <Text style={featureEmoji}>🔥</Text>
-              <Text style={featureText}>
-                <strong>Rescue Deals</strong> - Get meals at up to 70% off
+          {verificationUrl && (
+            <Section style={buttonSection}>
+              <Button href={verificationUrl} style={verifyButton}>
+                Verify Your Email Address
+              </Button>
+              <Text style={verifyHint}>
+                Or copy this link into your browser: {verificationUrl}
               </Text>
             </Section>
-            
-            <Section style={featureItem}>
-              <Text style={featureEmoji}>📍</Text>
-              <Text style={featureText}>
-                <strong>Find Local Spots</strong> - Discover restaurants near you
-              </Text>
-            </Section>
-            
-            <Section style={featureItem}>
-              <Text style={featureEmoji}>🚀</Text>
-              <Text style={featureText}>
-                <strong>Fast Delivery</strong> - Get your food delivered quickly
-              </Text>
-            </Section>
-            
-            <Section style={featureItem}>
-              <Text style={featureEmoji}>🌱</Text>
-              <Text style={featureText}>
-                <strong>Make an Impact</strong> - Every order helps reduce food waste
-              </Text>
-            </Section>
-          </Section>
+          )}
 
-          {/* CTA Button */}
           <Section style={buttonSection}>
-            <Button href="https://replate.com/search" style={ctaButton}>
+            <Button href={`${appUrl}/search`} style={ctaButton}>
               Explore Restaurants
             </Button>
           </Section>
 
           <Hr style={divider} />
 
-          {/* Account Info */}
           <Section style={contentSection}>
             <Text style={accountInfo}>
               <strong>Your account:</strong> {email}
             </Text>
             <Text style={accountTip}>
-              💡 Tip: Enable notifications in settings to never miss a rescue deal!
+              Tip: Enable notifications in your profile settings to get alerted when Nightly Rescue
+              deals go live near you.
             </Text>
           </Section>
 
-          {/* Footer */}
           <Section style={footer}>
             <Text style={footerText}>
-              Questions? Reply to this email or reach us at{' '}
+              Questions? Reach us at{' '}
               <Link href="mailto:support@replate.com" style={footerLink}>
                 support@replate.com
               </Link>
             </Text>
             <Text style={footerText}>
               © {new Date().getFullYear()} RePlate. Saving food, one meal at a time.
-            </Text>
-            <Text style={socialLinks}>
-              <Link href="#" style={socialLink}>Twitter</Link> · 
-              <Link href="#" style={socialLink}> Instagram</Link> · 
-              <Link href="#" style={socialLink}> Facebook</Link>
             </Text>
           </Section>
         </Container>
@@ -129,7 +97,6 @@ export function WelcomeEmail({
   );
 }
 
-// Styles
 const main = {
   backgroundColor: '#f6f9fc',
   fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
@@ -151,26 +118,22 @@ const header = {
 const logo = {
   fontSize: '28px',
   fontWeight: 'bold',
-  color: '#22c55e',
+  color: '#16a34a',
   margin: '0',
 };
 
 const welcomeBanner = {
+  backgroundColor: '#16a34a',
   background: 'linear-gradient(135deg, #22c55e 0%, #16a34a 100%)',
-  padding: '40px',
+  padding: '36px 40px',
   textAlign: 'center' as const,
-};
-
-const waveEmoji = {
-  fontSize: '48px',
-  margin: '0',
 };
 
 const welcomeTitle = {
   fontSize: '28px',
   fontWeight: 'bold',
   color: '#ffffff',
-  margin: '15px 0 10px',
+  margin: '0 0 10px',
 };
 
 const welcomeSubtitle = {
@@ -191,43 +154,13 @@ const paragraph = {
   margin: '0',
 };
 
-const featuresSection = {
-  padding: '10px 40px 20px',
-};
-
-const featuresTitle = {
-  fontSize: '18px',
-  fontWeight: 'bold',
-  color: '#111827',
-  margin: '0 0 20px',
-};
-
-const featureItem = {
-  marginBottom: '15px',
-};
-
-const featureEmoji = {
-  fontSize: '24px',
-  margin: '0',
-  display: 'inline-block',
-  width: '40px',
-};
-
-const featureText = {
-  fontSize: '15px',
-  color: '#374151',
-  margin: '0',
-  display: 'inline-block',
-  verticalAlign: 'top',
-};
-
 const buttonSection = {
-  padding: '10px 40px 30px',
+  padding: '10px 40px 20px',
   textAlign: 'center' as const,
 };
 
-const ctaButton = {
-  backgroundColor: '#22c55e',
+const verifyButton = {
+  backgroundColor: '#ea580c',
   borderRadius: '8px',
   color: '#ffffff',
   fontSize: '16px',
@@ -235,7 +168,26 @@ const ctaButton = {
   textDecoration: 'none',
   textAlign: 'center' as const,
   display: 'inline-block',
-  padding: '14px 40px',
+  padding: '14px 36px',
+};
+
+const verifyHint = {
+  fontSize: '12px',
+  color: '#6b7280',
+  margin: '10px 0 0',
+  wordBreak: 'break-all' as const,
+};
+
+const ctaButton = {
+  backgroundColor: '#16a34a',
+  borderRadius: '8px',
+  color: '#ffffff',
+  fontSize: '15px',
+  fontWeight: 'bold',
+  textDecoration: 'none',
+  textAlign: 'center' as const,
+  display: 'inline-block',
+  padding: '12px 32px',
 };
 
 const divider = {
@@ -259,7 +211,7 @@ const accountTip = {
 };
 
 const footer = {
-  padding: '30px 40px',
+  padding: '24px 40px',
   textAlign: 'center' as const,
 };
 
@@ -270,18 +222,7 @@ const footerText = {
 };
 
 const footerLink = {
-  color: '#22c55e',
-  textDecoration: 'none',
-};
-
-const socialLinks = {
-  fontSize: '12px',
-  color: '#9ca3af',
-  margin: '15px 0 0',
-};
-
-const socialLink = {
-  color: '#6b7280',
+  color: '#16a34a',
   textDecoration: 'none',
 };
 

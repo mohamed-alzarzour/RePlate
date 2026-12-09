@@ -6,29 +6,40 @@ import { signIn, signOut } from '@/lib/auth';
 import { AuthError } from 'next-auth';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
+import { headers } from 'next/headers';
+import { Prisma, UserRole } from '@prisma/client';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { sendWelcomeEmail } from '@/lib/email';
-import { UserRole } from '@prisma/client';
+import { checkRateLimit } from '@/lib/rate-limit';
+import {
+  generateSecureToken,
+  hashToken,
+  normalizeEmail,
+  strongPasswordSchema,
+} from '@/lib/security';
 
-// Validation schemas
 const loginSchema = z.object({
-  email: z.string().email('Invalid email address'),
+  email: z.string().trim().email('Invalid email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
 });
 
-const registerSchema = z.object({
-  name: z.string().min(2, 'Name must be at least 2 characters'),
-  email: z.string().email('Invalid email address'),
-  phoneNumber: z.string()
-    .min(10, 'Phone number is required')
-    .regex(/^(\+?90|0)?[5][0-9]{9}$|^\+?[1-9]\d{9,14}$/, 'Please enter a valid phone number'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-  confirmPassword: z.string(),
-  role: z.enum(['CUSTOMER', 'RESTAURANT_OWNER']),
-}).refine((data) => data.password === data.confirmPassword, {
-  message: "Passwords don't match",
-  path: ['confirmPassword'],
-});
+const registerSchema = z
+  .object({
+    name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100),
+    email: z.string().trim().email('Invalid email address'),
+    phoneNumber: z
+      .string()
+      .trim()
+      .min(10, 'Phone number is required')
+      .regex(/^(\+?90|0)?[5][0-9]{9}$|^\+?[1-9]\d{9,14}$/, 'Please enter a valid phone number'),
+    password: strongPasswordSchema,
+    confirmPassword: z.string(),
+    role: z.enum(['CUSTOMER', 'RESTAURANT_OWNER', 'COURIER']),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Passwords don't match",
+    path: ['confirmPassword'],
+  });
 
 export type LoginFormState = {
   success: boolean;
@@ -41,17 +52,45 @@ export type RegisterFormState = {
   errors?: Record<string, string[]>;
 };
 
-// Login action
+async function getActionClientIp(): Promise<string> {
+  try {
+    const hdrs = await headers();
+    const cfIp = hdrs.get('cf-connecting-ip');
+    if (cfIp) return cfIp.trim();
+    const realIp = hdrs.get('x-real-ip');
+    if (realIp) return realIp.trim();
+    const forwarded = hdrs.get('x-forwarded-for');
+    if (forwarded) return forwarded.split(',')[0].trim() || 'unknown';
+  } catch {
+    // Ignore outside request context
+  }
+  return 'unknown';
+}
+
+function sanitizeCallbackUrl(raw: FormDataEntryValue | null): string {
+  if (typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
+  return trimmed;
+}
+
 export async function loginAction(
   prevState: LoginFormState,
   formData: FormData
 ): Promise<LoginFormState> {
+  void prevState;
   try {
-    const email = formData.get('email') as string;
-    const password = formData.get('password') as string;
+    const ip = await getActionClientIp();
+    const rl = await checkRateLimit({ key: `auth:login:${ip}`, limit: 10, windowMs: 60_000 });
+    if (!rl.allowed) {
+      return { success: false, error: 'Too many login attempts. Please try again in a minute.' };
+    }
 
-    // Validate
-    const validated = loginSchema.safeParse({ email, password });
+    const emailRaw = formData.get('email');
+    const password = formData.get('password');
+    const callbackUrl = sanitizeCallbackUrl(formData.get('callbackUrl'));
+
+    const validated = loginSchema.safeParse({ email: emailRaw, password });
     if (!validated.success) {
       return {
         success: false,
@@ -59,11 +98,12 @@ export async function loginAction(
       };
     }
 
-    // Sign in
+    const email = normalizeEmail(validated.data.email);
+
     await signIn('credentials', {
       email,
-      password,
-      redirectTo: '/',
+      password: validated.data.password,
+      redirectTo: callbackUrl,
     });
 
     return { success: true };
@@ -73,35 +113,36 @@ export async function loginAction(
         case 'CredentialsSignin':
           return { success: false, error: 'Invalid email or password' };
         default:
-          return { success: false, error: 'Something went wrong' };
+          return { success: false, error: 'Unable to sign in right now. Please try again.' };
       }
     }
-    // If redirect happens, this error is thrown but it's expected
+    // Next.js redirect error must be rethrown
     throw error;
   }
 }
 
-// Register action
 export async function registerAction(
   prevState: RegisterFormState,
   formData: FormData
 ): Promise<RegisterFormState> {
+  void prevState;
   try {
-    const name = formData.get('name') as string;
-    const email = formData.get('email') as string;
-    const phoneNumber = formData.get('phoneNumber') as string;
-    const password = formData.get('password') as string;
-    const confirmPassword = formData.get('confirmPassword') as string;
-    const role = formData.get('role') as string;
+    const ip = await getActionClientIp();
+    const rl = await checkRateLimit({ key: `auth:register:${ip}`, limit: 5, windowMs: 60_000 });
+    if (!rl.allowed) {
+      return {
+        success: false,
+        error: 'Too many registration attempts. Please try again shortly.',
+      };
+    }
 
-    // Validate
     const validated = registerSchema.safeParse({
-      name,
-      email,
-      phoneNumber,
-      password,
-      confirmPassword,
-      role,
+      name: formData.get('name'),
+      email: formData.get('email'),
+      phoneNumber: formData.get('phoneNumber'),
+      password: formData.get('password'),
+      confirmPassword: formData.get('confirmPassword'),
+      role: formData.get('role') || 'CUSTOMER',
     });
 
     if (!validated.success) {
@@ -112,9 +153,12 @@ export async function registerAction(
       };
     }
 
-    // Check if user already exists
+    const email = normalizeEmail(validated.data.email);
+    const { name, phoneNumber, password, role } = validated.data;
+
     const existingUser = await prisma.user.findUnique({
       where: { email },
+      select: { id: true },
     });
 
     if (existingUser) {
@@ -124,45 +168,70 @@ export async function registerAction(
       };
     }
 
-    // Hash password
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(password, 12);
+    const rawVerifyToken = generateSecureToken(32);
+    const hashedVerifyToken = hashToken(rawVerifyToken);
+    const tokenExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
 
-    // Create user in database
-    const user = await prisma.user.create({
-      data: {
-        name,
-        email,
-        phone: validated.data.phoneNumber,
-        passwordHash,
-        role: validated.data.role as UserRole,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.user.create({
+        data: {
+          name,
+          email,
+          phone: phoneNumber,
+          passwordHash,
+          role: role as UserRole,
+          ...(role === 'COURIER'
+            ? {
+                courierProfile: {
+                  create: {
+                    vehicleType: 'MOTORCYCLE',
+                    isAvailable: false,
+                  },
+                },
+              }
+            : {}),
+        },
+      });
+
+      await tx.verificationToken.create({
+        data: {
+          identifier: `verify_email:${email}`,
+          token: hashedVerifyToken,
+          expires: tokenExpiry,
+        },
+      });
     });
 
-    // Send welcome email (async, don't block registration)
-    sendWelcomeEmail(email, name).catch(err => {
-      console.error('[Register] Failed to send welcome email:', err);
+    sendWelcomeEmail(email, name, rawVerifyToken).catch((err) => {
+      console.error('[Register] Welcome email failed:', err instanceof Error ? err.message : 'Error');
     });
 
-    console.log('User created:', { id: user.id, name, email, role });
+    const redirectTo =
+      role === 'RESTAURANT_OWNER'
+        ? '/restaurant/dashboard'
+        : role === 'COURIER'
+          ? '/courier'
+          : '/';
 
-    // Sign in the new user
     await signIn('credentials', {
       email,
       password,
-      redirectTo: '/',
+      redirectTo,
     });
 
     return { success: true };
   } catch (error) {
-    if (error instanceof AuthError) {
-      return { success: false, error: 'Failed to create account' };
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      return { success: false, error: 'An account with this email already exists' };
     }
-    // Redirect error is expected
+    if (error instanceof AuthError) {
+      return { success: false, error: 'Failed to sign in after creating account' };
+    }
     throw error;
   }
 }
 
-// Logout action
 export async function logoutAction() {
   await signOut({ redirectTo: '/' });
 }
