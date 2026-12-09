@@ -82,8 +82,10 @@ export async function GET(request: NextRequest) {
         if (q) {
           where.OR = [
             { name: { contains: q, mode: 'insensitive' } },
+            { surname: { contains: q, mode: 'insensitive' } },
             { email: { contains: q, mode: 'insensitive' } },
             { phone: { contains: q, mode: 'insensitive' } },
+            { employeeNumber: { contains: q, mode: 'insensitive' } },
           ];
         }
         const validRoles = new Set<string>(Object.values(UserRole));
@@ -99,8 +101,13 @@ export async function GET(request: NextRequest) {
             select: {
               id: true,
               name: true,
+              surname: true,
               email: true,
               phone: true,
+              employeeNumber: true,
+              department: true,
+              jobTitle: true,
+              adminJurisdiction: true,
               role: true,
               isActive: true,
               emailVerified: true,
@@ -117,6 +124,7 @@ export async function GET(request: NextRequest) {
 
         return NextResponse.json({
           users,
+          callerIsGlobalAdmin: ctx.isGlobal,
           pagination: {
             page,
             limit,

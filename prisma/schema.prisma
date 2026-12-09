@@ -20,6 +20,7 @@ model User {
   id                String    @id @default(cuid())
   email             String    @unique
   name              String
+  surname           String?
   phone             String?
   avatar            String?
   birthDate         DateTime? // For age calculation
@@ -33,8 +34,12 @@ model User {
   fcmToken                String?   // Firebase Cloud Messaging token for push notifications
   notificationPreferences Json?     // { orderUpdates, rescueDeals, promotions, newsletter }
   
-  // Admin fields
-  adminJurisdiction String[]  @default([]) // Array of cities/regions this admin is responsible for
+  // Admin & staff profile fields
+  adminJurisdiction String[]  @default([]) // Empty = Global Super Admin (all world cities); non-empty = city-scoped admin
+  employeeNumber    String?   @unique      // Corporate/staff employee identifier (e.g. ADM-2026-001)
+  department        String?                // Operations, Partner Relations, Trust & Safety, Executive, etc.
+  jobTitle          String?                // Super Administrator, Regional Operations Admin, etc.
+  adminNotes        String?                // Internal authorization / HR notes visible to Super Admins
   
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt

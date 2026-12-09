@@ -28,10 +28,15 @@ import { OrderDetailModal } from '@/presentation/components/features/admin/Order
 interface UserDetails {
   id: string;
   name: string;
+  surname?: string | null;
   email: string;
   phone: string | null;
   avatar: string | null;
   role: 'CUSTOMER' | 'RESTAURANT_OWNER' | 'COURIER' | 'ADMIN';
+  employeeNumber?: string | null;
+  department?: string | null;
+  jobTitle?: string | null;
+  adminJurisdiction?: string[];
   emailVerified: boolean;
   isActive: boolean;
   createdAt: string;
@@ -81,6 +86,7 @@ export function UserDetailsModal({
   onUpdated,
 }: UserDetailsModalProps) {
   const [user, setUser] = useState<UserDetails | null>(null);
+  const [callerIsGlobalAdmin, setCallerIsGlobalAdmin] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -98,6 +104,7 @@ export function UserDetailsModal({
         if (cancelled) return;
         if (!response.ok) throw new Error(data.error || 'Failed to load user');
         setUser(data.user);
+        setCallerIsGlobalAdmin(Boolean(data.callerIsGlobalAdmin));
         setError(null);
       } catch (err) {
         if (!cancelled) {
@@ -233,51 +240,59 @@ export function UserDetailsModal({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          aria-label="User role"
-                          value={user.role}
-                          disabled={actionBusy}
-                          onChange={(e) => {
-                            const nextRole = e.target.value as UserDetails['role'];
-                            if (confirm(`Change ${user.name}'s role to ${nextRole}?`)) {
-                              void handlePatchUser({ role: nextRole });
-                            }
-                          }}
-                          className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold bg-white"
-                        >
-                          <option value="CUSTOMER">CUSTOMER</option>
-                          <option value="RESTAURANT_OWNER">RESTAURANT OWNER</option>
-                          <option value="COURIER">COURIER</option>
-                          <option value="ADMIN">ADMIN</option>
-                        </select>
+                        {user.role === 'ADMIN' && !callerIsGlobalAdmin ? (
+                          <span className="px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-semibold">
+                            ADMIN · Managed by Super Admin Only
+                          </span>
+                        ) : (
+                          <>
+                            <select
+                              aria-label="User role"
+                              value={user.role}
+                              disabled={actionBusy}
+                              onChange={(e) => {
+                                const nextRole = e.target.value as UserDetails['role'];
+                                if (confirm(`Change ${user.name}'s role to ${nextRole}?`)) {
+                                  void handlePatchUser({ role: nextRole });
+                                }
+                              }}
+                              className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold bg-white"
+                            >
+                              <option value="CUSTOMER">CUSTOMER</option>
+                              <option value="RESTAURANT_OWNER">RESTAURANT OWNER</option>
+                              <option value="COURIER">COURIER</option>
+                              {callerIsGlobalAdmin && <option value="ADMIN">ADMIN</option>}
+                            </select>
 
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => {
-                            if (user.isActive) {
-                              const reason = prompt('Reason for banning this account:') || undefined;
-                              void handlePatchUser({ isActive: false, reason });
-                            } else {
-                              void handlePatchUser({ isActive: true });
-                            }
-                          }}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 ${
-                            user.isActive
-                              ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
-                              : 'bg-green-600 text-white hover:bg-green-700'
-                          }`}
-                        >
-                          {user.isActive ? (
-                            <>
-                              <Ban className="w-3.5 h-3.5" /> Ban Account
-                            </>
-                          ) : (
-                            <>
-                              <ShieldCheck className="w-3.5 h-3.5" /> Reinstate
-                            </>
-                          )}
-                        </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => {
+                                if (user.isActive) {
+                                  const reason = prompt('Reason for banning this account:') || undefined;
+                                  void handlePatchUser({ isActive: false, reason });
+                                } else {
+                                  void handlePatchUser({ isActive: true });
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 ${
+                                user.isActive
+                                  ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                                  : 'bg-green-600 text-white hover:bg-green-700'
+                              }`}
+                            >
+                              {user.isActive ? (
+                                <>
+                                  <Ban className="w-3.5 h-3.5" /> Ban Account
+                                </>
+                              ) : (
+                                <>
+                                  <ShieldCheck className="w-3.5 h-3.5" /> Reinstate
+                                </>
+                              )}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -344,6 +359,52 @@ export function UserDetailsModal({
                   <div className="p-6">
                     {activeTab === 'profile' && (
                       <div className="space-y-4">
+                        {user.role === 'ADMIN' && (
+                          <div className="p-4 bg-purple-50/70 border border-purple-200 rounded-xl space-y-2 text-sm">
+                            <p className="text-xs font-bold uppercase text-purple-800">
+                              Administrator Staff Profile
+                            </p>
+                            <div className="grid sm:grid-cols-3 gap-3 text-xs">
+                              <div>
+                                <p className="text-gray-500">Employee #</p>
+                                <p className="font-mono font-semibold text-gray-900">
+                                  {user.employeeNumber || '—'}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-gray-500">Department</p>
+                                <p className="font-semibold text-gray-900">
+                                  {user.department || '—'}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-gray-500">Job Title</p>
+                                <p className="font-semibold text-gray-900">
+                                  {user.jobTitle || '—'}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="pt-1">
+                              <p className="text-xs text-gray-500 mb-1">Jurisdiction</p>
+                              <div className="flex flex-wrap gap-1">
+                                {!user.adminJurisdiction || user.adminJurisdiction.length === 0 ? (
+                                  <span className="px-2 py-0.5 bg-purple-100 text-purple-800 rounded text-xs font-semibold">
+                                    Global Super Admin (All World Cities)
+                                  </span>
+                                ) : (
+                                  user.adminJurisdiction.map((c) => (
+                                    <span
+                                      key={c}
+                                      className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded text-xs font-medium"
+                                    >
+                                      {c}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                         <div className="grid grid-cols-2 gap-4 text-sm">
                           <div>
                             <p className="text-xs text-gray-500">Joined</p>

@@ -263,8 +263,14 @@ async function main() {
 
   const globalAdmin = await prisma.user.create({
     data: {
-      name: 'Super Admin',
+      name: 'Mohamed Alzarzour',
+      surname: 'Alzarzour',
       email: 'admin@replate.com',
+      phone: '+90 555 000 0001',
+      employeeNumber: 'ADM-2026-001',
+      department: 'Global Executive',
+      jobTitle: 'Super Administrator',
+      adminNotes: 'Global platform owner with unrestricted worldwide access.',
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
@@ -274,8 +280,14 @@ async function main() {
 
   const adminKarabuk1 = await prisma.user.create({
     data: {
-      name: 'Admin Kemal (Karabük & Bolu)',
+      name: 'Kemal Demir',
+      surname: 'Demir',
       email: 'admin.karabuk@replate.com',
+      phone: '+90 555 210 3401',
+      employeeNumber: 'ADM-2026-002',
+      department: 'Regional Operations',
+      jobTitle: 'Regional Operations Admin',
+      adminNotes: 'Covers Karabük and Bolu restaurant approvals & support.',
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
@@ -285,8 +297,14 @@ async function main() {
 
   const adminKarabuk2 = await prisma.user.create({
     data: {
-      name: 'Admin Elif (Karabük)',
+      name: 'Elif Aydın',
+      surname: 'Aydın',
       email: 'admin.elif@replate.com',
+      phone: '+90 555 210 3402',
+      employeeNumber: 'ADM-2026-003',
+      department: 'Partner Onboarding',
+      jobTitle: 'City Partner Specialist',
+      adminNotes: 'Handles Karabük menu & storefront modification reviews.',
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
@@ -296,8 +314,14 @@ async function main() {
 
   const adminKastamonu = await prisma.user.create({
     data: {
-      name: 'Admin Mehmet (Kastamonu)',
+      name: 'Mehmet Arslan',
+      surname: 'Arslan',
       email: 'admin.kastamonu@replate.com',
+      phone: '+90 555 210 3403',
+      employeeNumber: 'ADM-2026-004',
+      department: 'Customer Trust & Safety',
+      jobTitle: 'Regional Operations Admin',
+      adminNotes: 'Assigned to Kastamonu city operations and disputes.',
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,

@@ -23,10 +23,15 @@ export async function GET(
       select: {
         id: true,
         name: true,
+        surname: true,
         email: true,
         phone: true,
         avatar: true,
         role: true,
+        employeeNumber: true,
+        department: true,
+        jobTitle: true,
+        adminJurisdiction: true,
         emailVerified: true,
         isActive: true,
         createdAt: true,
@@ -81,6 +86,7 @@ export async function GET(
     ]);
 
     return NextResponse.json({
+      callerIsGlobalAdmin: authRes.ctx.isGlobal,
       user: {
         ...user,
         stats: {

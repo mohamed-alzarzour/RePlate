@@ -12,32 +12,38 @@ import {
   ScrollText,
   Globe,
   MapPin,
+  Crown,
 } from 'lucide-react';
 
 interface AdminNavShellProps {
   adminName: string;
   adminEmail: string;
   adminJurisdiction: string[];
+  employeeNumber?: string | null;
+  jobTitle?: string | null;
   children: React.ReactNode;
 }
 
 const NAV_ITEMS = [
-  { href: '/admin', label: 'Command Center', icon: LayoutDashboard, exact: true },
-  { href: '/admin/requests', label: 'Change Requests', icon: FileDiff, exact: false },
-  { href: '/admin/marketing', label: 'Marketing', icon: Tag, exact: false },
-  { href: '/admin/support', label: 'Support Desk', icon: MessageSquare, exact: false },
-  { href: '/admin/users/admins', label: 'Admins', icon: UserCog, exact: false },
-  { href: '/admin/logs', label: 'Audit Logs', icon: ScrollText, exact: false },
+  { href: '/admin', label: 'Command Center', icon: LayoutDashboard, exact: true, superAdminOnly: false },
+  { href: '/admin/requests', label: 'Change Requests', icon: FileDiff, exact: false, superAdminOnly: false },
+  { href: '/admin/marketing', label: 'Marketing', icon: Tag, exact: false, superAdminOnly: false },
+  { href: '/admin/support', label: 'Support Desk', icon: MessageSquare, exact: false, superAdminOnly: false },
+  { href: '/admin/users/admins', label: 'Admin Staff', icon: UserCog, exact: false, superAdminOnly: true },
+  { href: '/admin/logs', label: 'Audit Logs', icon: ScrollText, exact: false, superAdminOnly: false },
 ];
 
 export function AdminNavShell({
   adminName,
   adminEmail,
   adminJurisdiction,
+  employeeNumber,
+  jobTitle,
   children,
 }: AdminNavShellProps) {
   const pathname = usePathname();
   const isGlobal = adminJurisdiction.length === 0;
+  const visibleNavItems = NAV_ITEMS.filter((item) => !item.superAdminOnly || isGlobal);
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -45,29 +51,46 @@ export function AdminNavShell({
         <div className="container mx-auto px-4">
           <div className="flex flex-wrap items-center justify-between gap-3 py-3">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-gradient-to-br from-red-500 to-orange-500 rounded-xl flex items-center justify-center shrink-0">
-                <Shield className="w-5 h-5 text-white" />
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  isGlobal
+                    ? 'bg-gradient-to-br from-purple-600 to-indigo-600'
+                    : 'bg-gradient-to-br from-red-500 to-orange-500'
+                }`}
+              >
+                {isGlobal ? (
+                  <Crown className="w-5 h-5 text-white" />
+                ) : (
+                  <Shield className="w-5 h-5 text-white" />
+                )}
               </div>
               <div>
                 <h1 className="text-base font-bold text-gray-900">RePlate Admin Command Center</h1>
                 <p className="text-xs text-gray-500">
-                  Signed in as {adminName} ({adminEmail})
+                  Signed in as <span className="font-medium text-gray-700">{adminName}</span> (
+                  {adminEmail})
+                  {employeeNumber && (
+                    <span className="ml-1.5 px-1.5 py-0.5 bg-gray-100 text-gray-600 rounded font-mono text-[11px]">
+                      {employeeNumber}
+                    </span>
+                  )}
+                  {jobTitle && <span className="ml-1.5 text-gray-400">· {jobTitle}</span>}
                 </p>
               </div>
             </div>
 
-            {/* Regional Jurisdiction Scope Badge */}
+            {/* Regional / Global Jurisdiction Scope Badge */}
             <div className="flex flex-wrap items-center gap-1.5">
               {isGlobal ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-full text-xs font-semibold">
                   <Globe className="w-3.5 h-3.5" />
-                  Global Jurisdiction (All Regions)
+                  Super Admin · Global (All World Cities)
                 </span>
               ) : (
                 <>
                   <span className="text-xs font-medium text-gray-500 inline-flex items-center gap-1">
                     <MapPin className="w-3.5 h-3.5 text-red-500" />
-                    Scope:
+                    Regional Admin:
                   </span>
                   {adminJurisdiction.map((city) => (
                     <span
@@ -83,7 +106,7 @@ export function AdminNavShell({
           </div>
 
           <nav className="flex gap-1 -mb-px overflow-x-auto" aria-label="Admin sections">
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = item.exact
                 ? pathname === item.href

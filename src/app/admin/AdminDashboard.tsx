@@ -90,8 +90,13 @@ interface AdminOrder {
 interface AdminUserRow {
   id: string;
   name: string;
+  surname?: string | null;
   email: string;
   phone: string | null;
+  employeeNumber?: string | null;
+  department?: string | null;
+  jobTitle?: string | null;
+  adminJurisdiction?: string[];
   role: 'CUSTOMER' | 'RESTAURANT_OWNER' | 'COURIER' | 'ADMIN';
   isActive: boolean;
   emailVerified: boolean;
@@ -143,6 +148,7 @@ export default function AdminDashboard() {
   const [orderSearch, setOrderSearch] = useState('');
 
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [callerIsGlobalAdmin, setCallerIsGlobalAdmin] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState('');
@@ -169,6 +175,7 @@ export default function AdminDashboard() {
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Failed to load users');
           setUsers(data.users || []);
+          setCallerIsGlobalAdmin(Boolean(data.callerIsGlobalAdmin));
           setUserTotalPages(data.pagination?.totalPages || 1);
           setUserTotal(data.pagination?.total || 0);
           return;
@@ -209,6 +216,7 @@ export default function AdminDashboard() {
           if (cancelled) return;
           if (!res.ok) throw new Error(data.error || 'Failed to load users');
           setUsers(data.users || []);
+          setCallerIsGlobalAdmin(Boolean(data.callerIsGlobalAdmin));
           setUserTotalPages(data.pagination?.totalPages || 1);
           setUserTotal(data.pagination?.total || 0);
           setError(null);
@@ -908,27 +916,43 @@ export default function AdminDashboard() {
                         {users.map((u) => (
                           <tr key={u.id} className="hover:bg-gray-50">
                             <td className="px-5 py-3">
-                              <p className="font-semibold text-gray-900">{u.name}</p>
-                              <p className="text-xs text-gray-500">{u.email}</p>
+                              <p className="font-semibold text-gray-900">
+                                {u.name}
+                                {u.employeeNumber && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 bg-purple-50 text-purple-700 rounded font-mono text-[10px]">
+                                    {u.employeeNumber}
+                                  </span>
+                                )}
+                              </p>
+                              <p className="text-xs text-gray-500">
+                                {u.email}
+                                {u.phone ? ` · ${u.phone}` : ''}
+                              </p>
                             </td>
                             <td className="px-5 py-3">
-                              <select
-                                aria-label={`Change role for ${u.name}`}
-                                value={u.role}
-                                disabled={actionLoading === u.id}
-                                onChange={(e) => {
-                                  const nextRole = e.target.value as AdminUserRow['role'];
-                                  if (confirm(`Change ${u.name}'s role to ${nextRole}?`)) {
-                                    void handleUserQuickPatch(u.id, { role: nextRole });
-                                  }
-                                }}
-                                className="px-2 py-1 border border-gray-200 rounded-lg text-xs font-semibold bg-white"
-                              >
-                                <option value="CUSTOMER">CUSTOMER</option>
-                                <option value="RESTAURANT_OWNER">RESTAURANT_OWNER</option>
-                                <option value="COURIER">COURIER</option>
-                                <option value="ADMIN">ADMIN</option>
-                              </select>
+                              {u.role === 'ADMIN' && !callerIsGlobalAdmin ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-semibold">
+                                  ADMIN (Protected)
+                                </span>
+                              ) : (
+                                <select
+                                  aria-label={`Change role for ${u.name}`}
+                                  value={u.role}
+                                  disabled={actionLoading === u.id}
+                                  onChange={(e) => {
+                                    const nextRole = e.target.value as AdminUserRow['role'];
+                                    if (confirm(`Change ${u.name}'s role to ${nextRole}?`)) {
+                                      void handleUserQuickPatch(u.id, { role: nextRole });
+                                    }
+                                  }}
+                                  className="px-2 py-1 border border-gray-200 rounded-lg text-xs font-semibold bg-white"
+                                >
+                                  <option value="CUSTOMER">CUSTOMER</option>
+                                  <option value="RESTAURANT_OWNER">RESTAURANT_OWNER</option>
+                                  <option value="COURIER">COURIER</option>
+                                  {callerIsGlobalAdmin && <option value="ADMIN">ADMIN</option>}
+                                </select>
+                              )}
                             </td>
                             <td className="px-5 py-3">
                               <span
@@ -954,26 +978,28 @@ export default function AdminDashboard() {
                                 >
                                   <Eye className="w-3.5 h-3.5" /> Inspect
                                 </button>
-                                <button
-                                  type="button"
-                                  disabled={actionLoading === u.id}
-                                  onClick={() => {
-                                    if (u.isActive) {
-                                      const reason =
-                                        prompt(`Reason for banning ${u.name}:`) || undefined;
-                                      void handleUserQuickPatch(u.id, { isActive: false, reason });
-                                    } else {
-                                      void handleUserQuickPatch(u.id, { isActive: true });
-                                    }
-                                  }}
-                                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg ${
-                                    u.isActive
-                                      ? 'bg-red-50 text-red-700 hover:bg-red-100'
-                                      : 'bg-green-50 text-green-700 hover:bg-green-100'
-                                  }`}
-                                >
-                                  {u.isActive ? 'Ban' : 'Unban'}
-                                </button>
+                                {(u.role !== 'ADMIN' || callerIsGlobalAdmin) && (
+                                  <button
+                                    type="button"
+                                    disabled={actionLoading === u.id}
+                                    onClick={() => {
+                                      if (u.isActive) {
+                                        const reason =
+                                          prompt(`Reason for banning ${u.name}:`) || undefined;
+                                        void handleUserQuickPatch(u.id, { isActive: false, reason });
+                                      } else {
+                                        void handleUserQuickPatch(u.id, { isActive: true });
+                                      }
+                                    }}
+                                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg ${
+                                      u.isActive
+                                        ? 'bg-red-50 text-red-700 hover:bg-red-100'
+                                        : 'bg-green-50 text-green-700 hover:bg-green-100'
+                                    }`}
+                                  >
+                                    {u.isActive ? 'Ban' : 'Unban'}
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
