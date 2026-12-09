@@ -1,37 +1,22 @@
-// NextAuth.js v5 Configuration
+// NextAuth.js v5 Configuration (Node.js runtime — includes Prisma & bcrypt)
 import 'server-only';
 import NextAuth from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import prisma from '@/infrastructure/database/prisma/client';
-// Pool and Adapter are handled in the shared client
-// const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-// const adapter = new PrismaPg(pool);
-// const prisma = new PrismaClient({ adapter });
+import { authConfig, type ExtendedUser, type UserRole } from './auth.config';
 
-// User role type
-export type UserRole = 'CUSTOMER' | 'RESTAURANT_OWNER' | 'ADMIN';
+export type { ExtendedUser, UserRole };
 
-// Extended user type for session
-export interface ExtendedUser {
-  id: string;
-  email: string;
-  name: string;
-  role: UserRole;
-  image?: string | null;
-}
-
-// Validation schemas
 const loginSchema = z.object({
-  email: z.string().email('Invalid email address'),
+  email: z.string().trim().toLowerCase().email('Invalid email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
 });
 
-// Helper to find user by email using Prisma
 async function getUserByEmail(email: string) {
-  const user = await prisma.user.findUnique({ 
-    where: { email },
+  return prisma.user.findUnique({
+    where: { email: email.trim().toLowerCase() },
     select: {
       id: true,
       email: true,
@@ -39,26 +24,14 @@ async function getUserByEmail(email: string) {
       role: true,
       passwordHash: true,
       avatar: true,
-    }
+      isActive: true,
+      tokenVersion: true,
+    },
   });
-  return user;
 }
 
-// Helper to verify password
-async function verifyPassword(password: string, hash: string): Promise<boolean> {
-  return bcrypt.compare(password, hash);
-}
-
-// NextAuth configuration
 export const { handlers, signIn, signOut, auth } = NextAuth({
-  pages: {
-    signIn: '/login',
-    error: '/login',
-  },
-  session: {
-    strategy: 'jwt',
-    maxAge: 30 * 24 * 60 * 60, // 30 days
-  },
+  ...authConfig,
   providers: [
     Credentials({
       name: 'credentials',
@@ -68,63 +41,79 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       },
       async authorize(credentials) {
         try {
-          // Validate input
           const validated = loginSchema.safeParse(credentials);
           if (!validated.success) {
             return null;
           }
 
           const { email, password } = validated.data;
-
-          // Find user
           const user = await getUserByEmail(email);
-          if (!user) {
+          if (!user || !user.isActive) {
             return null;
           }
 
-          // Verify password
-          const isValid = await verifyPassword(password, user.passwordHash);
+          const isValid = await bcrypt.compare(password, user.passwordHash);
           if (!isValid) {
             return null;
           }
 
-          // Return user without password
+          // Track last login time asynchronously without blocking sign-in
+          prisma.user
+            .update({
+              where: { id: user.id },
+              data: { lastLoginAt: new Date() },
+            })
+            .catch(() => undefined);
+
           return {
             id: user.id,
             email: user.email,
             name: user.name,
-            role: user.role,
+            role: user.role as UserRole,
             image: user.avatar,
+            tokenVersion: user.tokenVersion,
           };
         } catch (error) {
-          console.error('Auth error:', error);
+          console.error('[Auth] Credentials authorize failed:', error instanceof Error ? error.message : 'Unknown error');
           return null;
         }
       },
     }),
   ],
   callbacks: {
-    async jwt({ token, user }) {
-      // Add user data to token on first sign in
-      if (user) {
-        token.id = user.id;
-        token.role = (user as ExtendedUser).role;
+    ...authConfig.callbacks,
+    async jwt(params) {
+      const token = await authConfig.callbacks.jwt(params);
+
+      // On subsequent requests (not initial sign-in), verify user is still active and tokenVersion matches
+      if (!params.user && typeof token.id === 'string' && token.id.length > 0) {
+        try {
+          const dbUser = await prisma.user.findUnique({
+            where: { id: token.id },
+            select: { isActive: true, tokenVersion: true, role: true },
+          });
+
+          if (
+            !dbUser ||
+            !dbUser.isActive ||
+            (typeof token.tokenVersion === 'number' && dbUser.tokenVersion !== token.tokenVersion)
+          ) {
+            return null;
+          }
+
+          token.role = dbUser.role;
+        } catch {
+          // If DB is transiently unavailable, preserve existing verified JWT
+        }
       }
+
       return token;
-    },
-    async session({ session, token }) {
-      // Add custom fields to session
-      if (session.user) {
-        session.user.id = token.id as string;
-        session.user.role = token.role as UserRole;
-      }
-      return session;
     },
   },
 });
 
-// Type augmentation for NextAuth
 declare module 'next-auth' {
+  // eslint-disable-next-line @typescript-eslint/no-empty-object-type
   interface User extends ExtendedUser {}
   interface Session {
     user: ExtendedUser;
