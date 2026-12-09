@@ -1,8 +1,11 @@
-// API Route: PATCH /api/restaurant/orders/[id] - Update order status
+// API Route: PATCH /api/restaurant/orders/[id] - State-machine validated partner order status update
 import { NextRequest, NextResponse } from 'next/server';
+import { OrderStatus } from '@prisma/client';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { z } from 'zod';
+import { emitOrderEvent, isValidOrderTransition } from '@/lib/services/order-status';
+import { releaseOrderInventory } from '@/lib/services/order-inventory';
 
 const updateOrderSchema = z.object({
   status: z.enum([
@@ -11,9 +14,11 @@ const updateOrderSchema = z.object({
     'PREPARING',
     'READY_FOR_PICKUP',
     'PICKED_UP',
+    'ON_THE_WAY',
     'DELIVERED',
     'CANCELLED',
   ]),
+  note: z.string().trim().max(300).optional(),
 });
 
 export async function PATCH(
@@ -22,27 +27,20 @@ export async function PATCH(
 ) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (session.user.role !== 'RESTAURANT_OWNER' && session.user.role !== 'ADMIN') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     const { id: orderId } = await params;
 
-    // Find restaurant owned by this user
-    const restaurant = await prisma.restaurant.findFirst({
-      where: { ownerId: session.user.id },
-    });
-
-    if (!restaurant) {
-      return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 });
-    }
-
-    // Check if order belongs to this restaurant
-    const order = await prisma.order.findFirst({
-      where: {
-        id: orderId,
-        restaurantId: restaurant.id,
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        restaurant: { select: { id: true, ownerId: true, name: true, city: true } },
+        items: { select: { menuItemId: true, nightlyRescueItemId: true, quantity: true } },
       },
     });
 
@@ -50,10 +48,12 @@ export async function PATCH(
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    // Parse and validate request body
+    if (session.user.role !== 'ADMIN' && order.restaurant.ownerId !== session.user.id) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
     const body = await request.json();
     const validated = updateOrderSchema.safeParse(body);
-
     if (!validated.success) {
       return NextResponse.json(
         { error: validated.error.issues[0]?.message || 'Invalid input' },
@@ -61,36 +61,82 @@ export async function PATCH(
       );
     }
 
-    // Update order status
-    const updatedOrder = await prisma.order.update({
-      where: { id: orderId },
-      data: { 
-        status: validated.data.status,
-        // Set timestamps based on status
-        ...(validated.data.status === 'DELIVERED' && { actualDeliveryTime: new Date() }),
-        ...(validated.data.status === 'PICKED_UP' && { actualPickupTime: new Date() }),
-        // Record status change in history
-        statusHistory: {
-          create: {
-            status: validated.data.status,
-            changedBy: session.user.id,
-          }
-        }
-      },
+    const nextStatus = validated.data.status as OrderStatus;
+    if (!isValidOrderTransition(order.status, nextStatus)) {
+      return NextResponse.json(
+        { error: `Invalid status transition from ${order.status} to ${nextStatus}` },
+        { status: 400 }
+      );
+    }
+
+    const now = new Date();
+    const updatedOrder = await prisma.$transaction(async (tx) => {
+      if (nextStatus === 'CANCELLED') {
+        await releaseOrderInventory(
+          tx,
+          order.id,
+          order.items,
+          validated.data.note || 'Cancelled by restaurant',
+          now
+        );
+      }
+
+      const updated = await tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: nextStatus,
+          ...(nextStatus === 'DELIVERED' && {
+            actualDeliveryTime: now,
+            ...(order.paymentMethod === 'CASH' ? { paymentStatus: 'COMPLETED' } : {}),
+          }),
+          ...(nextStatus === 'PICKED_UP' && { actualPickupTime: now }),
+          ...(nextStatus === 'CANCELLED' && {
+            cancelledAt: now,
+            cancelledBy: session.user.id,
+            cancellationReason: validated.data.note || 'Cancelled by restaurant',
+          }),
+          statusHistory: {
+            create: {
+              status: nextStatus,
+              note: validated.data.note || `Updated by ${order.restaurant.name}`,
+              changedBy: session.user.id,
+            },
+          },
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: order.customerId,
+          type: 'ORDER_UPDATE',
+          title: `Order ${order.orderNumber} — ${nextStatus.replace(/_/g, ' ')}`,
+          message: `${order.restaurant.name} updated your order status to ${nextStatus.replace(/_/g, ' ').toLowerCase()}.`,
+          region: order.restaurant.city,
+          data: { orderId: order.id, status: nextStatus, url: `/tracking/${order.id}` },
+        },
+      });
+
+      return updated;
     });
 
-    return NextResponse.json({ 
-      success: true, 
+    emitOrderEvent({
+      type: 'status_updated',
+      orderId: updatedOrder.id,
+      restaurantId: order.restaurant.id,
+      status: nextStatus,
+      note: validated.data.note,
+      timestamp: now.toISOString(),
+    });
+
+    return NextResponse.json({
+      success: true,
       order: {
         id: updatedOrder.id,
         status: updatedOrder.status,
-      }
+      },
     });
   } catch (error) {
-    console.error('Update order error:', error);
-    return NextResponse.json(
-      { error: 'Failed to update order' },
-      { status: 500 }
-    );
+    console.error('[RestaurantOrders PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to update order' }, { status: 500 });
   }
 }

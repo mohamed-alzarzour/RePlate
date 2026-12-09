@@ -9,6 +9,7 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { paymentService, toStripeMinorUnits, fromStripeMinorUnits } from '@/lib/payment';
 import { sendOrderConfirmationEmail } from '@/lib/email';
 import { releaseOrderInventory } from '@/lib/services/order-inventory';
+import { emitOrderEvent } from '@/lib/services/order-status';
 
 export const runtime = 'nodejs';
 
@@ -60,6 +61,14 @@ export async function POST(request: NextRequest) {
   }
 
   const emailsToSend: QueuedConfirmationEmail[] = [];
+  const realtimeEvents: Array<{
+    type: 'new_order' | 'status_updated';
+    orderId: string;
+    orderNumber?: string;
+    restaurantId: string;
+    total?: number;
+    status?: 'CONFIRMED' | 'CANCELLED' | 'REFUNDED';
+  }> = [];
 
   try {
     const outcome = await prisma.$transaction(async (tx) => {
@@ -173,6 +182,14 @@ export async function POST(request: NextRequest) {
                 region: order.restaurant.city,
                 data: { orderId: order.id, url: '/restaurant/dashboard?tab=orders' },
               },
+            });
+
+            realtimeEvents.push({
+              type: 'new_order',
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              restaurantId: order.restaurant.id,
+              total: order.total,
             });
 
             if (order.customer.email) {
@@ -366,7 +383,21 @@ export async function POST(request: NextRequest) {
       return { duplicate: false };
     });
 
-    // Fire confirmation emails cleanly outside the DB transaction
+    // Fire real-time SSE events & confirmation emails cleanly outside the DB transaction
+    const ts = new Date().toISOString();
+    for (const evt of realtimeEvents) {
+      if (evt.type === 'new_order') {
+        emitOrderEvent({
+          type: 'new_order',
+          orderId: evt.orderId,
+          orderNumber: evt.orderNumber,
+          restaurantId: evt.restaurantId,
+          total: evt.total,
+          timestamp: ts,
+        });
+      }
+    }
+
     for (const email of emailsToSend) {
       sendOrderConfirmationEmail(email.to, email.data).catch((err) => {
         console.error(

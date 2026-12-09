@@ -5,6 +5,7 @@ import { OrderStatus } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { canAccessRegion } from '@/lib/admin-jurisdiction';
+import { emitOrderEvent, isValidOrderTransition } from '@/lib/services/order-status';
 
 interface RouteParams {
   params: Promise<{ orderId: string }>;
@@ -31,6 +32,7 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
           select: {
             id: true,
             name: true,
+            slug: true,
             ownerId: true,
             address: true,
             city: true,
@@ -103,6 +105,14 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
+    // Fetch any rescue pickup PINs linked to this order (only if order is rescue/pickup)
+    const rescueClaims = order.isRescueOrder
+      ? await prisma.nightlyRescueClaim.findMany({
+          where: { orderId: order.id },
+          select: { pickupCode: true, status: true, quantity: true },
+        })
+      : [];
+
     return NextResponse.json({
       order: {
         id: order.id,
@@ -133,11 +143,15 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
         cancellationReason: order.cancellationReason,
         cancelledAt: order.cancelledAt,
         isRescueOrder: order.isRescueOrder,
+        pickupCodes: rescueClaims
+          .map((c) => c.pickupCode)
+          .filter((code): code is string => Boolean(code)),
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
         restaurant: {
           id: order.restaurant.id,
           name: order.restaurant.name,
+          slug: order.restaurant.slug,
           address: order.restaurant.address,
           city: order.restaurant.city,
           latitude: order.restaurant.latitude,
@@ -170,18 +184,6 @@ const updateOrderSchema = z.object({
   status: z.nativeEnum(OrderStatus),
   note: z.string().trim().max(500).optional(),
 });
-
-const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  PENDING: ['CONFIRMED', 'CANCELLED'],
-  CONFIRMED: ['PREPARING', 'CANCELLED'],
-  PREPARING: ['READY_FOR_PICKUP', 'CANCELLED'],
-  READY_FOR_PICKUP: ['PICKED_UP', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED'],
-  PICKED_UP: ['ON_THE_WAY', 'DELIVERED'],
-  ON_THE_WAY: ['DELIVERED'],
-  DELIVERED: ['REFUNDED'],
-  CANCELLED: ['REFUNDED'],
-  REFUNDED: [],
-};
 
 export async function PATCH(request: NextRequest, { params }: RouteParams) {
   try {
@@ -234,7 +236,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     }
 
     // Enforce order status state machine
-    if (order.status !== status && !ALLOWED_TRANSITIONS[order.status].includes(status)) {
+    if (!isValidOrderTransition(order.status, status)) {
       return NextResponse.json(
         { error: `Invalid transition from ${order.status} to ${status}` },
         { status: 400 }
@@ -275,6 +277,15 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       });
 
       return updated;
+    });
+
+    emitOrderEvent({
+      type: 'status_updated',
+      orderId: updatedOrder.id,
+      restaurantId: order.restaurantId,
+      status,
+      note,
+      timestamp: new Date().toISOString(),
     });
 
     return NextResponse.json({ success: true, order: updatedOrder });

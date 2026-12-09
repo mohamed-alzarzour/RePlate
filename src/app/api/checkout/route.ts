@@ -15,6 +15,7 @@ import {
 } from '@/lib/checkout-calculator';
 import { paymentService, PaymentConfigurationError } from '@/lib/payment';
 import { releaseOrderInventory } from '@/lib/services/order-inventory';
+import { emitOrderEvent } from '@/lib/services/order-status';
 
 const checkoutItemSchema = z.object({
   menuItemId: z.string().min(1, 'Menu item ID is required'),
@@ -463,6 +464,8 @@ export async function POST(request: NextRequest) {
       const pickupCodes: string[] = [];
       const createdOrderSummaries: Array<{
         orderId: string;
+        orderNumber: string;
+        restaurantId: string;
         total: number;
         items: Array<{ menuItemId: string; nightlyRescueItemId: string | null; quantity: number }>;
       }> = [];
@@ -584,6 +587,8 @@ export async function POST(request: NextRequest) {
         orderIds.push(order.id);
         createdOrderSummaries.push({
           orderId: order.id,
+          orderNumber,
+          restaurantId: prep.restaurantId,
           total: breakdown.total,
           items: prep.lines.map((l) => ({
             menuItemId: l.menuItemId,
@@ -744,7 +749,19 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 7. Cash orders: send immediate confirmation email
+    // 7. Cash orders: emit live SSE incoming-order event & send confirmation email
+    const eventTs = new Date().toISOString();
+    for (const summary of result.createdOrderSummaries) {
+      emitOrderEvent({
+        type: 'new_order',
+        orderId: summary.orderId,
+        orderNumber: summary.orderNumber,
+        restaurantId: summary.restaurantId,
+        total: summary.total,
+        timestamp: eventTs,
+      });
+    }
+
     if (session.user.email) {
       for (const emailData of result.emailPayloads) {
         sendOrderConfirmationEmail(session.user.email, emailData).catch((err) => {
