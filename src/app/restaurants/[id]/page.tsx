@@ -1,19 +1,45 @@
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { RestaurantPageClient, type RestaurantPageData } from './RestaurantPageClient';
 import { getRestaurantBySlug } from '@/lib/data/cached-data';
 import { isRestaurantOpenNow } from '@/lib/search-params';
+import { buildRestaurantJsonLd, serializeJsonLd } from '@/lib/seo';
 
 interface PageProps {
   params: Promise<{ id: string }>;
 }
 
-export async function generateMetadata({ params }: PageProps) {
+export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { id } = await params;
   const restaurant = await getRestaurantBySlug(id);
 
+  if (!restaurant) {
+    return {
+      title: 'Restaurant Not Found',
+      description: 'Discover local restaurants and nightly food rescue on RePlate.',
+    };
+  }
+
+  const description =
+    restaurant.description ||
+    `Order from ${restaurant.name} in ${restaurant.city} or rescue tonight's surplus meals on RePlate.`;
+  const ogImage = restaurant.coverImage || restaurant.imageUrl || undefined;
+
   return {
-    title: restaurant ? `${restaurant.name} - RePlate` : 'Restaurant Not Found - RePlate',
-    description: restaurant?.description || 'Discover local restaurants and nightly food rescue on RePlate.',
+    title: `${restaurant.name} (${restaurant.city})`,
+    description,
+    openGraph: {
+      title: `${restaurant.name} — RePlate`,
+      description,
+      type: 'website',
+      ...(ogImage ? { images: [{ url: ogImage, alt: restaurant.name }] } : {}),
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: `${restaurant.name} — RePlate`,
+      description,
+      ...(ogImage ? { images: [ogImage] } : {}),
+    },
   };
 }
 
@@ -122,5 +148,33 @@ export default async function RestaurantPage({ params }: PageProps) {
     })),
   };
 
-  return <RestaurantPageClient restaurant={restaurant} />;
+  const jsonLd = buildRestaurantJsonLd({
+    name: restaurant.name,
+    slug: restaurant.slug,
+    description: restaurant.description,
+    imageUrl: restaurant.coverImage || restaurant.imageUrl,
+    phone: restaurant.phone,
+    street: restaurant.street,
+    city: restaurantData.city,
+    state: restaurant.state,
+    zipCode: restaurant.zipCode,
+    country: restaurantData.country,
+    latitude: restaurant.latitude,
+    longitude: restaurant.longitude,
+    cuisineTypes: restaurant.cuisineTypes,
+    priceRange: restaurantData.priceRange,
+    rating: restaurant.rating,
+    reviewCount: restaurant.reviewCount,
+    operatingHours: restaurant.operatingHours,
+  });
+
+  return (
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
+      />
+      <RestaurantPageClient restaurant={restaurant} />
+    </>
+  );
 }
