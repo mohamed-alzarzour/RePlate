@@ -80,6 +80,7 @@ export async function PUT(
       where: { id: itemId },
       include: {
         restaurant: { select: { id: true, ownerId: true, city: true } },
+        itemOptions: { include: { choices: true } },
       },
     });
 
@@ -149,6 +150,13 @@ export async function PUT(
       }
       if (input.itemOptions !== undefined) {
         proposedData.itemOptions = input.itemOptions;
+        originalData.itemOptions = (menuItem.itemOptions || []).map((opt) => ({
+          name: opt.name,
+          isRequired: opt.isRequired,
+          minSelect: opt.minSelect,
+          maxSelect: opt.maxSelect,
+          choices: (opt.choices || []).map((c) => ({ name: c.name, priceAdd: c.priceAdd })),
+        }));
       }
 
       const existingReq = await prisma.modificationRequest.findFirst({

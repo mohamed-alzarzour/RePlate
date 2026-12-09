@@ -45,6 +45,7 @@ function buildWhitelistedRestaurantUpdate(
   if (typeof raw.email === 'string') update.email = raw.email.trim();
   if (typeof raw.website === 'string') update.website = raw.website.trim();
   if (typeof raw.priceRange === 'string') update.priceRange = raw.priceRange;
+  if (typeof raw.imageUrl === 'string' || raw.imageUrl === null) update.imageUrl = raw.imageUrl;
   if (typeof raw.coverImage === 'string' || raw.coverImage === null) update.coverImage = raw.coverImage;
   if (typeof raw.themeColor === 'string' || raw.themeColor === null) update.themeColor = raw.themeColor;
   if (typeof raw.capacity === 'number' && Number.isInteger(raw.capacity) && raw.capacity >= 0) {
