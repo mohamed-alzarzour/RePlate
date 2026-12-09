@@ -1,54 +1,456 @@
-// Checkout API - Creates separate orders per restaurant
+// Server-Verified Multi-Restaurant Transactional Checkout API
+// Computes ALL prices, options, offers, coupons, fees, and stock exclusively from PostgreSQL.
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { DeliveryType, PaymentMethod, type Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { sendOrderConfirmationEmail } from '@/lib/email';
+import { checkRateLimit, getClientIdentifier } from '@/lib/rate-limit';
+import {
+  allocateCouponDiscountAcrossOrders,
+  calculateRestaurantOrderTotals,
+  validateMinimumOrder,
+} from '@/lib/checkout-calculator';
 
-interface CartItem {
-  menuItemId: string;
-  restaurantId: string;
-  name: string;
-  price: number;
-  quantity: number;
-  specialInstructions?: string;
+const checkoutItemSchema = z.object({
+  menuItemId: z.string().min(1, 'Menu item ID is required'),
+  restaurantId: z.string().min(1, 'Restaurant ID is required'),
+  nightlyRescueItemId: z.string().min(1).optional().nullable(),
+  quantity: z.number().int('Quantity must be a whole number').min(1).max(50),
+  selectedChoiceIds: z.array(z.string().min(1)).max(20).optional(),
+  specialInstructions: z.string().trim().max(300).optional().nullable(),
+});
+
+const checkoutSchema = z.object({
+  items: z.array(checkoutItemSchema).min(1, 'Cart cannot be empty').max(50),
+  deliveryType: z.nativeEnum(DeliveryType).default('DELIVERY'),
+  deliveryAddress: z.string().trim().max(300).optional().nullable(),
+  deliveryApartment: z.string().trim().max(100).optional().nullable(),
+  deliveryCity: z.string().trim().max(80).optional().nullable(),
+  deliveryLatitude: z.number().min(-90).max(90).optional().nullable(),
+  deliveryLongitude: z.number().min(-180).max(180).optional().nullable(),
+  deliveryInstructions: z.string().trim().max(500).optional().nullable(),
+  paymentMethod: z.nativeEnum(PaymentMethod).default('CASH'),
+  couponCode: z.string().trim().max(32).optional().nullable(),
+  tip: z.number().min(0).max(1000).default(0),
+});
+
+class CheckoutBusinessError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number = 400
+  ) {
+    super(message);
+    this.name = 'CheckoutBusinessError';
+  }
 }
 
-interface CheckoutRequest {
-  items: CartItem[];
-  deliveryAddress: string;
+function generateOrderNumber(): string {
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `RP-${Date.now().toString(36).toUpperCase()}-${rand}`;
+}
+
+function generatePickupCode(): string {
+  const num = crypto.randomInt(100000, 999999);
+  return `RP-${num}`;
 }
 
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const body: CheckoutRequest = await request.json();
-    const { items, deliveryAddress } = body;
-
-    if (!items || items.length === 0) {
-      return NextResponse.json({ error: 'Cart is empty' }, { status: 400 });
+    const ip = getClientIdentifier(request, session.user.id);
+    const rl = await checkRateLimit({
+      key: `checkout:${session.user.id}:${ip}`,
+      limit: 10,
+      windowMs: 60_000,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: 'Too many checkout attempts. Please wait a minute.' },
+        { status: 429 }
+      );
     }
 
-    // Group items by restaurant
-    const groupedByRestaurant: Record<string, CartItem[]> = {};
-    items.forEach(item => {
-      if (!groupedByRestaurant[item.restaurantId]) {
-        groupedByRestaurant[item.restaurantId] = [];
-      }
-      groupedByRestaurant[item.restaurantId].push(item);
-    });
+    const body = await request.json();
+    const parsed = checkoutSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid checkout payload' },
+        { status: 400 }
+      );
+    }
 
-    const restaurantIds = Object.keys(groupedByRestaurant);
-    
-    // Use transaction to ensure all orders are created atomically
+    const payload = parsed.data;
+
+    if (payload.deliveryType === 'DELIVERY' && (!payload.deliveryAddress || payload.deliveryAddress.length < 4)) {
+      return NextResponse.json(
+        { error: 'A valid delivery address is required for delivery orders' },
+        { status: 400 }
+      );
+    }
+
+    // Group requested cart items by restaurant
+    const groupedByRestaurant = new Map<string, typeof payload.items>();
+    for (const item of payload.items) {
+      const existing = groupedByRestaurant.get(item.restaurantId) ?? [];
+      existing.push(item);
+      groupedByRestaurant.set(item.restaurantId, existing);
+    }
+
+    const restaurantIds = Array.from(groupedByRestaurant.keys());
+    const now = new Date();
+
     const result = await prisma.$transaction(async (tx) => {
+      interface VerifiedLine {
+        menuItemId: string;
+        nightlyRescueItemId: string | null;
+        name: string;
+        quantity: number;
+        unitPrice: number;
+        optionsPriceAdd: number;
+        totalPrice: number;
+        selectedOptions: Array<{
+          optionId: string;
+          optionName: string;
+          choiceId: string;
+          choiceName: string;
+          priceAdd: number;
+        }>;
+        specialInstructions: string | null;
+      }
+
+      interface PreparedRestaurantOrder {
+        restaurantId: string;
+        restaurantName: string;
+        restaurantOwnerId: string;
+        restaurantCity: string;
+        deliveryFee: number;
+        minimumOrderAmount: number;
+        lines: VerifiedLine[];
+        subtotal: number;
+        isRescueOrder: boolean;
+        isRescueOnly: boolean;
+      }
+
+      const preparedOrders: PreparedRestaurantOrder[] = [];
+
+      // 1. Verify every restaurant, menu item, option choice, rescue item, and stock atomically
+      for (const restaurantId of restaurantIds) {
+        const restaurant = await tx.restaurant.findUnique({
+          where: { id: restaurantId },
+          select: {
+            id: true,
+            name: true,
+            ownerId: true,
+            city: true,
+            isActive: true,
+            isApproved: true,
+            deliveryFee: true,
+            minimumOrderAmount: true,
+          },
+        });
+
+        if (!restaurant || !restaurant.isActive || !restaurant.isApproved) {
+          throw new CheckoutBusinessError('One or more selected restaurants are not currently available.');
+        }
+
+        if (restaurant.ownerId === session.user.id) {
+          throw new CheckoutBusinessError(
+            `You cannot place an order from your own restaurant (${restaurant.name}).`,
+            403
+          );
+        }
+
+        // Fetch active offers for this restaurant
+        const activeOffers = await tx.offer.findMany({
+          where: {
+            restaurantId,
+            isActive: true,
+            startDate: { lte: now },
+            endDate: { gte: now },
+          },
+          select: { menuItemId: true, discountPercentage: true },
+        });
+
+        const restaurantItems = groupedByRestaurant.get(restaurantId)!;
+        const verifiedLines: VerifiedLine[] = [];
+        let hasRescueItem = false;
+        let hasRegularItem = false;
+
+        for (const item of restaurantItems) {
+          const menuItem = await tx.menuItem.findFirst({
+            where: {
+              id: item.menuItemId,
+              restaurantId,
+              isVisible: true,
+              approvalStatus: 'APPROVED',
+            },
+            select: {
+              id: true,
+              name: true,
+              price: true,
+              isAvailable: true,
+              maxDailyQuantity: true,
+              soldCount: true,
+            },
+          });
+
+          if (!menuItem) {
+            throw new CheckoutBusinessError('One of the selected menu items is no longer available.');
+          }
+          if (!menuItem.isAvailable) {
+            throw new CheckoutBusinessError(`${menuItem.name} is currently unavailable.`);
+          }
+
+          let unitPrice = menuItem.price;
+          let resolvedRescueId: string | null = null;
+          let optionsPriceAdd = 0;
+          let selectedOptionsSnapshot: VerifiedLine['selectedOptions'] = [];
+
+          if (item.nightlyRescueItemId) {
+            // Verify active Nightly Food Rescue item & reserve stock atomically
+            const rescueItem = await tx.nightlyRescueItem.findFirst({
+              where: {
+                id: item.nightlyRescueItemId,
+                restaurantId,
+                menuItemId: menuItem.id,
+                status: 'ACTIVE',
+                listingEndTime: { gt: now },
+              },
+              select: {
+                id: true,
+                rescuePrice: true,
+                quantityAvailable: true,
+                quantityClaimed: true,
+              },
+            });
+
+            if (!rescueItem) {
+              throw new CheckoutBusinessError(
+                `Rescue deal for ${menuItem.name} has expired or is no longer active.`
+              );
+            }
+
+            const remainingRescue = rescueItem.quantityAvailable - rescueItem.quantityClaimed;
+            if (remainingRescue < item.quantity) {
+              throw new CheckoutBusinessError(
+                `Only ${Math.max(0, remainingRescue)} rescue portion(s) of ${menuItem.name} left.`
+              );
+            }
+
+            const updatedRescue = await tx.nightlyRescueItem.updateMany({
+              where: {
+                id: rescueItem.id,
+                status: 'ACTIVE',
+                quantityClaimed: { lte: rescueItem.quantityAvailable - item.quantity },
+              },
+              data: {
+                quantityClaimed: { increment: item.quantity },
+              },
+            });
+
+            if (updatedRescue.count === 0) {
+              throw new CheckoutBusinessError(
+                `Rescue deal for ${menuItem.name} just sold out. Please refresh your cart.`
+              );
+            }
+
+            if (rescueItem.quantityClaimed + item.quantity >= rescueItem.quantityAvailable) {
+              await tx.nightlyRescueItem.update({
+                where: { id: rescueItem.id },
+                data: { status: 'SOLD_OUT' },
+              });
+            }
+
+            unitPrice = rescueItem.rescuePrice;
+            resolvedRescueId = rescueItem.id;
+            hasRescueItem = true;
+          } else {
+            hasRegularItem = true;
+
+            // Enforce atomic daily stock check if maxDailyQuantity is configured
+            if (menuItem.maxDailyQuantity !== null) {
+              const stockUpdate = await tx.menuItem.updateMany({
+                where: {
+                  id: menuItem.id,
+                  soldCount: { lte: menuItem.maxDailyQuantity - item.quantity },
+                },
+                data: { soldCount: { increment: item.quantity } },
+              });
+
+              if (stockUpdate.count === 0) {
+                const remaining = Math.max(0, menuItem.maxDailyQuantity - menuItem.soldCount);
+                throw new CheckoutBusinessError(
+                  `${menuItem.name} is out of stock. Only ${remaining} remaining today.`
+                );
+              }
+            }
+
+            // Apply best active offer (item-specific or restaurant-wide)
+            const matchingOffer = activeOffers
+              .filter((o) => o.menuItemId === null || o.menuItemId === menuItem.id)
+              .sort((a, b) => b.discountPercentage - a.discountPercentage)[0];
+            if (matchingOffer && matchingOffer.discountPercentage > 0) {
+              unitPrice =
+                Math.round(menuItem.price * (1 - matchingOffer.discountPercentage / 100) * 100) /
+                100;
+            }
+
+            // Verify selected option choices strictly from DB (never trust client add-on prices)
+            if (item.selectedChoiceIds && item.selectedChoiceIds.length > 0) {
+              const uniqueIds = Array.from(new Set(item.selectedChoiceIds));
+              const choices = await tx.menuItemOptionChoice.findMany({
+                where: {
+                  id: { in: uniqueIds },
+                  option: { menuItemId: menuItem.id },
+                },
+                include: {
+                  option: { select: { id: true, name: true } },
+                },
+              });
+
+              selectedOptionsSnapshot = choices.map((c) => ({
+                optionId: c.option.id,
+                optionName: c.option.name,
+                choiceId: c.id,
+                choiceName: c.name,
+                priceAdd: c.priceAdd,
+              }));
+              optionsPriceAdd = choices.reduce((sum, c) => sum + c.priceAdd, 0);
+            }
+          }
+
+          const lineTotal =
+            Math.round((unitPrice + optionsPriceAdd) * item.quantity * 100) / 100;
+
+          verifiedLines.push({
+            menuItemId: menuItem.id,
+            nightlyRescueItemId: resolvedRescueId,
+            name: menuItem.name,
+            quantity: item.quantity,
+            unitPrice: Math.round((unitPrice + optionsPriceAdd) * 100) / 100,
+            optionsPriceAdd,
+            totalPrice: lineTotal,
+            selectedOptions: selectedOptionsSnapshot,
+            specialInstructions: item.specialInstructions || null,
+          });
+        }
+
+        const subtotal =
+          Math.round(verifiedLines.reduce((sum, l) => sum + l.totalPrice, 0) * 100) / 100;
+        const isRescueOnly = hasRescueItem && !hasRegularItem;
+
+        // Enforce restaurant minimum order amount on regular delivery orders
+        const minCheck = validateMinimumOrder({
+          subtotal,
+          minimumOrderAmount: restaurant.minimumOrderAmount,
+          deliveryType: payload.deliveryType,
+          isRescueOnly,
+        });
+        if (!minCheck.valid) {
+          throw new CheckoutBusinessError(
+            `${restaurant.name} requires a minimum order of ₺${restaurant.minimumOrderAmount.toFixed(2)} (add ₺${minCheck.shortfall.toFixed(2)} more).`
+          );
+        }
+
+        preparedOrders.push({
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.name,
+          restaurantOwnerId: restaurant.ownerId,
+          restaurantCity: restaurant.city,
+          deliveryFee: restaurant.deliveryFee,
+          minimumOrderAmount: restaurant.minimumOrderAmount,
+          lines: verifiedLines,
+          subtotal,
+          isRescueOrder: hasRescueItem,
+          isRescueOnly,
+        });
+      }
+
+      // 2. Validate & apply optional Coupon atomically
+      const grandSubtotal =
+        Math.round(preparedOrders.reduce((s, o) => s + o.subtotal, 0) * 100) / 100;
+      let appliedCoupon: { id: string; code: string; usageLimit: number | null } | null = null;
+      let totalCouponDiscount = 0;
+
+      if (payload.couponCode && payload.couponCode.trim().length > 0) {
+        const normalizedCode = payload.couponCode.trim().toUpperCase();
+        const coupon = await tx.coupon.findUnique({ where: { code: normalizedCode } });
+        if (!coupon || !coupon.isActive) {
+          throw new CheckoutBusinessError('Invalid or inactive coupon code.');
+        }
+        if (now > coupon.expirationDate) {
+          throw new CheckoutBusinessError('This coupon has expired.');
+        }
+        if (coupon.usageLimit !== null && coupon.usedCount >= coupon.usageLimit) {
+          throw new CheckoutBusinessError('This coupon has reached its redemption limit.');
+        }
+        const userUses = await tx.couponUsage.count({
+          where: { couponId: coupon.id, userId: session.user.id },
+        });
+        if (userUses >= coupon.maxUsesPerUser) {
+          throw new CheckoutBusinessError('You have already used this coupon.');
+        }
+        if (coupon.minOrderAmount !== null && grandSubtotal < coupon.minOrderAmount) {
+          throw new CheckoutBusinessError(
+            `Coupon ${coupon.code} requires a minimum subtotal of ₺${coupon.minOrderAmount.toFixed(2)}.`
+          );
+        }
+
+        totalCouponDiscount =
+          coupon.discountType === 'PERCENT'
+            ? Math.round(grandSubtotal * (coupon.value / 100) * 100) / 100
+            : Math.min(coupon.value, grandSubtotal);
+        appliedCoupon = { id: coupon.id, code: coupon.code, usageLimit: coupon.usageLimit };
+      }
+
+      const discountShares = allocateCouponDiscountAcrossOrders(
+        preparedOrders.map((o) => o.subtotal),
+        totalCouponDiscount
+      );
+      const tipPerOrder =
+        preparedOrders.length > 0
+          ? Math.round((payload.tip / preparedOrders.length) * 100) / 100
+          : 0;
+
+      // Compute final per-restaurant breakdowns & grand OrderGroup total
+      const pricedOrders = preparedOrders.map((prep, idx) => {
+        const breakdown = calculateRestaurantOrderTotals({
+          items: prep.lines.map((l) => ({
+            unitPrice: l.unitPrice,
+            optionsPriceAdd: 0, // already folded into verified unitPrice
+            quantity: l.quantity,
+          })),
+          deliveryFee: prep.deliveryFee,
+          deliveryType: payload.deliveryType,
+          tip: idx === 0 ? payload.tip - tipPerOrder * (preparedOrders.length - 1) : tipPerOrder,
+          discount: discountShares[idx] ?? 0,
+        });
+        return { prep, breakdown };
+      });
+
+      const grandTotal =
+        Math.round(pricedOrders.reduce((s, o) => s + o.breakdown.total, 0) * 100) / 100;
+
+      // 3. Create OrderGroup linking multi-restaurant orders
+      const orderGroup = await tx.orderGroup.create({
+        data: {
+          customerId: session.user.id,
+          totalAmount: grandTotal,
+          status: 'PENDING',
+        },
+      });
+
       const orderNumbers: string[] = [];
-      const createdOrders: string[] = [];
-      const orderDetails: Array<{
+      const orderIds: string[] = [];
+      const pickupCodes: string[] = [];
+      const emailPayloads: Array<{
         customerName: string;
         orderNumber: string;
         orderId: string;
@@ -56,159 +458,199 @@ export async function POST(request: NextRequest) {
         items: { name: string; quantity: number; price: number }[];
         subtotal: number;
         deliveryFee: number;
+        serviceFee: number;
+        tax: number;
+        tip: number;
+        discount: number;
         total: number;
         deliveryAddress: string;
       }> = [];
 
-      // Create separate order for each restaurant
-      for (const restaurantId of restaurantIds) {
-        const restaurantItems = groupedByRestaurant[restaurantId];
-        
-        // Check stock availability for all items first
-        for (const item of restaurantItems) {
-          const menuItem = await tx.menuItem.findUnique({
-            where: { id: item.menuItemId },
-            select: { 
-              name: true,
-              maxDailyQuantity: true,
-              soldCount: true,
-              isAvailable: true 
-            }
-          });
+      const displayAddress =
+        payload.deliveryType === 'PICKUP'
+          ? 'Self Pickup at Restaurant'
+          : [payload.deliveryAddress, payload.deliveryApartment, payload.deliveryCity]
+              .filter(Boolean)
+              .join(', ');
 
-          if (!menuItem) {
-            throw new Error(`Item ${item.name} not found`);
-          }
+      // 4. Persist each restaurant Order, OrderItems, RescueClaims, and Notifications
+      for (const { prep, breakdown } of pricedOrders) {
+        const orderNumber = generateOrderNumber();
 
-          if (!menuItem.isAvailable) {
-             throw new Error(`Item ${menuItem.name} is currently unavailable`);
-          }
-
-          if (menuItem.maxDailyQuantity !== null) {
-            const newSoldCount = menuItem.soldCount + item.quantity;
-            if (newSoldCount > menuItem.maxDailyQuantity) {
-              const remaining = Math.max(0, menuItem.maxDailyQuantity - menuItem.soldCount);
-              throw new Error(`Item ${menuItem.name} is out of stock. Only ${remaining} left.`);
-            }
-            
-            // Increment sold count
-            await tx.menuItem.update({
-              where: { id: item.menuItemId },
-              data: { soldCount: newSoldCount }
-            });
-          }
-        }
-
-        // Get restaurant details
-        const restaurant = await tx.restaurant.findUnique({
-          where: { id: restaurantId },
-          select: { name: true, ownerId: true },
-        });
-
-        if (!restaurant) {
-          throw new Error(`Restaurant not found for ID: ${restaurantId}`);
-        }
-
-        // Restriction: Owner cannot order from their own restaurant
-        if (session.user.role === 'RESTAURANT_OWNER' && restaurant.ownerId === session.user.id) {
-          throw new Error(`You cannot place an order from your own restaurant (${restaurant.name}).`);
-        }
-        
-        // Calculate totals for this restaurant's items
-        const subtotal = restaurantItems.reduce(
-          (sum, item) => sum + item.price * item.quantity, 
-          0
-        );
-        const deliveryFee = 10; // ₺10 flat rate
-        const serviceFee = subtotal * 0.05;
-        const tax = subtotal * 0.08; // 8% tax
-        const total = subtotal + deliveryFee + serviceFee + tax;
-
-        // Generate a unique order number
-        const orderNumber = `RP${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-
-        // Create order in database
         const order = await tx.order.create({
           data: {
             orderNumber,
             customerId: session.user.id,
-            restaurantId,
+            orderGroupId: orderGroup.id,
+            restaurantId: prep.restaurantId,
             status: 'PENDING',
-            subtotal,
-            deliveryFee,
-            serviceFee,
-            tax,
-            total,
-            deliveryType: 'DELIVERY',
-            deliveryAddress,
-            paymentStatus: 'PENDING',
-            isRescueOrder: false,
+            subtotal: breakdown.subtotal,
+            deliveryFee: breakdown.deliveryFee,
+            serviceFee: breakdown.serviceFee,
+            tax: breakdown.tax,
+            tip: breakdown.tip,
+            discount: breakdown.discount,
+            couponId: appliedCoupon?.id ?? null,
+            couponCode: appliedCoupon?.code ?? null,
+            total: breakdown.total,
+            currency: 'TRY',
+            deliveryType: payload.deliveryType,
+            deliveryAddress: payload.deliveryType === 'PICKUP' ? 'Self Pickup' : payload.deliveryAddress,
+            deliveryApartment: payload.deliveryApartment || null,
+            deliveryCity: payload.deliveryCity || prep.restaurantCity,
+            deliveryLatitude: payload.deliveryLatitude ?? null,
+            deliveryLongitude: payload.deliveryLongitude ?? null,
+            deliveryInstructions: payload.deliveryInstructions || null,
+            paymentMethod: payload.paymentMethod,
+            paymentStatus: payload.paymentMethod === 'CASH' ? 'PENDING' : 'PROCESSING',
+            isRescueOrder: prep.isRescueOrder,
             items: {
-              create: restaurantItems.map(item => ({
-                menuItemId: item.menuItemId,
-                name: item.name,
-                quantity: item.quantity,
-                unitPrice: item.price,
-                totalPrice: item.price * item.quantity,
-                specialInstructions: item.specialInstructions,
+              create: prep.lines.map((line) => ({
+                menuItemId: line.menuItemId,
+                nightlyRescueItemId: line.nightlyRescueItemId,
+                name: line.name,
+                quantity: line.quantity,
+                unitPrice: line.unitPrice,
+                totalPrice: line.totalPrice,
+                selectedOptions:
+                  line.selectedOptions.length > 0
+                    ? (line.selectedOptions as Prisma.InputJsonValue)
+                    : undefined,
+                specialInstructions: line.specialInstructions,
               })),
             },
             statusHistory: {
               create: {
                 status: 'PENDING',
-                note: 'Order placed by customer',
+                note: `Order placed (${payload.deliveryType.toLowerCase()}, ${payload.paymentMethod.toLowerCase()})`,
                 changedBy: session.user.id,
               },
             },
           },
-          include: {
-            items: true,
+        });
+
+        // Create NightlyRescueClaim with a verifiable 6-digit pickup code for any rescued items
+        for (const line of prep.lines) {
+          if (line.nightlyRescueItemId) {
+            const pickupCode = generatePickupCode();
+            await tx.nightlyRescueClaim.create({
+              data: {
+                rescueItemId: line.nightlyRescueItemId,
+                userId: session.user.id,
+                orderId: order.id,
+                pickupCode,
+                quantity: line.quantity,
+                totalPrice: line.totalPrice,
+                status: payload.paymentMethod === 'CASH' ? 'CONFIRMED' : 'PENDING',
+              },
+            });
+            pickupCodes.push(pickupCode);
+          }
+        }
+
+        // Notify restaurant owner of incoming order
+        await tx.notification.create({
+          data: {
+            userId: prep.restaurantOwnerId,
+            type: 'ORDER_UPDATE',
+            title: `New Order ${orderNumber}`,
+            message: `${session.user.name || 'A customer'} placed a ₺${breakdown.total.toFixed(2)} ${payload.deliveryType.toLowerCase()} order.`,
+            region: prep.restaurantCity,
+            data: { orderId: order.id, url: '/restaurant/dashboard?tab=orders' },
           },
         });
 
         orderNumbers.push(orderNumber);
-        createdOrders.push(order.id);
-        
-        // Collect email data
-        orderDetails.push({
+        orderIds.push(order.id);
+        emailPayloads.push({
           customerName: session.user.name || 'Customer',
           orderNumber,
           orderId: order.id,
-          restaurantName: restaurant?.name || 'Restaurant',
-          items: restaurantItems.map(item => ({
-            name: item.name,
-            quantity: item.quantity,
-            price: item.price * item.quantity,
+          restaurantName: prep.restaurantName,
+          items: prep.lines.map((l) => ({
+            name:
+              l.selectedOptions.length > 0
+                ? `${l.name} (${l.selectedOptions.map((o) => o.choiceName).join(', ')})`
+                : l.name,
+            quantity: l.quantity,
+            price: l.totalPrice,
           })),
-          subtotal,
-          deliveryFee,
-          total,
-          deliveryAddress,
+          subtotal: breakdown.subtotal,
+          deliveryFee: breakdown.deliveryFee,
+          serviceFee: breakdown.serviceFee,
+          tax: breakdown.tax,
+          tip: breakdown.tip,
+          discount: breakdown.discount,
+          total: breakdown.total,
+          deliveryAddress: displayAddress,
         });
       }
 
-      return { orderNumbers, createdOrders, orderDetails };
+      // 5. Record coupon redemption atomically (guards against concurrent limit overrun)
+      if (appliedCoupon) {
+        if (appliedCoupon.usageLimit !== null) {
+          const updatedCoupon = await tx.coupon.updateMany({
+            where: {
+              id: appliedCoupon.id,
+              isActive: true,
+              usedCount: { lt: appliedCoupon.usageLimit },
+            },
+            data: { usedCount: { increment: 1 } },
+          });
+          if (updatedCoupon.count === 0) {
+            throw new CheckoutBusinessError('This coupon has reached its redemption limit.');
+          }
+        } else {
+          await tx.coupon.update({
+            where: { id: appliedCoupon.id },
+            data: { usedCount: { increment: 1 } },
+          });
+        }
+        await tx.couponUsage.create({
+          data: {
+            couponId: appliedCoupon.id,
+            userId: session.user.id,
+            orderId: orderIds[0] ?? null,
+          },
+        });
+      }
+
+      return {
+        orderGroupId: orderGroup.id,
+        grandTotal,
+        orderNumbers,
+        orderIds,
+        pickupCodes,
+        emailPayloads,
+      };
     });
 
-    // Send order confirmation emails (async, don't block response)
-    for (const order of result.orderDetails) {
-      sendOrderConfirmationEmail(session.user.email!, order).catch(err => {
-        console.error('[Checkout] Failed to send confirmation email:', err);
-      });
+    if (session.user.email) {
+      for (const emailData of result.emailPayloads) {
+        sendOrderConfirmationEmail(session.user.email, emailData).catch((err) => {
+          console.error('[Checkout] Email failed:', err instanceof Error ? err.message : 'Unknown');
+        });
+      }
     }
 
     return NextResponse.json({
       success: true,
-      message: restaurantIds.length > 1 
-        ? `Created ${restaurantIds.length} separate orders`
-        : 'Order created successfully',
+      message:
+        restaurantIds.length > 1
+          ? `Created ${restaurantIds.length} orders successfully`
+          : 'Order created successfully',
+      orderGroupId: result.orderGroupId,
+      total: result.grandTotal,
       orderCount: restaurantIds.length,
       orderNumbers: result.orderNumbers,
-      orderIds: result.createdOrders,
+      orderIds: result.orderIds,
+      pickupCodes: result.pickupCodes,
     });
-
   } catch (error) {
-    console.error('Checkout error:', error);
+    if (error instanceof CheckoutBusinessError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
+    console.error('[Checkout POST] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json(
       { error: 'Checkout failed. Please try again.' },
       { status: 500 }

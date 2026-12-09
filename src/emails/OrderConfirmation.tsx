@@ -1,6 +1,4 @@
-// Order Confirmation Email Template
-// Built with React Email components for beautiful transactional emails
-
+// Order Confirmation Email Template — Exact itemized financial breakdown
 import {
   Body,
   Container,
@@ -9,7 +7,6 @@ import {
   Heading,
   Hr,
   Html,
-  Img,
   Link,
   Preview,
   Row,
@@ -26,11 +23,15 @@ interface OrderItem {
 interface OrderConfirmationEmailProps {
   customerName: string;
   orderNumber: string;
-  orderId: string;
+  orderId?: string;
   restaurantName: string;
   items: OrderItem[];
   subtotal: number;
   deliveryFee: number;
+  serviceFee?: number;
+  tax?: number;
+  tip?: number;
+  discount?: number;
   total: number;
   deliveryAddress: string;
   estimatedDelivery: string;
@@ -40,11 +41,14 @@ interface OrderConfirmationEmailProps {
 export function OrderConfirmationEmail({
   customerName = 'Customer',
   orderNumber = '#12345',
-  orderId = 'abc123',
   restaurantName = 'Restaurant',
   items = [],
   subtotal = 0,
   deliveryFee = 0,
+  serviceFee = 0,
+  tax = 0,
+  tip = 0,
+  discount = 0,
   total = 0,
   deliveryAddress = '',
   estimatedDelivery = '30-45 min',
@@ -58,21 +62,17 @@ export function OrderConfirmationEmail({
       <Preview>{previewText}</Preview>
       <Body style={main}>
         <Container style={container}>
-          {/* Header */}
           <Section style={header}>
-            <Heading style={logo}>🍽️ RePlate</Heading>
+            <Heading style={logo}>RePlate</Heading>
           </Section>
 
-          {/* Order Confirmed Banner */}
           <Section style={confirmBanner}>
-            <Text style={confirmIcon}>✅</Text>
             <Heading style={confirmTitle}>Order Confirmed!</Heading>
             <Text style={confirmSubtitle}>
-              Thanks {customerName}! Your order is being prepared.
+              Thanks {customerName}! Your order has been sent to {restaurantName}.
             </Text>
           </Section>
 
-          {/* Order Details */}
           <Section style={orderDetails}>
             <Row>
               <Column>
@@ -80,7 +80,7 @@ export function OrderConfirmationEmail({
                 <Text style={valueText}>{orderNumber}</Text>
               </Column>
               <Column>
-                <Text style={labelText}>Estimated Delivery</Text>
+                <Text style={labelText}>Estimated Time</Text>
                 <Text style={valueText}>{estimatedDelivery}</Text>
               </Column>
             </Row>
@@ -88,13 +88,11 @@ export function OrderConfirmationEmail({
 
           <Hr style={divider} />
 
-          {/* Restaurant */}
-          <Section>
+          <Section style={paddedSection}>
             <Text style={labelText}>From</Text>
             <Text style={restaurantText}>{restaurantName}</Text>
           </Section>
 
-          {/* Items */}
           <Section style={itemsSection}>
             <Text style={sectionTitle}>Order Summary</Text>
             {items.map((item, index) => (
@@ -113,7 +111,6 @@ export function OrderConfirmationEmail({
 
           <Hr style={divider} />
 
-          {/* Totals */}
           <Section>
             <Row style={totalRow}>
               <Column>
@@ -128,9 +125,51 @@ export function OrderConfirmationEmail({
                 <Text style={totalLabel}>Delivery Fee</Text>
               </Column>
               <Column style={{ textAlign: 'right' }}>
-                <Text style={totalValue}>₺{deliveryFee.toFixed(2)}</Text>
+                <Text style={totalValue}>
+                  {deliveryFee === 0 ? 'Free' : `₺${deliveryFee.toFixed(2)}`}
+                </Text>
               </Column>
             </Row>
+            {serviceFee > 0 && (
+              <Row style={totalRow}>
+                <Column>
+                  <Text style={totalLabel}>Service Fee (5%)</Text>
+                </Column>
+                <Column style={{ textAlign: 'right' }}>
+                  <Text style={totalValue}>₺{serviceFee.toFixed(2)}</Text>
+                </Column>
+              </Row>
+            )}
+            {tax > 0 && (
+              <Row style={totalRow}>
+                <Column>
+                  <Text style={totalLabel}>VAT / Tax (8%)</Text>
+                </Column>
+                <Column style={{ textAlign: 'right' }}>
+                  <Text style={totalValue}>₺{tax.toFixed(2)}</Text>
+                </Column>
+              </Row>
+            )}
+            {tip > 0 && (
+              <Row style={totalRow}>
+                <Column>
+                  <Text style={totalLabel}>Courier Tip</Text>
+                </Column>
+                <Column style={{ textAlign: 'right' }}>
+                  <Text style={totalValue}>₺{tip.toFixed(2)}</Text>
+                </Column>
+              </Row>
+            )}
+            {discount > 0 && (
+              <Row style={totalRow}>
+                <Column>
+                  <Text style={discountLabel}>Promo Discount</Text>
+                </Column>
+                <Column style={{ textAlign: 'right' }}>
+                  <Text style={discountValue}>-₺{discount.toFixed(2)}</Text>
+                </Column>
+              </Row>
+            )}
             <Row style={grandTotalRow}>
               <Column>
                 <Text style={grandTotalLabel}>Total</Text>
@@ -143,13 +182,11 @@ export function OrderConfirmationEmail({
 
           <Hr style={divider} />
 
-          {/* Delivery Address */}
-          <Section>
-            <Text style={labelText}>Delivery Address</Text>
+          <Section style={paddedSection}>
+            <Text style={labelText}>Delivery / Pickup Details</Text>
             <Text style={addressText}>{deliveryAddress}</Text>
           </Section>
 
-          {/* Track Order Button */}
           {trackingUrl && (
             <Section style={buttonSection}>
               <Link href={trackingUrl} style={trackButton}>
@@ -158,7 +195,6 @@ export function OrderConfirmationEmail({
             </Section>
           )}
 
-          {/* Footer */}
           <Section style={footer}>
             <Text style={footerText}>
               Need help? Contact us at{' '}
@@ -176,7 +212,6 @@ export function OrderConfirmationEmail({
   );
 }
 
-// Styles
 const main = {
   backgroundColor: '#f6f9fc',
   fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
@@ -198,30 +233,25 @@ const header = {
 const logo = {
   fontSize: '28px',
   fontWeight: 'bold',
-  color: '#22c55e',
+  color: '#16a34a',
   margin: '0',
 };
 
 const confirmBanner = {
   backgroundColor: '#f0fdf4',
-  padding: '30px 40px',
+  padding: '28px 40px',
   textAlign: 'center' as const,
-};
-
-const confirmIcon = {
-  fontSize: '48px',
-  margin: '0',
 };
 
 const confirmTitle = {
   fontSize: '24px',
   fontWeight: 'bold',
   color: '#166534',
-  margin: '10px 0 5px',
+  margin: '0 0 8px',
 };
 
 const confirmSubtitle = {
-  fontSize: '16px',
+  fontSize: '15px',
   color: '#4b5563',
   margin: '0',
 };
@@ -230,11 +260,15 @@ const orderDetails = {
   padding: '20px 40px',
 };
 
+const paddedSection = {
+  padding: '0 40px',
+};
+
 const labelText = {
   fontSize: '12px',
   color: '#6b7280',
   textTransform: 'uppercase' as const,
-  margin: '0 0 5px',
+  margin: '0 0 4px',
 };
 
 const valueText = {
@@ -248,7 +282,7 @@ const restaurantText = {
   fontSize: '18px',
   fontWeight: 'bold',
   color: '#111827',
-  margin: '5px 0 0',
+  margin: '4px 0 16px',
 };
 
 const divider = {
@@ -260,7 +294,7 @@ const sectionTitle = {
   fontSize: '14px',
   fontWeight: 'bold',
   color: '#374151',
-  margin: '0 0 15px',
+  margin: '0 0 14px',
 };
 
 const itemsSection = {
@@ -284,7 +318,7 @@ const itemPrice = {
 };
 
 const totalRow = {
-  padding: '5px 40px',
+  padding: '4px 40px',
 };
 
 const totalLabel = {
@@ -299,9 +333,24 @@ const totalValue = {
   margin: '0',
 };
 
+const discountLabel = {
+  fontSize: '14px',
+  color: '#16a34a',
+  fontWeight: 'bold',
+  margin: '0',
+};
+
+const discountValue = {
+  fontSize: '14px',
+  color: '#16a34a',
+  fontWeight: 'bold',
+  margin: '0',
+};
+
 const grandTotalRow = {
-  padding: '10px 40px',
+  padding: '12px 40px',
   backgroundColor: '#f9fafb',
+  marginTop: '6px',
 };
 
 const grandTotalLabel = {
@@ -314,24 +363,24 @@ const grandTotalLabel = {
 const grandTotalValue = {
   fontSize: '18px',
   fontWeight: 'bold',
-  color: '#22c55e',
+  color: '#16a34a',
   margin: '0',
 };
 
 const addressText = {
   fontSize: '14px',
   color: '#374151',
-  margin: '5px 40px 0',
+  margin: '4px 0 0',
   lineHeight: '1.5',
 };
 
 const buttonSection = {
-  padding: '30px 40px',
+  padding: '28px 40px',
   textAlign: 'center' as const,
 };
 
 const trackButton = {
-  backgroundColor: '#22c55e',
+  backgroundColor: '#16a34a',
   borderRadius: '8px',
   color: '#ffffff',
   fontSize: '16px',
@@ -354,7 +403,7 @@ const footerText = {
 };
 
 const footerLink = {
-  color: '#22c55e',
+  color: '#16a34a',
   textDecoration: 'none',
 };
 
