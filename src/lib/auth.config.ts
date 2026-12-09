@@ -38,10 +38,14 @@ export const authConfig = {
         }
       }
       if (trigger === 'update' && session) {
-        if (typeof session.name === 'string') token.name = session.name;
-        if (typeof session.email === 'string') token.email = session.email;
-        if (typeof session.image === 'string' || session.image === null) {
-          token.picture = session.image;
+        const updatePayload =
+          typeof session === 'object' && 'user' in session && session.user && typeof session.user === 'object'
+            ? (session.user as { name?: unknown; email?: unknown; image?: unknown })
+            : (session as { name?: unknown; email?: unknown; image?: unknown });
+        if (typeof updatePayload.name === 'string') token.name = updatePayload.name;
+        if (typeof updatePayload.email === 'string') token.email = updatePayload.email;
+        if (typeof updatePayload.image === 'string' || updatePayload.image === null) {
+          token.picture = updatePayload.image;
         }
       }
       return token;

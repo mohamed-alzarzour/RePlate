@@ -147,7 +147,7 @@ function ProfileSettings() {
 
 function ProfilePageContent() {
   const router = useRouter();
-  const { data: session, status } = useSession();
+  const { data: session } = useSession();
   const searchParams = useSearchParams();
   const rawTab = searchParams.get('tab') as Tab | null;
   const resolvedUrlTab: Tab | null = rawTab && VALID_TABS.includes(rawTab) ? rawTab : null;
@@ -165,24 +165,20 @@ function ProfilePageContent() {
   }
 
   useEffect(() => {
-    if (status === 'unauthenticated') {
-      const returnUrl = encodeURIComponent(window.location.pathname);
-      router.push(`/login?callbackUrl=${returnUrl}`);
-    }
-  }, [status, router]);
-
-  useEffect(() => {
-    if (status === 'loading') return;
     let active = true;
 
-    if (!session?.user) {
-      return;
-    }
-
-    fetch('/api/user/profile')
-      .then(async (response) => ({ ok: response.ok, data: await response.json() }))
-      .then(({ ok, data }) => {
-        if (!active) return;
+    fetch('/api/user/profile', { cache: 'no-store' })
+      .then(async (response) => {
+        if (response.status === 401) {
+          const returnUrl = encodeURIComponent(window.location.pathname);
+          router.replace(`/login?callbackUrl=${returnUrl}`);
+          return null;
+        }
+        return { ok: response.ok, data: await response.json() };
+      })
+      .then((result) => {
+        if (!active || !result) return;
+        const { ok, data } = result;
         if (ok && data.user) {
           setUser({
             name: data.user.name || 'User',
@@ -213,9 +209,9 @@ function ProfilePageContent() {
     return () => {
       active = false;
     };
-  }, [session, status]);
+  }, [router]);
 
-  if (loading || status === 'loading') {
+  if (loading) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="animate-spin w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full" />

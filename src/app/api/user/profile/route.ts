@@ -111,13 +111,30 @@ export async function GET() {
   }
 }
 
+const safeImageUrlSchema = z
+  .string()
+  .trim()
+  .refine(
+    (val) => {
+      if (val === '') return true;
+      if (val.startsWith('/') && !val.startsWith('//')) return true;
+      try {
+        const parsed = new URL(val);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Image must be a valid https://, http://, or /path URL' }
+  );
+
 const updateProfileSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100),
   email: z.string().trim().email('Invalid email address'),
   phone: z.string().trim().max(30).optional().nullable().or(z.literal('')),
   birthDate: z.string().optional().nullable().or(z.literal('')),
-  image: z.string().url().optional().nullable().or(z.literal('')),
-  avatar: z.string().url().optional().nullable().or(z.literal('')),
+  image: safeImageUrlSchema.optional().nullable(),
+  avatar: safeImageUrlSchema.optional().nullable(),
   notificationPreferences: z
     .object({
       orderUpdates: z.boolean().optional(),

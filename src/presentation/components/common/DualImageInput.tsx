@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { UploadDropzone } from '@/lib/uploadthing';
 import Image from 'next/image';
-import { Link2, Upload, X, Image as ImageIcon, Check } from 'lucide-react';
+import { Link2, Upload, X, Image as ImageIcon, Check, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface DualImageInputProps {
@@ -35,18 +35,21 @@ export function DualImageInput({
   const [urlDraft, setUrlDraft] = useState<string>(value || '');
   const [prevValue, setPrevValue] = useState<string | null>(value);
   const [imgError, setImgError] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Sync external value changes (e.g. form reset) without useEffect setState cascades
   if (value !== prevValue) {
     setPrevValue(value);
     setUrlDraft(value || '');
     setImgError(false);
+    setUploadError(null);
   }
 
   const handleUrlInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const next = e.target.value;
     setUrlDraft(next);
     setImgError(false);
+    setUploadError(null);
     const trimmed = next.trim();
     onChange(trimmed === '' ? null : trimmed);
   };
@@ -54,6 +57,7 @@ export function DualImageInput({
   const handleRemove = () => {
     setUrlDraft('');
     setImgError(false);
+    setUploadError(null);
     onChange(null);
   };
 
@@ -61,19 +65,25 @@ export function DualImageInput({
 
   return (
     <div className={`space-y-3 ${className}`}>
-      <div className="flex items-center justify-between gap-2">
-        {label && <label className="block text-sm font-medium text-gray-700">{label}</label>}
-        {value && (
-          <button
-            type="button"
-            onClick={handleRemove}
-            className="text-xs font-medium text-red-600 hover:text-red-700 inline-flex items-center gap-1"
-          >
-            <X className="w-3.5 h-3.5" />
-            Clear Image
-          </button>
-        )}
-      </div>
+      {(label || value) && (
+        <div className="flex items-center justify-between gap-2">
+          {label ? (
+            <label className="block text-sm font-medium text-gray-700">{label}</label>
+          ) : (
+            <span />
+          )}
+          {value && (
+            <button
+              type="button"
+              onClick={handleRemove}
+              className="text-xs font-medium text-red-600 hover:text-red-700 inline-flex items-center gap-1"
+            >
+              <X className="w-3.5 h-3.5" />
+              Clear Image
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Preview Area */}
       {showPreview && value && (
@@ -100,11 +110,45 @@ export function DualImageInput({
         </div>
       )}
 
+      {/* Broken image warning when user pasted an unreachable link */}
+      {imgError && value && (
+        <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            Preview could not load from that URL. Double-check the direct image link or upload a
+            file instead.
+          </span>
+        </div>
+      )}
+
+      {/* Inline upload error with instant fallback to URL */}
+      {uploadError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            Upload failed: {uploadError}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setUploadError(null);
+              setMode('url');
+            }}
+            className="font-semibold underline text-red-800 hover:text-red-900"
+          >
+            Paste Image URL instead
+          </button>
+        </div>
+      )}
+
       {/* Always keep mode toggle mounted so typing a URL never unmounts the input */}
       <div className="bg-gray-50 p-1 rounded-xl flex gap-1 border border-gray-200 w-fit">
         <button
           type="button"
-          onClick={() => setMode('upload')}
+          onClick={() => {
+            setUploadError(null);
+            setMode('upload');
+          }}
           className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
             mode === 'upload'
               ? 'bg-white text-gray-900 shadow-sm'
@@ -116,7 +160,10 @@ export function DualImageInput({
         </button>
         <button
           type="button"
-          onClick={() => setMode('url')}
+          onClick={() => {
+            setUploadError(null);
+            setMode('url');
+          }}
           className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 ${
             mode === 'url'
               ? 'bg-white text-gray-900 shadow-sm'
@@ -140,18 +187,21 @@ export function DualImageInput({
             >
               <UploadDropzone
                 endpoint={endpoint}
-                onClientUploadComplete={(res: Array<{ ufsUrl?: string; url?: string }>) => {
+                onClientUploadComplete={(
+                  res: Array<{ ufsUrl?: string; url?: string; serverData?: { url?: string } }>
+                ) => {
                   const first = res?.[0];
-                  const uploadedUrl = first?.ufsUrl || first?.url;
+                  const uploadedUrl = first?.ufsUrl || first?.serverData?.url || first?.url;
                   if (uploadedUrl) {
                     setUrlDraft(uploadedUrl);
                     setImgError(false);
+                    setUploadError(null);
                     onChange(uploadedUrl);
                   }
                 }}
                 onUploadError={(error: Error) => {
                   console.error('Upload Error:', error);
-                  alert(`Upload failed: ${error.message}`);
+                  setUploadError(error.message || 'Check your connection or UPLOADTHING_TOKEN');
                 }}
                 appearance={{
                   container:
@@ -160,7 +210,7 @@ export function DualImageInput({
                   label: 'text-gray-600 font-medium text-sm mt-2',
                   allowedContent: 'text-gray-400 text-xs mt-1',
                   button:
-                    'bg-orange-500 hover:bg-orange-600 text-white font-medium px-4 py-2 rounded-lg mt-3 w-auto text-sm',
+                    'bg-orange-500 hover:bg-orange-600 text-white font-medium px-4 py-2 rounded-lg mt-3 w-auto text-sm ut-uploading:bg-orange-400',
                 }}
               />
             </motion.div>

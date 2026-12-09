@@ -19,24 +19,17 @@ import {
   Calendar,
   BellRing,
   BellOff,
-  X
 } from 'lucide-react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useSession, signOut } from 'next-auth/react';
 import { useNotificationPermission } from '@/presentation/hooks/useNotificationPermission';
-import { UploadButton } from '@/lib/uploadthing';
+import { DualImageInput } from '@/presentation/components/common/DualImageInput';
 
 export default function ProfileSettingsPage() {
   const router = useRouter();
-  const { data: session, status, update: updateSession } = useSession();
-
-  useEffect(() => {
-    if (status === 'unauthenticated') {
-        const returnUrl = encodeURIComponent(window.location.pathname);
-        router.push(`/login?callbackUrl=${returnUrl}`);
-    }
-  }, [status, router]);
+  const { data: session, update: updateSession } = useSession();
+  const [isLoadingProfile, setIsLoadingProfile] = useState(true);
   
   const [formData, setFormData] = useState({
     name: '',
@@ -73,10 +66,16 @@ export default function ProfileSettingsPage() {
 
   // Load user data & persisted notification preferences from API
   useEffect(() => {
+    let active = true;
     async function loadProfile() {
       try {
-        const response = await fetch('/api/user/profile');
-        if (response.ok) {
+        const response = await fetch('/api/user/profile', { cache: 'no-store' });
+        if (response.status === 401) {
+          const returnUrl = encodeURIComponent(window.location.pathname);
+          router.replace(`/login?callbackUrl=${returnUrl}`);
+          return;
+        }
+        if (response.ok && active) {
           const data = await response.json();
           if (data.user) {
             setFormData({
@@ -98,13 +97,16 @@ export default function ProfileSettingsPage() {
         }
       } catch (error) {
         console.error('Failed to load profile:', error);
+      } finally {
+        if (active) setIsLoadingProfile(false);
       }
     }
 
-    if (session?.user) {
-      loadProfile();
-    }
-  }, [session]);
+    void loadProfile();
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,16 +134,17 @@ export default function ProfileSettingsPage() {
         throw new Error(data.error || 'Failed to update profile');
       }
 
-      // Update session with new data
+      // Update session JWT & refresh server-rendered Navbar avatar/name
       await updateSession({
         ...session,
         user: {
           ...session?.user,
-          name: formData.name,
-          email: formData.email,
-          image: formData.image,
+          name: formData.name.trim(),
+          email: formData.email.trim(),
+          image: formData.image.trim() || null,
         },
       });
+      router.refresh();
 
       setSaveStatus('success');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -155,7 +158,7 @@ export default function ProfileSettingsPage() {
     }
   };
 
-  if (!session) {
+  if (isLoadingProfile) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="text-center">
@@ -217,13 +220,13 @@ export default function ProfileSettingsPage() {
               Profile Picture
             </h3>
 
-            <div className="flex items-center gap-6">
-              {/* Avatar Preview */}
-              <div className="relative">
-                <div className="w-24 h-24 rounded-full bg-gradient-to-br from-green-400 to-emerald-600 flex items-center justify-center text-white text-2xl font-bold overflow-hidden">
+            <div className="flex flex-col sm:flex-row items-start gap-6">
+              {/* Circular Avatar Preview */}
+              <div className="relative shrink-0">
+                <div className="w-24 h-24 rounded-full bg-gradient-to-br from-green-400 to-emerald-600 flex items-center justify-center text-white text-2xl font-bold overflow-hidden border-2 border-green-100 shadow-sm">
                   {formData.image ? (
-                    <Image 
-                      src={formData.image} 
+                    <Image
+                      src={formData.image}
                       alt="Profile"
                       width={96}
                       height={96}
@@ -234,42 +237,28 @@ export default function ProfileSettingsPage() {
                       unoptimized
                     />
                   ) : (
-                    formData.name?.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2) || 'U'
+                    formData.name
+                      ?.split(' ')
+                      .map((n) => n[0])
+                      .join('')
+                      .toUpperCase()
+                      .slice(0, 2) || 'U'
                   )}
                 </div>
               </div>
 
-
-              {/* Upload Button */}
-              <div className="flex-1 space-y-3">
-                <UploadButton
+              {/* Dual Upload (File via UploadThing OR Direct URL) */}
+              <div className="flex-1 w-full">
+                <DualImageInput
                   endpoint="profilePicture"
-                  onClientUploadComplete={(res) => {
-                    if (res && res[0]) {
-                      setFormData(prev => ({ ...prev, image: res[0].ufsUrl || res[0].url }));
-                    }
-                  }}
-                  onUploadError={(error: Error) => {
-                    alert(`Upload failed: ${error.message}`);
-                  }}
-                  appearance={{
-                    button: 'bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded-xl text-sm font-medium',
-                    allowedContent: 'text-gray-400 text-xs',
-                  }}
+                  label=""
+                  value={formData.image || null}
+                  onChange={(url) => setFormData((prev) => ({ ...prev, image: url || '' }))}
                 />
-                
-                {formData.image && (
-                  <button
-                    type="button"
-                    onClick={() => setFormData(prev => ({ ...prev, image: '' }))}
-                    className="text-sm text-red-500 hover:text-red-600 flex items-center gap-1"
-                  >
-                    <X className="w-4 h-4" />
-                    Remove picture
-                  </button>
-                )}
-                
-                <p className="text-xs text-gray-500">Upload a profile picture (max 4MB)</p>
+                <p className="text-xs text-gray-500 mt-2">
+                  Upload a photo (max 4MB) or paste a direct image URL, then click{' '}
+                  <strong>Save Changes</strong> below.
+                </p>
               </div>
             </div>
           </div>

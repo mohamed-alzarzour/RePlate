@@ -6,6 +6,9 @@ import { auth } from '@/lib/auth';
 import { Providers } from './providers';
 import { SupportButtonWrapper } from '@/presentation/components/layout/SupportButtonWrapper';
 import { getSiteUrl } from '@/lib/seo';
+import { NextSSRPlugin } from '@uploadthing/react/next-ssr-plugin';
+import { extractRouterConfig } from 'uploadthing/server';
+import { ourFileRouter } from '@/app/api/uploadthing/core';
 
 const inter = Inter({
   subsets: ['latin'],
@@ -70,7 +73,8 @@ export default async function RootLayout({
   return (
     <html lang="en">
       <body className={`${inter.variable} font-sans antialiased`}>
-        <Providers>
+        <NextSSRPlugin routerConfig={extractRouterConfig(ourFileRouter)} />
+        <Providers session={session}>
           <a
             href="#main-content"
             className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:bg-green-600 focus:text-white focus:rounded-xl focus:font-semibold focus:shadow-lg"
