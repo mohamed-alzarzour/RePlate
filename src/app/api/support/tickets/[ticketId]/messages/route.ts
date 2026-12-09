@@ -3,7 +3,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
+import {
+  requireAdmin,
+  canAdminAccessCity,
+  GLOBAL_READ_ONLY_ERROR,
+} from '@/lib/admin-auth';
 
 const sendMessageSchema = z.object({
   content: z.string().trim().min(1, 'Message cannot be empty').max(2000),
@@ -39,7 +43,20 @@ export async function GET(
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
 
-    if (isAdmin) {
+    if (ticket.channel === 'ADMIN_INTERNAL') {
+      if (!isAdmin) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+      const authRes = await requireAdmin();
+      if (!authRes.ok) {
+        return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+      }
+      const isParticipant =
+        ticket.userId === authRes.ctx.adminId || ticket.targetAdminId === authRes.ctx.adminId;
+      if (!isParticipant && !authRes.ctx.isGlobal) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    } else if (isAdmin) {
       const authRes = await requireAdmin();
       if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
@@ -95,16 +112,35 @@ export async function POST(
 
     const ticket = await prisma.supportTicket.findUnique({
       where: { id: ticketId },
-      select: { id: true, userId: true, region: true, status: true },
+      select: { id: true, userId: true, channel: true, targetAdminId: true, region: true, status: true },
     });
 
     if (!ticket) {
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
 
-    if (isAdmin) {
+    if (ticket.channel === 'ADMIN_INTERNAL') {
+      if (!isAdmin) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
       const authRes = await requireAdmin();
-      if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
+      if (!authRes.ok) {
+        return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+      }
+      const isParticipant =
+        ticket.userId === authRes.ctx.adminId || ticket.targetAdminId === authRes.ctx.adminId;
+      if (!isParticipant) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    } else if (isAdmin) {
+      const authRes = await requireAdmin();
+      if (!authRes.ok) {
+        return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+      }
+      if (authRes.ctx.isGlobal) {
+        return NextResponse.json({ error: GLOBAL_READ_ONLY_ERROR }, { status: 403 });
+      }
+      if (!canAdminAccessCity(authRes.ctx, ticket.region)) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
       }
     } else if (ticket.userId !== session.user.id) {

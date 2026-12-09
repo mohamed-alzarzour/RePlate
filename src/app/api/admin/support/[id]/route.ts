@@ -1,10 +1,14 @@
-// Support Ticket Detail API - Get ticket, post message (with sender included!), and update status
+// Support Ticket Detail API - Enforces strict channel separation (CUSTOMER_SUPPORT vs ADMIN_INTERNAL)
 import { NextRequest, NextResponse } from 'next/server';
-import { Prisma, TicketPriority, TicketStatus } from '@prisma/client';
+import { Prisma, TicketChannel, TicketPriority, TicketStatus } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
+import {
+  requireAdmin,
+  canAdminAccessCity,
+  GLOBAL_READ_ONLY_ERROR,
+} from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 
 const postMessageSchema = z.object({
@@ -31,7 +35,39 @@ export async function GET(
     const ticket = await prisma.supportTicket.findUnique({
       where: { id },
       include: {
-        user: { select: { id: true, name: true, email: true, avatar: true } },
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            avatar: true,
+            role: true,
+            employeeNumber: true,
+            adminTier: true,
+            adminScopeRegion: true,
+            adminJurisdiction: true,
+          },
+        },
+        targetAdmin: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            employeeNumber: true,
+            adminTier: true,
+            adminScopeRegion: true,
+            jobTitle: true,
+          },
+        },
+        handledByAdmin: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            employeeNumber: true,
+            adminTier: true,
+          },
+        },
         order: { select: { id: true, orderNumber: true, status: true, total: true } },
         messages: {
           orderBy: { createdAt: 'asc' },
@@ -46,16 +82,47 @@ export async function GET(
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
 
-    if (session.user.role === 'ADMIN') {
+    let canReply = false;
+    let canManageStatus = false;
+
+    if (ticket.channel === TicketChannel.ADMIN_INTERNAL) {
+      if (session.user.role !== 'ADMIN') {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+      const authRes = await requireAdmin();
+      if (!authRes.ok) {
+        return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+      }
+      const { ctx } = authRes;
+      const isParticipant = ticket.userId === ctx.adminId || ticket.targetAdminId === ctx.adminId;
+      if (!isParticipant && !ctx.isGlobal) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+      canReply = isParticipant;
+      canManageStatus = isParticipant;
+    } else if (session.user.role === 'ADMIN') {
       const authRes = await requireAdmin();
       if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
       }
+      // Global Super Admin has read-only oversight on CUSTOMER_SUPPORT tickets
+      canReply = !authRes.ctx.isGlobal;
+      canManageStatus = !authRes.ctx.isGlobal;
     } else if (ticket.userId !== session.user.id) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    } else {
+      canReply = true;
+      canManageStatus = false;
     }
 
-    return NextResponse.json({ ticket });
+    return NextResponse.json({
+      ticket,
+      permissions: {
+        canReply,
+        canManageStatus,
+        readOnly: !canReply,
+      },
+    });
   } catch (error) {
     console.error('[SupportDetail GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to fetch ticket' }, { status: 500 });
@@ -84,7 +151,15 @@ export async function POST(
 
     const ticket = await prisma.supportTicket.findUnique({
       where: { id },
-      select: { id: true, userId: true, region: true, status: true, subject: true },
+      select: {
+        id: true,
+        userId: true,
+        channel: true,
+        targetAdminId: true,
+        region: true,
+        status: true,
+        subject: true,
+      },
     });
 
     if (!ticket) {
@@ -92,13 +167,53 @@ export async function POST(
     }
 
     const isAdmin = session.user.role === 'ADMIN';
-    if (isAdmin) {
-      const authRes = await requireAdmin();
-      if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
+    let actingAdminId: string | null = null;
+    let notifyUserId: string | null = null;
+    let nextStatus: TicketStatus = TicketStatus.IN_PROGRESS;
+    let notifyUrl = '/profile/support';
+    let notifyTitle = 'New Support Reply';
+
+    if (ticket.channel === TicketChannel.ADMIN_INTERNAL) {
+      if (!isAdmin) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
       }
+      const authRes = await requireAdmin();
+      if (!authRes.ok) {
+        return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+      }
+      const { ctx } = authRes;
+      // Strictly ONLY the sender admin or the specifically addressed target admin may reply
+      const isSender = ticket.userId === ctx.adminId;
+      const isRecipient = ticket.targetAdminId === ctx.adminId;
+      if (!isSender && !isRecipient) {
+        return NextResponse.json(
+          { error: 'Only the sender and the specifically addressed administrator may reply to this ticket' },
+          { status: 403 }
+        );
+      }
+      actingAdminId = ctx.adminId;
+      notifyUserId = isRecipient ? ticket.userId : ticket.targetAdminId;
+      notifyUrl = `/admin/support?ticket=${id}`;
+      notifyTitle = 'Admin Support Reply';
+      nextStatus = isRecipient ? TicketStatus.IN_PROGRESS : TicketStatus.OPEN;
+    } else if (isAdmin) {
+      const authRes = await requireAdmin();
+      if (!authRes.ok) {
+        return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+      }
+      if (authRes.ctx.isGlobal) {
+        return NextResponse.json({ error: GLOBAL_READ_ONLY_ERROR }, { status: 403 });
+      }
+      if (!canAdminAccessCity(authRes.ctx, ticket.region)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+      actingAdminId = authRes.ctx.adminId;
+      notifyUserId = ticket.userId;
+      nextStatus = TicketStatus.WAITING_CUSTOMER;
     } else if (ticket.userId !== session.user.id) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    } else {
+      nextStatus = TicketStatus.IN_PROGRESS;
     }
 
     if (ticket.status === 'CLOSED') {
@@ -108,7 +223,6 @@ export async function POST(
       );
     }
 
-    // Create message WITH sender relation (prevents React crash on msg.sender.name!) and update ticket atomically
     const message = await prisma.$transaction(async (tx) => {
       const created = await tx.ticketMessage.create({
         data: {
@@ -125,20 +239,23 @@ export async function POST(
       await tx.supportTicket.update({
         where: { id },
         data: {
-          status: isAdmin ? TicketStatus.WAITING_CUSTOMER : TicketStatus.IN_PROGRESS,
+          status: nextStatus,
           updatedAt: new Date(),
+          ...(ticket.channel === TicketChannel.CUSTOMER_SUPPORT && actingAdminId
+            ? { handledByAdminId: actingAdminId }
+            : {}),
         },
       });
 
-      if (isAdmin) {
+      if (notifyUserId) {
         await tx.notification.create({
           data: {
-            userId: ticket.userId,
+            userId: notifyUserId,
             type: 'SYSTEM',
-            title: 'New Support Reply',
-            message: `Support replied to "${ticket.subject}".`,
+            title: notifyTitle,
+            message: `New reply on "${ticket.subject}".`,
             region: ticket.region,
-            data: { ticketId: id, url: '/profile/support' },
+            data: { ticketId: id, channel: ticket.channel, url: notifyUrl },
           },
         });
       }
@@ -176,13 +293,35 @@ export async function PATCH(
 
     const existing = await prisma.supportTicket.findUnique({
       where: { id },
-      select: { id: true, region: true, subject: true },
+      select: {
+        id: true,
+        userId: true,
+        channel: true,
+        targetAdminId: true,
+        region: true,
+        subject: true,
+      },
     });
     if (!existing) {
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
-    if (!canAdminAccessCity(ctx, existing.region)) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+
+    if (existing.channel === TicketChannel.ADMIN_INTERNAL) {
+      const isParticipant =
+        existing.userId === ctx.adminId || existing.targetAdminId === ctx.adminId;
+      if (!isParticipant) {
+        return NextResponse.json(
+          { error: 'Only the sender and the specifically addressed administrator may update this ticket' },
+          { status: 403 }
+        );
+      }
+    } else {
+      if (ctx.isGlobal) {
+        return NextResponse.json({ error: GLOBAL_READ_ONLY_ERROR }, { status: 403 });
+      }
+      if (!canAdminAccessCity(ctx, existing.region)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
     }
 
     const { status, priority } = parsed.data;
@@ -193,6 +332,9 @@ export async function PATCH(
     }
     if (priority) {
       updateData.priority = priority;
+    }
+    if (existing.channel === TicketChannel.CUSTOMER_SUPPORT) {
+      updateData.handledByAdmin = { connect: { id: ctx.adminId } };
     }
 
     const ticket = await prisma.supportTicket.update({
@@ -212,7 +354,12 @@ export async function PATCH(
         adminId: ctx.adminId,
         targetId: id,
         targetType: 'TICKET',
-        details: { newStatus: status, priority: priority ?? ticket.priority, subject: ticket.subject },
+        details: {
+          channel: existing.channel,
+          newStatus: status,
+          priority: priority ?? ticket.priority,
+          subject: ticket.subject,
+        },
         ipAddress: getClientIP(request),
       });
     }

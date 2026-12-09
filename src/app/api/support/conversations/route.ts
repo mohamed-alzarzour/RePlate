@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
 
     let where: Prisma.SupportTicketWhereInput = andWhere<Prisma.SupportTicketWhereInput>(
       statusFilter,
-      { userId: session.user.id }
+      { userId: session.user.id, channel: 'CUSTOMER_SUPPORT' }
     );
 
     if (session.user.role === 'ADMIN') {

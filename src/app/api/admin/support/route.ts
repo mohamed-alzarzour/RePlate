@@ -1,17 +1,28 @@
-// Support Tickets API - Admin list (jurisdiction-scoped) & authenticated creation
+// Support Tickets API - Role-aware Admin Support Hub (Targeted ADMIN_INTERNAL & Area-Scoped CUSTOMER_SUPPORT)
 import { NextRequest, NextResponse } from 'next/server';
-import { Prisma, TicketPriority, TicketStatus } from '@prisma/client';
+import { Prisma, TicketChannel, TicketPriority, TicketStatus } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin, buildScopedTicketWhere } from '@/lib/admin-auth';
+import {
+  requireAdmin,
+  parseAdminScopeMode,
+  expandCityMatchers,
+  canAdminAccessCity,
+  buildScopedCustomerTicketWhere,
+} from '@/lib/admin-auth';
 import { andWhere } from '@/lib/admin-jurisdiction';
+import {
+  getEffectiveAdminCities,
+  resolveAdminTier,
+  type AdminHierarchyNode,
+} from '@/lib/admin-hierarchy';
 
 const VALID_STATUSES = new Set<string>(Object.values(TicketStatus));
 
 const createTicketSchema = z.object({
-  subject: z.string().trim().min(3, 'Subject must be at least 3 characters').max(200),
-  message: z.string().trim().min(5, 'Message must be at least 5 characters').max(2000),
+  subject: z.string().trim().min(2, 'Subject must be at least 2 characters').max(200),
+  message: z.string().trim().min(3, 'Message must be at least 3 characters').max(2000),
   orderId: z.string().trim().optional(),
   priority: z.nativeEnum(TicketPriority).optional(),
 });
@@ -25,25 +36,213 @@ export async function GET(request: NextRequest) {
     const { ctx } = authRes;
 
     const { searchParams } = new URL(request.url);
+    const rawChannel = searchParams.get('channel')?.trim().toUpperCase();
+    // Super Admins default to their ADMIN_INTERNAL inbox; Regional/City Admins default to CUSTOMER_SUPPORT
+    const channel: TicketChannel =
+      rawChannel === 'ADMIN_INTERNAL'
+        ? TicketChannel.ADMIN_INTERNAL
+        : rawChannel === 'CUSTOMER_SUPPORT'
+          ? TicketChannel.CUSTOMER_SUPPORT
+          : ctx.isGlobal
+            ? TicketChannel.ADMIN_INTERNAL
+            : TicketChannel.CUSTOMER_SUPPORT;
+
+    const rawBox = (searchParams.get('box') || '').trim().toLowerCase();
+    const scopeMode = parseAdminScopeMode(searchParams.get('scope'));
     const rawStatus = searchParams.get('status')?.trim();
+    const filterAdminId = searchParams.get('adminId')?.trim() || '';
+    const cityParam = searchParams.get('city')?.trim() || '';
+    const q = searchParams.get('q')?.trim() || '';
+
     const statusFilter: Prisma.SupportTicketWhereInput =
       rawStatus && rawStatus !== 'ALL' && VALID_STATUSES.has(rawStatus)
         ? { status: rawStatus as TicketStatus }
         : {};
 
-    const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
-    const rawLimit = Number.parseInt(searchParams.get('limit') || '20', 10);
-    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
-    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 20;
+    const searchFilter: Prisma.SupportTicketWhereInput = q
+      ? {
+          OR: [
+            { subject: { contains: q, mode: 'insensitive' } },
+            { region: { contains: q, mode: 'insensitive' } },
+            { user: { name: { contains: q, mode: 'insensitive' } } },
+            { user: { email: { contains: q, mode: 'insensitive' } } },
+            { order: { orderNumber: { contains: q, mode: 'insensitive' } } },
+          ],
+        }
+      : {};
 
-    const where = andWhere(statusFilter, buildScopedTicketWhere(ctx));
+    const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
+    const rawLimit = Number.parseInt(searchParams.get('limit') || '30', 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 30;
+
+    let baseWhere: Prisma.SupportTicketWhereInput;
+    let readOnly = false;
+    let filterableAdmins: Array<{
+      id: string;
+      name: string;
+      email: string;
+      employeeNumber: string | null;
+      adminTier: string;
+      adminScopeRegion: string | null;
+      adminJurisdiction: string[];
+    }> = [];
+
+    if (channel === TicketChannel.ADMIN_INTERNAL) {
+      if (ctx.isGlobal) {
+        const box = rawBox === 'all' ? 'all' : 'inbox';
+        baseWhere =
+          box === 'all'
+            ? { channel: TicketChannel.ADMIN_INTERNAL }
+            : { channel: TicketChannel.ADMIN_INTERNAL, targetAdminId: ctx.adminId };
+        if (box === 'all') {
+          // Viewing another Super Admin's direct threads is oversight-only; own threads remain interactive per ticket
+          readOnly = false;
+        }
+      } else if (ctx.adminTier === 'REGION') {
+        const box = rawBox === 'sent' ? 'sent' : 'inbox';
+        baseWhere =
+          box === 'sent'
+            ? { channel: TicketChannel.ADMIN_INTERNAL, userId: ctx.adminId }
+            : { channel: TicketChannel.ADMIN_INTERNAL, targetAdminId: ctx.adminId };
+      } else {
+        // CITY admin sees direct admin tickets they opened
+        baseWhere = { channel: TicketChannel.ADMIN_INTERNAL, userId: ctx.adminId };
+      }
+    } else {
+      // CUSTOMER_SUPPORT channel
+      if (ctx.isGlobal) {
+        // Global Super Admin: strictly read-only oversight (can search/filter by specific admin or city)
+        readOnly = true;
+        const allAdmins = await prisma.user.findMany({
+          where: { role: 'ADMIN', isActive: true },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            employeeNumber: true,
+            adminTier: true,
+            adminScopeRegion: true,
+            supervisorId: true,
+            adminJurisdiction: true,
+          },
+          orderBy: { name: 'asc' },
+        });
+
+        filterableAdmins = allAdmins
+          .filter((a) => resolveAdminTier(a) !== 'GLOBAL')
+          .map((a) => ({
+            id: a.id,
+            name: a.name,
+            email: a.email,
+            employeeNumber: a.employeeNumber,
+            adminTier: resolveAdminTier(a),
+            adminScopeRegion: a.adminScopeRegion,
+            adminJurisdiction: a.adminJurisdiction,
+          }));
+
+        let adminFilterClause: Prisma.SupportTicketWhereInput = {};
+        if (filterAdminId) {
+          const targetAdmin = allAdmins.find((a) => a.id === filterAdminId);
+          if (targetAdmin) {
+            const targetNode: AdminHierarchyNode = {
+              id: targetAdmin.id,
+              name: targetAdmin.name,
+              email: targetAdmin.email,
+              adminTier: targetAdmin.adminTier,
+              adminScopeRegion: targetAdmin.adminScopeRegion,
+              supervisorId: targetAdmin.supervisorId,
+              adminJurisdiction: targetAdmin.adminJurisdiction,
+            };
+            const targetCities = expandCityMatchers(
+              getEffectiveAdminCities(targetNode, allAdmins, 'region')
+            );
+            adminFilterClause = {
+              OR: [
+                { handledByAdminId: targetAdmin.id },
+                ...targetCities.map((city) => ({
+                  region: { equals: city, mode: 'insensitive' as const },
+                })),
+              ],
+            };
+          } else {
+            adminFilterClause = { id: '__unknown_admin__' };
+          }
+        }
+
+        const cityFilterClause: Prisma.SupportTicketWhereInput = cityParam
+          ? {
+              OR: expandCityMatchers([cityParam]).map((c) => ({
+                region: { equals: c, mode: 'insensitive' as const },
+              })),
+            }
+          : {};
+
+        baseWhere = andWhere(
+          { channel: TicketChannel.CUSTOMER_SUPPORT },
+          adminFilterClause,
+          cityFilterClause
+        ) as Prisma.SupportTicketWhereInput;
+      } else {
+        // REGION / CITY admin: strictly their area-scoped customer tickets
+        const scopedWhere = buildScopedCustomerTicketWhere(ctx, scopeMode);
+        const cityFilterClause: Prisma.SupportTicketWhereInput =
+          cityParam && canAdminAccessCity(ctx, cityParam, scopeMode)
+            ? {
+                OR: expandCityMatchers([cityParam]).map((c) => ({
+                  region: { equals: c, mode: 'insensitive' as const },
+                })),
+              }
+            : {};
+        baseWhere = andWhere(scopedWhere, cityFilterClause) as Prisma.SupportTicketWhereInput;
+      }
+    }
+
+    const where = andWhere(
+      baseWhere,
+      statusFilter,
+      searchFilter
+    ) as Prisma.SupportTicketWhereInput;
 
     const [tickets, total] = await Promise.all([
       prisma.supportTicket.findMany({
         where,
         include: {
           user: {
-            select: { id: true, name: true, email: true, avatar: true },
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              avatar: true,
+              role: true,
+              employeeNumber: true,
+              adminTier: true,
+              adminScopeRegion: true,
+              adminJurisdiction: true,
+            },
+          },
+          targetAdmin: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              employeeNumber: true,
+              adminTier: true,
+              adminScopeRegion: true,
+              jobTitle: true,
+            },
+          },
+          handledByAdmin: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              employeeNumber: true,
+              adminTier: true,
+            },
+          },
+          order: {
+            select: { id: true, orderNumber: true, status: true },
           },
           messages: {
             orderBy: { createdAt: 'desc' },
@@ -59,6 +258,15 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       tickets,
+      channel,
+      readOnly,
+      adminTier: ctx.adminTier,
+      adminId: ctx.adminId,
+      directCities: ctx.adminJurisdiction,
+      effectiveCities: ctx.effectiveCities,
+      adminScopeRegion: ctx.adminScopeRegion,
+      scopeMode,
+      filterableAdmins,
       pagination: {
         page,
         limit,
@@ -89,15 +297,17 @@ export async function POST(request: NextRequest) {
     }
 
     let verifiedOrderId: string | undefined;
+    let orderRegion: string | null = null;
     if (parsed.data.orderId) {
       const order = await prisma.order.findFirst({
         where: { id: parsed.data.orderId, customerId: session.user.id },
-        select: { id: true },
+        select: { id: true, restaurant: { select: { city: true } } },
       });
       if (!order) {
         return NextResponse.json({ error: 'Order not found on your account' }, { status: 400 });
       }
       verifiedOrderId = order.id;
+      orderRegion = order.restaurant?.city ?? null;
     }
 
     const address = await prisma.address.findFirst({
@@ -106,7 +316,6 @@ export async function POST(request: NextRequest) {
       select: { city: true },
     });
 
-    // Only admins can explicitly override ticket priority above MEDIUM
     const effectivePriority =
       session.user.role === 'ADMIN' && parsed.data.priority
         ? parsed.data.priority
@@ -115,11 +324,12 @@ export async function POST(request: NextRequest) {
     const ticket = await prisma.supportTicket.create({
       data: {
         userId: session.user.id,
+        channel: TicketChannel.CUSTOMER_SUPPORT,
         subject: parsed.data.subject,
         priority: effectivePriority,
         status: TicketStatus.OPEN,
         orderId: verifiedOrderId,
-        region: address?.city ?? null,
+        region: orderRegion ?? address?.city ?? null,
         messages: {
           create: {
             senderId: session.user.id,
