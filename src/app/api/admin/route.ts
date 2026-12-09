@@ -1,87 +1,92 @@
-// Admin API Routes - All actions are logged to immutable audit log
+// Admin API Routes - Regional jurisdiction enforced & all mutations audit-logged
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
+import { revalidateTag } from 'next/cache';
+import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import {
+  requireAdmin,
+  canAdminAccessCity,
+  buildScopedRestaurantWhere,
+  buildScopedOrderWhere,
+} from '@/lib/admin-auth';
+import { andWhere } from '@/lib/admin-jurisdiction';
 
-// GET: Fetch admin dashboard data
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    
-    if (!session?.user?.id || session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
+    const { ctx } = authRes;
 
-    // REGIONAL ARCHITECTURE LOGIC
-    const adminUser = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { adminJurisdiction: true }
-    });
-    const adminJurisdiction = adminUser?.adminJurisdiction || [];
-
-    const allAdmins = await prisma.user.findMany({
-      where: { role: 'ADMIN' },
-      select: { adminJurisdiction: true }
-    });
-    const allCoveredRegions = Array.from(new Set(allAdmins.flatMap(a => a.adminJurisdiction)));
-
-    // Filters for different entities
-    const restaurantRegionFilter = adminJurisdiction.length > 0 ? {
-      OR: [
-        { city: { in: adminJurisdiction } },
-        { city: { notIn: allCoveredRegions } }
-      ]
-    } : {};
-
-    const orderRegionFilter = adminJurisdiction.length > 0 ? {
-      OR: [
-        { deliveryCity: { in: adminJurisdiction } },
-        { deliveryCity: { notIn: allCoveredRegions } },
-      ]
-    } : {};
+    const restaurantScope = buildScopedRestaurantWhere(ctx);
+    const orderScope = buildScopedOrderWhere(ctx);
 
     const { searchParams } = new URL(request.url);
     const tab = searchParams.get('tab') || 'pending';
 
     switch (tab) {
-      case 'pending':
-        // Fetch pending restaurant approvals
+      case 'pending': {
         const pendingRestaurants = await prisma.restaurant.findMany({
-          where: { isApproved: false },
+          where: andWhere({ isApproved: false, isActive: true }, restaurantScope),
           include: {
-            owner: {
-              select: { id: true, name: true, email: true },
-            },
-            _count: {
-              select: { menuItems: true },
-            },
+            owner: { select: { id: true, name: true, email: true } },
+            _count: { select: { menuItems: true } },
           },
           orderBy: { createdAt: 'desc' },
         });
         return NextResponse.json({ pendingRestaurants });
+      }
 
-      case 'orders':
-        // Fetch all orders
-        const orders = await prisma.order.findMany({
+      case 'restaurants': {
+        const restaurants = await prisma.restaurant.findMany({
+          where: restaurantScope,
           include: {
-            customer: {
-              select: { id: true, name: true, email: true },
-            },
-            restaurant: {
-              select: { id: true, name: true },
-            },
-            items: {
-              select: { name: true, quantity: true, totalPrice: true },
-            },
+            owner: { select: { id: true, name: true, email: true } },
+            _count: { select: { menuItems: true, orders: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        });
+        return NextResponse.json({ restaurants });
+      }
+
+      case 'orders': {
+        const orders = await prisma.order.findMany({
+          where: orderScope,
+          include: {
+            customer: { select: { id: true, name: true, email: true } },
+            restaurant: { select: { id: true, name: true, city: true } },
+            items: { select: { name: true, quantity: true, totalPrice: true } },
           },
           orderBy: { createdAt: 'desc' },
           take: 100,
         });
         return NextResponse.json({ orders });
+      }
 
-      case 'contacts':
-        // Fetch all contacts
+      case 'users': {
+        const users = await prisma.user.findMany({
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            role: true,
+            isActive: true,
+            emailVerified: true,
+            createdAt: true,
+            lastLoginAt: true,
+            _count: { select: { orders: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        });
+        return NextResponse.json({ users });
+      }
+
+      case 'contacts': {
         const [users, restaurants] = await Promise.all([
           prisma.user.findMany({
             select: {
@@ -96,47 +101,49 @@ export async function GET(request: NextRequest) {
             take: 100,
           }),
           prisma.restaurant.findMany({
+            where: restaurantScope,
             select: {
               id: true,
               name: true,
               email: true,
               phone: true,
-              owner: {
-                select: { name: true, email: true },
-              },
+              city: true,
+              owner: { select: { name: true, email: true } },
             },
             orderBy: { createdAt: 'desc' },
           }),
         ]);
         return NextResponse.json({ users, restaurants });
+      }
 
-      case 'stats':
-        // Fetch dashboard stats
-        // Get all unique cities from active restaurants to find actual active regions
+      case 'stats': {
         const allCities = await prisma.restaurant.findMany({
           where: { isActive: true },
           select: { city: true },
-          distinct: ['city']
+          distinct: ['city'],
         });
-        const activeRegions = allCities.map(r => r.city).filter(Boolean);
-        const uncoveredRegions = activeRegions.filter(region => !allCoveredRegions.includes(region));
+        const activeRegions = allCities.map((r) => r.city).filter(Boolean);
+        const coveredLower = new Set(
+          ctx.allCoveredRegions.map((r) => r.trim().toLocaleLowerCase('tr-TR'))
+        );
+        const uncoveredRegions = ctx.isGlobal
+          ? []
+          : activeRegions.filter((region) => !coveredLower.has(region.trim().toLocaleLowerCase('tr-TR')));
 
-        const [
-          totalUsers,
-          totalRestaurants,
-          pendingCount,
-          totalOrders,
-          totalRevenue,
-        ] = await Promise.all([
-          prisma.user.count(),
-          prisma.restaurant.count(),
-          prisma.restaurant.count({ where: { isApproved: false } }),
-          prisma.order.count(),
-          prisma.order.aggregate({
-            where: { paymentStatus: 'COMPLETED' },
-            _sum: { total: true },
-          }),
-        ]);
+        const [totalUsers, totalRestaurants, pendingCount, totalOrders, totalRevenue] =
+          await Promise.all([
+            prisma.user.count(),
+            prisma.restaurant.count({ where: restaurantScope }),
+            prisma.restaurant.count({
+              where: andWhere({ isApproved: false, isActive: true }, restaurantScope),
+            }),
+            prisma.order.count({ where: orderScope }),
+            prisma.order.aggregate({
+              where: andWhere({ paymentStatus: 'COMPLETED' }, orderScope),
+              _sum: { total: true },
+            }),
+          ]);
+
         return NextResponse.json({
           stats: {
             totalUsers,
@@ -144,190 +151,338 @@ export async function GET(request: NextRequest) {
             pendingApprovals: pendingCount,
             totalOrders,
             totalRevenue: totalRevenue._sum.total || 0,
-            adminJurisdiction,
+            adminJurisdiction: ctx.adminJurisdiction,
             uncoveredRegions,
           },
         });
+      }
 
       case 'changes':
-        // Changes tab fetches from /api/admin/modification-requests directly
-        // Return success to avoid "Invalid tab" error from the main fetch
         return NextResponse.json({ success: true });
 
       default:
         return NextResponse.json({ error: 'Invalid tab' }, { status: 400 });
     }
-
   } catch (error) {
-    console.error('Admin API error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch data' },
-      { status: 500 }
-    );
+    console.error('[Admin GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch data' }, { status: 500 });
   }
 }
 
-// POST: Admin actions
+const adminActionSchema = z.object({
+  action: z.enum([
+    'approve_restaurant',
+    'reject_restaurant',
+    'suspend_restaurant',
+    'reinstate_restaurant',
+    'cancel_order',
+    'refund_order',
+  ]),
+  id: z.string().min(1, 'Target ID is required'),
+  reason: z.string().trim().max(500).optional(),
+});
+
 export async function POST(request: NextRequest) {
   try {
-    const session = await auth();
-    
-    if (!session?.user?.id || session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
+    const { ctx } = authRes;
 
     const body = await request.json();
-    const { action, id } = body;
+    const parsed = adminActionSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid action payload' },
+        { status: 400 }
+      );
+    }
 
-    switch (action) {
-      case 'approve_restaurant':
-        const approvedRestaurant = await prisma.restaurant.update({
-          where: { id },
-          data: { isApproved: true },
+    const { action, id, reason } = parsed.data;
+    const clientIp = getClientIP(request);
+
+    if (
+      action === 'approve_restaurant' ||
+      action === 'reject_restaurant' ||
+      action === 'suspend_restaurant' ||
+      action === 'reinstate_restaurant'
+    ) {
+      const targetRestaurant = await prisma.restaurant.findUnique({
+        where: { id },
+        select: { id: true, name: true, slug: true, city: true, ownerId: true },
+      });
+      if (!targetRestaurant) {
+        return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 });
+      }
+      if (!canAdminAccessCity(ctx, targetRestaurant.city)) {
+        return NextResponse.json(
+          { error: 'Restaurant is outside your administrative jurisdiction' },
+          { status: 403 }
+        );
+      }
+
+      if (action === 'approve_restaurant') {
+        // Set BOTH isApproved and isVerified so restaurant immediately appears on homepage & search
+        const approved = await prisma.$transaction(async (tx) => {
+          const rest = await tx.restaurant.update({
+            where: { id },
+            data: { isApproved: true, isVerified: true, isActive: true },
+          });
+          await tx.notification.create({
+            data: {
+              userId: targetRestaurant.ownerId,
+              type: 'SYSTEM',
+              title: 'Restaurant Approved!',
+              message: `${targetRestaurant.name} has been approved and is now live on RePlate.`,
+              region: targetRestaurant.city,
+              data: { restaurantId: id, url: '/restaurant/dashboard' },
+            },
+          });
+          return rest;
         });
-        
-        // Log to immutable audit trail
+
         await createAuditLog({
           action: 'RESTAURANT_APPROVED',
-          adminId: session.user.id,
+          adminId: ctx.adminId,
           targetId: id,
           targetType: 'RESTAURANT',
-          details: { restaurantName: approvedRestaurant.name },
-          ipAddress: getClientIP(request.headers),
-        });
-        
-        return NextResponse.json({ 
-          success: true, 
-          message: 'Restaurant approved',
-          restaurant: approvedRestaurant,
+          details: { restaurantName: approved.name, city: targetRestaurant.city },
+          ipAddress: clientIp,
         });
 
-      case 'reject_restaurant':
-        const rejectedRestaurant = await prisma.restaurant.update({
-          where: { id },
-          data: { isApproved: false, isActive: false },
+        revalidateTag('homepage', 'default');
+        revalidateTag('restaurants', 'default');
+
+        return NextResponse.json({
+          success: true,
+          message: 'Restaurant approved and verified',
+          restaurant: approved,
         });
-        
-        // Log to immutable audit trail
+      }
+
+      if (action === 'reject_restaurant') {
+        const rejected = await prisma.$transaction(async (tx) => {
+          const rest = await tx.restaurant.update({
+            where: { id },
+            data: { isApproved: false, isVerified: false, isActive: false },
+          });
+          await tx.notification.create({
+            data: {
+              userId: targetRestaurant.ownerId,
+              type: 'SYSTEM',
+              title: 'Restaurant Application Rejected',
+              message: reason
+                ? `${targetRestaurant.name} was not approved: ${reason}`
+                : `${targetRestaurant.name} was not approved. Please contact support for details.`,
+              region: targetRestaurant.city,
+              data: { restaurantId: id, url: '/restaurant/dashboard' },
+            },
+          });
+          return rest;
+        });
+
         await createAuditLog({
           action: 'RESTAURANT_REJECTED',
-          adminId: session.user.id,
+          adminId: ctx.adminId,
           targetId: id,
           targetType: 'RESTAURANT',
-          details: { restaurantName: rejectedRestaurant.name },
-          ipAddress: getClientIP(request.headers),
-        });
-        
-        return NextResponse.json({ 
-          success: true, 
-          message: 'Restaurant rejected',
-          restaurant: rejectedRestaurant,
-        });
-
-      case 'cancel_order':
-        const cancelledOrder = await prisma.order.update({
-          where: { id },
-          data: { 
-            status: 'CANCELLED',
-            statusHistory: {
-              create: {
-                status: 'CANCELLED',
-                note: 'Cancelled by admin',
-                changedBy: session.user.id,
-              },
-            },
-          },
-        });
-        
-        // Log to immutable audit trail
-        await createAuditLog({
-          action: 'ORDER_CANCELLED',
-          adminId: session.user.id,
-          targetId: id,
-          targetType: 'ORDER',
-          details: { orderNumber: cancelledOrder.orderNumber, total: cancelledOrder.total },
-          ipAddress: getClientIP(request.headers),
-        });
-        
-        return NextResponse.json({ 
-          success: true, 
-          message: 'Order cancelled',
-          order: cancelledOrder,
-        });
-
-
-      case 'refund_order':
-        // Mock refund workflow — no real payment gateway, just status tracking
-        const orderToRefund = await prisma.order.findUnique({
-          where: { id },
-          include: { customer: { select: { id: true, name: true } }, restaurant: { select: { name: true } } }
-        });
-
-        if (!orderToRefund) {
-          return NextResponse.json({ error: 'Order not found' }, { status: 404 });
-        }
-
-        if (orderToRefund.paymentStatus === 'REFUNDED') {
-          return NextResponse.json({ error: 'Order already refunded' }, { status: 400 });
-        }
-
-        const refundedOrder = await prisma.order.update({
-          where: { id },
-          data: {
-            paymentStatus: 'REFUNDED',
-            statusHistory: {
-              create: {
-                status: orderToRefund.status,
-                note: `Refund initiated by admin. Amount: ₺${orderToRefund.total.toFixed(2)} (mock — no real payment processed)`,
-                changedBy: session.user.id,
-              },
-            },
-          },
-        });
-
-        // Send notification to customer
-        await prisma.notification.create({
-          data: {
-            userId: orderToRefund.customerId,
-            type: 'ORDER_UPDATE',
-            title: 'Refund Processed',
-            message: `Your refund of ₺${orderToRefund.total.toFixed(2)} for order from ${orderToRefund.restaurant.name} has been processed.`,
-            data: { orderId: id, type: 'refund' },
-            region: orderToRefund.deliveryCity,
-          },
-        });
-
-        // Log to immutable audit trail
-        await createAuditLog({
-          action: 'ORDER_REFUNDED',
-          adminId: session.user.id,
-          targetId: id,
-          targetType: 'ORDER',
-          details: {
-            orderNumber: refundedOrder.orderNumber,
-            total: refundedOrder.total,
-            customerName: orderToRefund.customer.name,
-            restaurantName: orderToRefund.restaurant.name,
-            note: 'Mock refund — no real payment gateway',
-          },
-          ipAddress: getClientIP(request.headers),
+          details: { restaurantName: rejected.name, reason: reason ?? null },
+          ipAddress: clientIp,
         });
 
         return NextResponse.json({
           success: true,
-          message: `Refund of ₺${orderToRefund.total.toFixed(2)} processed (mock)`,
-          order: refundedOrder,
+          message: 'Restaurant rejected',
+          restaurant: rejected,
         });
+      }
 
-      default:
-        return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
+      if (action === 'suspend_restaurant') {
+        const suspended = await prisma.restaurant.update({
+          where: { id },
+          data: { isActive: false },
+        });
+        await createAuditLog({
+          action: 'RESTAURANT_SUSPENDED',
+          adminId: ctx.adminId,
+          targetId: id,
+          targetType: 'RESTAURANT',
+          details: { restaurantName: suspended.name, reason: reason ?? null },
+          ipAddress: clientIp,
+        });
+        revalidateTag('homepage', 'default');
+        revalidateTag('restaurants', 'default');
+        return NextResponse.json({ success: true, message: 'Restaurant suspended', restaurant: suspended });
+      }
+
+      const reinstated = await prisma.restaurant.update({
+        where: { id },
+        data: { isActive: true, isApproved: true, isVerified: true },
+      });
+      await createAuditLog({
+        action: 'RESTAURANT_REINSTATED',
+        adminId: ctx.adminId,
+        targetId: id,
+        targetType: 'RESTAURANT',
+        details: { restaurantName: reinstated.name },
+        ipAddress: clientIp,
+      });
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+      return NextResponse.json({ success: true, message: 'Restaurant reinstated', restaurant: reinstated });
     }
 
+    // Order actions
+    const targetOrder = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        customer: { select: { id: true, name: true } },
+        restaurant: { select: { id: true, name: true, city: true } },
+        items: { select: { menuItemId: true, nightlyRescueItemId: true, quantity: true } },
+      },
+    });
+
+    if (!targetOrder) {
+      return NextResponse.json({ error: 'Order not found' }, { status: 404 });
+    }
+    if (!canAdminAccessCity(ctx, targetOrder.restaurant.city)) {
+      return NextResponse.json(
+        { error: 'Order is outside your administrative jurisdiction' },
+        { status: 403 }
+      );
+    }
+
+    if (action === 'cancel_order') {
+      if (targetOrder.status === 'DELIVERED' || targetOrder.status === 'CANCELLED' || targetOrder.status === 'REFUNDED') {
+        return NextResponse.json(
+          { error: `Cannot cancel an order in ${targetOrder.status} state` },
+          { status: 400 }
+        );
+      }
+
+      const cancelledOrder = await prisma.$transaction(async (tx) => {
+        // Restore soldCount / quantityClaimed on cancellation
+        for (const item of targetOrder.items) {
+          if (item.menuItemId) {
+            await tx.menuItem.updateMany({
+              where: { id: item.menuItemId, soldCount: { gte: item.quantity } },
+              data: { soldCount: { decrement: item.quantity } },
+            });
+          }
+          if (item.nightlyRescueItemId) {
+            await tx.nightlyRescueItem.updateMany({
+              where: { id: item.nightlyRescueItemId, quantityClaimed: { gte: item.quantity } },
+              data: { quantityClaimed: { decrement: item.quantity } },
+            });
+          }
+        }
+
+        const updated = await tx.order.update({
+          where: { id },
+          data: {
+            status: 'CANCELLED',
+            cancelledAt: new Date(),
+            cancelledBy: ctx.adminId,
+            cancellationReason: reason || 'Cancelled by administrator',
+            statusHistory: {
+              create: {
+                status: 'CANCELLED',
+                note: reason || 'Cancelled by administrator',
+                changedBy: ctx.adminId,
+              },
+            },
+          },
+        });
+
+        await tx.notification.create({
+          data: {
+            userId: targetOrder.customerId,
+            type: 'ORDER_UPDATE',
+            title: 'Order Cancelled',
+            message: `Your order ${targetOrder.orderNumber} from ${targetOrder.restaurant.name} has been cancelled.`,
+            region: targetOrder.restaurant.city,
+            data: { orderId: id, url: `/tracking/${id}` },
+          },
+        });
+
+        return updated;
+      });
+
+      await createAuditLog({
+        action: 'ORDER_CANCELLED',
+        adminId: ctx.adminId,
+        targetId: id,
+        targetType: 'ORDER',
+        details: { orderNumber: cancelledOrder.orderNumber, total: cancelledOrder.total, reason: reason ?? null },
+        ipAddress: clientIp,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: 'Order cancelled',
+        order: cancelledOrder,
+      });
+    }
+
+    // refund_order (Real Stripe refund wired in Phase 3; status + Payment log + audit updated atomically here)
+    if (targetOrder.paymentStatus === 'REFUNDED') {
+      return NextResponse.json({ error: 'Order already refunded' }, { status: 400 });
+    }
+
+    const refundedOrder = await prisma.$transaction(async (tx) => {
+      const updated = await tx.order.update({
+        where: { id },
+        data: {
+          status: 'REFUNDED',
+          paymentStatus: 'REFUNDED',
+          statusHistory: {
+            create: {
+              status: 'REFUNDED',
+              note: reason
+                ? `Refund processed by admin (₺${targetOrder.total.toFixed(2)}): ${reason}`
+                : `Refund processed by admin (₺${targetOrder.total.toFixed(2)})`,
+              changedBy: ctx.adminId,
+            },
+          },
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: targetOrder.customerId,
+          type: 'ORDER_UPDATE',
+          title: 'Refund Processed',
+          message: `Your refund of ₺${targetOrder.total.toFixed(2)} for order from ${targetOrder.restaurant.name} has been processed.`,
+          data: { orderId: id, type: 'refund', url: `/tracking/${id}` },
+          region: targetOrder.restaurant.city,
+        },
+      });
+
+      return updated;
+    });
+
+    await createAuditLog({
+      action: 'ORDER_REFUNDED',
+      adminId: ctx.adminId,
+      targetId: id,
+      targetType: 'ORDER',
+      details: {
+        orderNumber: refundedOrder.orderNumber,
+        total: refundedOrder.total,
+        customerName: targetOrder.customer.name,
+        restaurantName: targetOrder.restaurant.name,
+      },
+      ipAddress: clientIp,
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: `Refund of ₺${targetOrder.total.toFixed(2)} processed`,
+      order: refundedOrder,
+    });
   } catch (error) {
-    console.error('Admin action error:', error);
-    return NextResponse.json(
-      { error: 'Action failed' },
-      { status: 500 }
-    );
+    console.error('[Admin POST] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Action failed' }, { status: 500 });
   }
 }

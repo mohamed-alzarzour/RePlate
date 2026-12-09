@@ -1,17 +1,27 @@
-// Support Ticket Detail API - Get ticket and add messages
+// Support Ticket Detail API - Get ticket, post message (with sender included!), and update status
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma, TicketPriority, TicketStatus } from '@prisma/client';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 
-// GET - Get single ticket with all messages
+const postMessageSchema = z.object({
+  content: z.string().trim().min(1, 'Message content is required').max(2000),
+});
+
+const patchTicketSchema = z.object({
+  status: z.nativeEnum(TicketStatus).optional(),
+  priority: z.nativeEnum(TicketPriority).optional(),
+});
+
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
@@ -21,26 +31,12 @@ export async function GET(
     const ticket = await prisma.supportTicket.findUnique({
       where: { id },
       include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            avatar: true,
-          },
-        },
+        user: { select: { id: true, name: true, email: true, avatar: true } },
+        order: { select: { id: true, orderNumber: true, status: true, total: true } },
         messages: {
           orderBy: { createdAt: 'asc' },
           include: {
-            ticket: false,
-            sender: {
-              select: {
-                id: true,
-                name: true,
-                avatar: true,
-                role: true,
-              }
-            }
+            sender: { select: { id: true, name: true, avatar: true, role: true } },
           },
         },
       },
@@ -50,102 +46,153 @@ export async function GET(
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
 
-    // Check access - admin can see all, users can only see their own
-    if (session.user.role !== 'ADMIN' && ticket.userId !== session.user.id) {
+    if (session.user.role === 'ADMIN') {
+      const authRes = await requireAdmin();
+      if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    } else if (ticket.userId !== session.user.id) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     return NextResponse.json({ ticket });
-
   } catch (error) {
-    console.error('Fetch ticket error:', error);
+    console.error('[SupportDetail GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to fetch ticket' }, { status: 500 });
   }
 }
 
-// POST - Add message to ticket
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const { id } = await params;
     const body = await request.json();
-    const { content } = body;
-
-    if (!content) {
-      return NextResponse.json({ error: 'Message content required' }, { status: 400 });
+    const parsed = postMessageSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Message content required' },
+        { status: 400 }
+      );
     }
 
-    // Verify ticket exists and user has access
     const ticket = await prisma.supportTicket.findUnique({
       where: { id },
+      select: { id: true, userId: true, region: true, status: true, subject: true },
     });
 
     if (!ticket) {
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
 
-    if (session.user.role !== 'ADMIN' && ticket.userId !== session.user.id) {
+    const isAdmin = session.user.role === 'ADMIN';
+    if (isAdmin) {
+      const authRes = await requireAdmin();
+      if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    } else if (ticket.userId !== session.user.id) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const isAdmin = session.user.role === 'ADMIN';
+    if (ticket.status === 'CLOSED') {
+      return NextResponse.json(
+        { error: 'Cannot reply to a closed ticket. Reopen it first.' },
+        { status: 400 }
+      );
+    }
 
-    // Create message and update ticket status
-    const message = await prisma.ticketMessage.create({
-      data: {
-        ticketId: id,
-        senderId: session.user.id,
-        content,
-        isFromAdmin: isAdmin,
-      },
-    });
+    // Create message WITH sender relation (prevents React crash on msg.sender.name!) and update ticket atomically
+    const message = await prisma.$transaction(async (tx) => {
+      const created = await tx.ticketMessage.create({
+        data: {
+          ticketId: id,
+          senderId: session.user.id,
+          content: parsed.data.content,
+          isFromAdmin: isAdmin,
+        },
+        include: {
+          sender: { select: { id: true, name: true, avatar: true, role: true } },
+        },
+      });
 
-    // Update ticket status based on who replied
-    await prisma.supportTicket.update({
-      where: { id },
-      data: {
-        status: isAdmin ? 'WAITING_CUSTOMER' : 'OPEN',
-        updatedAt: new Date(),
-      },
+      await tx.supportTicket.update({
+        where: { id },
+        data: {
+          status: isAdmin ? TicketStatus.WAITING_CUSTOMER : TicketStatus.IN_PROGRESS,
+          updatedAt: new Date(),
+        },
+      });
+
+      if (isAdmin) {
+        await tx.notification.create({
+          data: {
+            userId: ticket.userId,
+            type: 'SYSTEM',
+            title: 'New Support Reply',
+            message: `Support replied to "${ticket.subject}".`,
+            region: ticket.region,
+            data: { ticketId: id, url: '/profile/support' },
+          },
+        });
+      }
+
+      return created;
     });
 
     return NextResponse.json({ success: true, message });
-
   } catch (error) {
-    console.error('Add message error:', error);
+    console.error('[SupportDetail POST] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to add message' }, { status: 500 });
   }
 }
 
-// PATCH - Update ticket status
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth();
-    
-    if (!session?.user?.id || session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
+    const { ctx } = authRes;
 
     const { id } = await params;
     const body = await request.json();
-    const { status, priority } = body;
+    const parsed = patchTicketSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid ticket update' },
+        { status: 400 }
+      );
+    }
 
-    const updateData: Record<string, unknown> = {};
-    if (status) updateData.status = status;
-    if (priority) updateData.priority = priority;
-    if (status === 'RESOLVED' || status === 'CLOSED') {
-      updateData.closedAt = new Date();
+    const existing = await prisma.supportTicket.findUnique({
+      where: { id },
+      select: { id: true, region: true, subject: true },
+    });
+    if (!existing) {
+      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+    }
+    if (!canAdminAccessCity(ctx, existing.region)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const { status, priority } = parsed.data;
+    const updateData: Prisma.SupportTicketUpdateInput = {};
+    if (status) {
+      updateData.status = status;
+      updateData.closedAt = status === 'RESOLVED' || status === 'CLOSED' ? new Date() : null;
+    }
+    if (priority) {
+      updateData.priority = priority;
     }
 
     const ticket = await prisma.supportTicket.update({
@@ -153,23 +200,29 @@ export async function PATCH(
       data: updateData,
     });
 
-    // Audit log for status changes
     if (status) {
-      const auditAction = status === 'RESOLVED' ? 'TICKET_RESOLVED' : status === 'CLOSED' ? 'TICKET_CLOSED' : 'TICKET_ASSIGNED';
+      const auditAction =
+        status === 'RESOLVED'
+          ? 'TICKET_RESOLVED'
+          : status === 'CLOSED'
+            ? 'TICKET_CLOSED'
+            : 'TICKET_ASSIGNED';
       await createAuditLog({
         action: auditAction,
-        adminId: session.user.id,
+        adminId: ctx.adminId,
         targetId: id,
         targetType: 'TICKET',
-        details: { newStatus: status, subject: ticket.subject },
-        ipAddress: getClientIP(request.headers),
+        details: { newStatus: status, priority: priority ?? ticket.priority, subject: ticket.subject },
+        ipAddress: getClientIP(request),
       });
     }
 
     return NextResponse.json({ success: true, ticket });
-
   } catch (error) {
-    console.error('Update ticket error:', error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+    }
+    console.error('[SupportDetail PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to update ticket' }, { status: 500 });
   }
 }

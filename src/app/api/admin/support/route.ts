@@ -1,58 +1,49 @@
-// Support Tickets API - List and manage support tickets
+// Support Tickets API - Admin list (jurisdiction-scoped) & authenticated creation
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma, TicketPriority, TicketStatus } from '@prisma/client';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireAdmin, buildScopedTicketWhere } from '@/lib/admin-auth';
+import { andWhere } from '@/lib/admin-jurisdiction';
 
-// GET - List support tickets
+const VALID_STATUSES = new Set<string>(Object.values(TicketStatus));
+
+const createTicketSchema = z.object({
+  subject: z.string().trim().min(3, 'Subject must be at least 3 characters').max(200),
+  message: z.string().trim().min(5, 'Message must be at least 5 characters').max(2000),
+  orderId: z.string().trim().optional(),
+  priority: z.nativeEnum(TicketPriority).optional(),
+});
+
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    
-    if (!session?.user?.id || session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
+    const { ctx } = authRes;
 
     const { searchParams } = new URL(request.url);
-    const status = searchParams.get('status') || undefined;
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '20');
+    const rawStatus = searchParams.get('status')?.trim();
+    const statusFilter: Prisma.SupportTicketWhereInput =
+      rawStatus && rawStatus !== 'ALL' && VALID_STATUSES.has(rawStatus)
+        ? { status: rawStatus as TicketStatus }
+        : {};
 
-    const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { adminJurisdiction: true }
-    });
+    const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
+    const rawLimit = Number.parseInt(searchParams.get('limit') || '20', 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 20;
 
-    const adminJurisdiction = user?.adminJurisdiction || [];
-    const allAdmins = await prisma.user.findMany({
-      where: { role: 'ADMIN' },
-      select: { adminJurisdiction: true }
-    });
-    const allCoveredRegions = Array.from(new Set(allAdmins.flatMap(a => a.adminJurisdiction)));
-
-    const regionFilter = adminJurisdiction.length > 0 ? {
-      OR: [
-        { region: { in: adminJurisdiction } },
-        { region: { notIn: allCoveredRegions } },
-        { region: null } // Also show tickets with no region set
-      ]
-    } : {};
-
-    const where = {
-      ...(status ? { status: status as 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED' } : {}),
-      ...regionFilter
-    };
+    const where = andWhere(statusFilter, buildScopedTicketWhere(ctx));
 
     const [tickets, total] = await Promise.all([
       prisma.supportTicket.findMany({
         where,
         include: {
           user: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              avatar: true,
-            },
+            select: { id: true, name: true, email: true, avatar: true },
           },
           messages: {
             orderBy: { createdAt: 'desc' },
@@ -72,55 +63,83 @@ export async function GET(request: NextRequest) {
         page,
         limit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     });
-
   } catch (error) {
-    console.error('Fetch tickets error:', error);
+    console.error('[AdminSupport GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to fetch tickets' }, { status: 500 });
   }
 }
 
-// POST - Create new ticket (for users)
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await request.json();
-    const { subject, message, priority } = body;
-
-    if (!subject || !message) {
-      return NextResponse.json({ error: 'Subject and message required' }, { status: 400 });
+    const parsed = createTicketSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid ticket data' },
+        { status: 400 }
+      );
     }
+
+    let verifiedOrderId: string | undefined;
+    if (parsed.data.orderId) {
+      const order = await prisma.order.findFirst({
+        where: { id: parsed.data.orderId, customerId: session.user.id },
+        select: { id: true },
+      });
+      if (!order) {
+        return NextResponse.json({ error: 'Order not found on your account' }, { status: 400 });
+      }
+      verifiedOrderId = order.id;
+    }
+
+    const address = await prisma.address.findFirst({
+      where: { userId: session.user.id, isActive: true },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+      select: { city: true },
+    });
+
+    // Only admins can explicitly override ticket priority above MEDIUM
+    const effectivePriority =
+      session.user.role === 'ADMIN' && parsed.data.priority
+        ? parsed.data.priority
+        : TicketPriority.MEDIUM;
 
     const ticket = await prisma.supportTicket.create({
       data: {
         userId: session.user.id,
-        subject,
-        priority: priority || 'MEDIUM',
-        status: 'OPEN',
+        subject: parsed.data.subject,
+        priority: effectivePriority,
+        status: TicketStatus.OPEN,
+        orderId: verifiedOrderId,
+        region: address?.city ?? null,
         messages: {
           create: {
             senderId: session.user.id,
-            content: message,
-            isFromAdmin: false,
+            content: parsed.data.message,
+            isFromAdmin: session.user.role === 'ADMIN',
           },
         },
       },
       include: {
-        messages: true,
+        messages: {
+          include: {
+            sender: { select: { id: true, name: true, avatar: true, role: true } },
+          },
+        },
       },
     });
 
-    return NextResponse.json({ success: true, ticket });
-
+    return NextResponse.json({ success: true, ticket }, { status: 201 });
   } catch (error) {
-    console.error('Create ticket error:', error);
+    console.error('[AdminSupport POST] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to create ticket' }, { status: 500 });
   }
 }

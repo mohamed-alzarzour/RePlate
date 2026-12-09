@@ -1,47 +1,54 @@
 // API Route: POST /api/coupons/validate - Validate a coupon code at checkout
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { z } from 'zod';
+import { checkRateLimit, getClientIdentifier } from '@/lib/rate-limit';
 
 const validateCouponSchema = z.object({
-  code: z.string().min(1, 'Coupon code is required'),
+  code: z.string().trim().min(1, 'Coupon code is required').max(32),
   subtotal: z.number().positive('Subtotal must be positive'),
 });
 
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const ip = getClientIdentifier(request, session.user.id);
+    const rl = await checkRateLimit({
+      key: `coupon:validate:${session.user.id}:${ip}`,
+      limit: 15,
+      windowMs: 60_000,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { valid: false, error: 'Too many coupon attempts. Please wait a minute.' },
+        { status: 429 }
+      );
+    }
+
     const body = await request.json();
     const validated = validateCouponSchema.safeParse(body);
-
     if (!validated.success) {
       return NextResponse.json(
-        { error: validated.error.issues[0]?.message || 'Invalid input' },
+        { valid: false, error: validated.error.issues[0]?.message || 'Invalid input' },
         { status: 400 }
       );
     }
 
     const { code, subtotal } = validated.data;
 
-    // Find coupon by code
     const coupon = await prisma.coupon.findUnique({
       where: { code: code.toUpperCase() },
     });
 
     if (!coupon) {
-      return NextResponse.json(
-        { valid: false, error: 'Invalid coupon code' },
-        { status: 400 }
-      );
+      return NextResponse.json({ valid: false, error: 'Invalid coupon code' }, { status: 400 });
     }
 
-    // Check if coupon is active
     if (!coupon.isActive) {
       return NextResponse.json(
         { valid: false, error: 'This coupon is no longer active' },
@@ -49,15 +56,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check expiration date
     if (new Date() > coupon.expirationDate) {
-      return NextResponse.json(
-        { valid: false, error: 'This coupon has expired' },
-        { status: 400 }
-      );
+      return NextResponse.json({ valid: false, error: 'This coupon has expired' }, { status: 400 });
     }
 
-    // Check usage limit
     if (coupon.usageLimit !== null && coupon.usedCount >= coupon.usageLimit) {
       return NextResponse.json(
         { valid: false, error: 'This coupon has reached its usage limit' },
@@ -65,28 +67,34 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check minimum order amount
+    // Check per-user redemption limit
+    const userUses = await prisma.couponUsage.count({
+      where: { couponId: coupon.id, userId: session.user.id },
+    });
+    if (userUses >= coupon.maxUsesPerUser) {
+      return NextResponse.json(
+        { valid: false, error: 'You have already used this coupon' },
+        { status: 400 }
+      );
+    }
+
     if (coupon.minOrderAmount !== null && subtotal < coupon.minOrderAmount) {
       return NextResponse.json(
-        { 
-          valid: false, 
-          error: `Minimum order amount of ₺${coupon.minOrderAmount.toFixed(2)} required` 
+        {
+          valid: false,
+          error: `Minimum order amount of ₺${coupon.minOrderAmount.toFixed(2)} required`,
         },
         { status: 400 }
       );
     }
 
-    // Calculate discount
-    let discount: number;
-    if (coupon.discountType === 'PERCENT') {
-      discount = subtotal * (coupon.value / 100);
-    } else {
-      // FIXED amount
-      discount = Math.min(coupon.value, subtotal); // Don't exceed subtotal
-    }
+    const rawDiscount =
+      coupon.discountType === 'PERCENT'
+        ? subtotal * (coupon.value / 100)
+        : Math.min(coupon.value, subtotal);
 
-    // Calculate new total
-    const newTotal = Math.max(0, subtotal - discount);
+    const discount = Math.round(rawDiscount * 100) / 100;
+    const newTotal = Math.max(0, Math.round((subtotal - discount) * 100) / 100);
 
     return NextResponse.json({
       valid: true,
@@ -96,17 +104,16 @@ export async function POST(request: NextRequest) {
         discountType: coupon.discountType,
         value: coupon.value,
       },
-      discount: Math.round(discount * 100) / 100,
+      discount,
       originalTotal: subtotal,
-      newTotal: Math.round(newTotal * 100) / 100,
-      savings: `${coupon.discountType === 'PERCENT' ? coupon.value + '%' : '₺' + coupon.value.toFixed(2)} off`,
+      newTotal,
+      savings:
+        coupon.discountType === 'PERCENT'
+          ? `${coupon.value}% off`
+          : `₺${coupon.value.toFixed(2)} off`,
     });
-
   } catch (error) {
-    console.error('Coupon validation error:', error);
-    return NextResponse.json(
-      { error: 'Failed to validate coupon' },
-      { status: 500 }
-    );
+    console.error('[CouponValidate] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to validate coupon' }, { status: 500 });
   }
 }

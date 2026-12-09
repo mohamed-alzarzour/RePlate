@@ -1,38 +1,44 @@
-// Admin Audit Logs API - List audit logs (ReadOnly)
+// Admin Audit Logs API - Read-only paginated viewer
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireAdmin } from '@/lib/admin-auth';
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    
-    // Only SUPER_ADMIN/ADMIN can view audit logs
-    if (!session?.user?.id || session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
 
     const { searchParams } = new URL(request.url);
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '50');
-    const action = searchParams.get('action') || undefined;
-    const targetType = searchParams.get('targetType') || undefined;
+    const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
+    const rawLimit = Number.parseInt(searchParams.get('limit') || '50', 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 50;
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const where: any = {};
+    const action = searchParams.get('action')?.trim() || undefined;
+    const targetType = searchParams.get('targetType')?.trim() || undefined;
+    const q = searchParams.get('q')?.trim() || undefined;
+
+    const where: Prisma.AuditLogWhereInput = {};
     if (action) where.action = action;
     if (targetType) where.targetType = targetType;
+    if (q) {
+      where.OR = [
+        { action: { contains: q, mode: 'insensitive' } },
+        { targetId: { contains: q, mode: 'insensitive' } },
+        { admin: { name: { contains: q, mode: 'insensitive' } } },
+        { admin: { email: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
     const [logs, total] = await Promise.all([
       prisma.auditLog.findMany({
         where,
         include: {
           admin: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-            },
+            select: { id: true, name: true, email: true },
           },
         },
         orderBy: { createdAt: 'desc' },
@@ -48,12 +54,11 @@ export async function GET(request: NextRequest) {
         page,
         limit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     });
-
   } catch (error) {
-    console.error('Fetch audit logs error:', error);
+    console.error('[AuditLogs GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to fetch audit logs' }, { status: 500 });
   }
 }

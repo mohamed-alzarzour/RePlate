@@ -1,30 +1,39 @@
-// Order Detail API - Get order by ID for tracking
+// Order Detail API - Get or update a specific order (strictly authenticated & authorized)
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { OrderStatus } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { canAccessRegion } from '@/lib/admin-jurisdiction';
 
 interface RouteParams {
   params: Promise<{ orderId: string }>;
 }
 
-export async function GET(request: NextRequest, { params }: RouteParams) {
+export async function GET(_request: NextRequest, { params }: RouteParams) {
   try {
-    const { orderId } = await params;
     const session = await auth();
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
 
+    const { orderId } = await params;
     if (!orderId) {
       return NextResponse.json({ error: 'Order ID required' }, { status: 400 });
     }
 
-    // Fetch order with related data
-    const order = await prisma.order.findUnique({
-      where: { id: orderId },
+    const order = await prisma.order.findFirst({
+      where: {
+        OR: [{ id: orderId }, { orderNumber: orderId }],
+      },
       include: {
         restaurant: {
           select: {
             id: true,
             name: true,
+            ownerId: true,
             address: true,
+            city: true,
             latitude: true,
             longitude: true,
             phone: true,
@@ -37,18 +46,37 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
             email: true,
           },
         },
+        courier: {
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            courierProfile: {
+              select: {
+                vehicleType: true,
+                currentLatitude: true,
+                currentLongitude: true,
+                rating: true,
+              },
+            },
+          },
+        },
         items: {
           select: {
             id: true,
+            menuItemId: true,
+            nightlyRescueItemId: true,
             name: true,
             quantity: true,
             unitPrice: true,
             totalPrice: true,
+            selectedOptions: true,
+            specialInstructions: true,
           },
         },
         statusHistory: {
           orderBy: { createdAt: 'desc' },
-          take: 10,
+          take: 15,
         },
       },
     });
@@ -57,21 +85,24 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    // Authorization: User can only view their own orders (unless admin)
-    if (session?.user?.role !== 'ADMIN') {
-      if (order.customerId !== session?.user?.id) {
-        // Allow access if it's a restaurant owner viewing their restaurant's order
-        const restaurant = await prisma.restaurant.findFirst({
-          where: { id: order.restaurantId, ownerId: session?.user?.id },
-        });
-        
-        if (!restaurant) {
-          return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
-        }
-      }
+    // Strict RBAC & ownership check
+    const isCustomer = order.customerId === session.user.id;
+    const isRestaurantOwner = order.restaurant.ownerId === session.user.id;
+    const isAssignedCourier = order.courierId === session.user.id;
+
+    let isAuthorizedAdmin = false;
+    if (session.user.role === 'ADMIN') {
+      const adminUser = await prisma.user.findUnique({
+        where: { id: session.user.id },
+        select: { adminJurisdiction: true },
+      });
+      isAuthorizedAdmin = canAccessRegion(adminUser?.adminJurisdiction, order.restaurant.city);
     }
 
-    // Return order with tracking info
+    if (!isCustomer && !isRestaurantOwner && !isAssignedCourier && !isAuthorizedAdmin) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
     return NextResponse.json({
       order: {
         id: order.id,
@@ -79,130 +110,176 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         status: order.status,
         paymentStatus: order.paymentStatus,
         paymentMethod: order.paymentMethod,
-        
-        // Financial
         subtotal: order.subtotal,
         deliveryFee: order.deliveryFee,
         serviceFee: order.serviceFee,
         tax: order.tax,
+        tip: order.tip,
+        discount: order.discount,
+        couponCode: order.couponCode,
         total: order.total,
         currency: order.currency,
-        
-        // Delivery
         deliveryType: order.deliveryType,
         deliveryAddress: order.deliveryAddress,
+        deliveryApartment: order.deliveryApartment,
+        deliveryCity: order.deliveryCity,
         deliveryLatitude: order.deliveryLatitude,
         deliveryLongitude: order.deliveryLongitude,
         deliveryInstructions: order.deliveryInstructions,
-        
-        // Timing
         estimatedPrepTime: order.estimatedPrepTime,
         estimatedDeliveryTime: order.estimatedDeliveryTime,
         actualPickupTime: order.actualPickupTime,
         actualDeliveryTime: order.actualDeliveryTime,
-        
-        // Flags
+        cancellationReason: order.cancellationReason,
+        cancelledAt: order.cancelledAt,
         isRescueOrder: order.isRescueOrder,
-        
-        // Timestamps
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
-        
-        // Relations
-        restaurant: order.restaurant,
+        restaurant: {
+          id: order.restaurant.id,
+          name: order.restaurant.name,
+          address: order.restaurant.address,
+          city: order.restaurant.city,
+          latitude: order.restaurant.latitude,
+          longitude: order.restaurant.longitude,
+          phone: order.restaurant.phone,
+        },
         customer: order.customer,
+        courier: order.courier
+          ? {
+              id: order.courier.id,
+              name: order.courier.name,
+              phone: order.courier.phone,
+              vehicleType: order.courier.courierProfile?.vehicleType ?? null,
+              latitude: order.courier.courierProfile?.currentLatitude ?? null,
+              longitude: order.courier.courierProfile?.currentLongitude ?? null,
+              rating: order.courier.courierProfile?.rating ?? 5.0,
+            }
+          : null,
         items: order.items,
         statusHistory: order.statusHistory,
       },
     });
-
   } catch (error) {
-    console.error('Get order error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch order' },
-      { status: 500 }
-    );
+    console.error('[Orders GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch order' }, { status: 500 });
   }
 }
 
-// Update order status (for restaurant/courier)
-import { z } from 'zod';
-import { OrderStatus } from '@prisma/client';
-
 const updateOrderSchema = z.object({
   status: z.nativeEnum(OrderStatus),
-  note: z.string().optional(),
+  note: z.string().trim().max(500).optional(),
 });
+
+const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  PENDING: ['CONFIRMED', 'CANCELLED'],
+  CONFIRMED: ['PREPARING', 'CANCELLED'],
+  PREPARING: ['READY_FOR_PICKUP', 'CANCELLED'],
+  READY_FOR_PICKUP: ['PICKED_UP', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED'],
+  PICKED_UP: ['ON_THE_WAY', 'DELIVERED'],
+  ON_THE_WAY: ['DELIVERED'],
+  DELIVERED: ['REFUNDED'],
+  CANCELLED: ['REFUNDED'],
+  REFUNDED: [],
+};
 
 export async function PATCH(request: NextRequest, { params }: RouteParams) {
   try {
-    const { orderId } = await params;
     const session = await auth();
-
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const { orderId } = await params;
     const body = await request.json();
-    
-    // Validate with Zod
     const validation = updateOrderSchema.safeParse(body);
-    
+
     if (!validation.success) {
-      return NextResponse.json({ 
-        error: 'Invalid input',
-        details: validation.error.flatten().fieldErrors,
-      }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Invalid input', details: validation.error.flatten().fieldErrors },
+        { status: 400 }
+      );
     }
 
     const { status, note } = validation.data;
 
-    // Verify order exists
     const order = await prisma.order.findUnique({
       where: { id: orderId },
-      include: { restaurant: true },
+      include: { restaurant: { select: { ownerId: true, city: true, name: true } } },
     });
 
     if (!order) {
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    // Authorization check
-    const isAdmin = session.user.role === 'ADMIN';
-    const isRestaurantOwner = order.restaurant.ownerId === session.user.id;
-
-    if (!isAdmin && !isRestaurantOwner) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    let isAuthorizedAdmin = false;
+    if (session.user.role === 'ADMIN') {
+      const adminUser = await prisma.user.findUnique({
+        where: { id: session.user.id },
+        select: { adminJurisdiction: true },
+      });
+      isAuthorizedAdmin = canAccessRegion(adminUser?.adminJurisdiction, order.restaurant.city);
     }
 
-    // Update order status
-    const updatedOrder = await prisma.order.update({
-      where: { id: orderId },
-      data: {
-        status,
-        // Set timing fields based on status
-        ...(status === 'PICKED_UP' && { actualPickupTime: new Date() }),
-        ...(status === 'DELIVERED' && { actualDeliveryTime: new Date() }),
-        statusHistory: {
-          create: {
-            status,
-            note: note || `Status updated to ${status}`,
-            changedBy: session.user.id,
+    const isRestaurantOwner = order.restaurant.ownerId === session.user.id;
+    const isAssignedCourier = order.courierId === session.user.id;
+
+    if (!isAuthorizedAdmin && !isRestaurantOwner && !isAssignedCourier) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    // Only admins can mark an order REFUNDED
+    if (status === 'REFUNDED' && !isAuthorizedAdmin) {
+      return NextResponse.json({ error: 'Only administrators can mark orders refunded' }, { status: 403 });
+    }
+
+    // Enforce order status state machine
+    if (order.status !== status && !ALLOWED_TRANSITIONS[order.status].includes(status)) {
+      return NextResponse.json(
+        { error: `Invalid transition from ${order.status} to ${status}` },
+        { status: 400 }
+      );
+    }
+
+    const updatedOrder = await prisma.$transaction(async (tx) => {
+      const updated = await tx.order.update({
+        where: { id: orderId },
+        data: {
+          status,
+          ...(status === 'PICKED_UP' && { actualPickupTime: new Date() }),
+          ...(status === 'DELIVERED' && { actualDeliveryTime: new Date() }),
+          ...(status === 'CANCELLED' && {
+            cancelledAt: new Date(),
+            cancelledBy: session.user.id,
+            cancellationReason: note || 'Cancelled',
+          }),
+          statusHistory: {
+            create: {
+              status,
+              note: note || `Status updated to ${status}`,
+              changedBy: session.user.id,
+            },
           },
         },
-      },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: order.customerId,
+          type: 'ORDER_UPDATE',
+          title: `Order ${order.orderNumber} updated`,
+          message: `${order.restaurant.name}: Your order is now ${status.replace(/_/g, ' ').toLowerCase()}.`,
+          region: order.restaurant.city,
+          data: { orderId: order.id, status, url: `/tracking/${order.id}` },
+        },
+      });
+
+      return updated;
     });
 
-    return NextResponse.json({
-      success: true,
-      order: updatedOrder,
-    });
-
+    return NextResponse.json({ success: true, order: updatedOrder });
   } catch (error) {
-    console.error('Update order error:', error);
-    return NextResponse.json(
-      { error: 'Failed to update order' },
-      { status: 500 }
-    );
+    console.error('[Orders PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to update order' }, { status: 500 });
   }
 }

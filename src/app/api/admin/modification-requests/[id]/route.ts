@@ -1,157 +1,354 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
+import { revalidateTag } from 'next/cache';
+import { DayOfWeek, Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
+import { createAuditLog, getClientIP } from '@/lib/auditLog';
+
+const modRequestActionSchema = z.object({
+  action: z.enum(['CLAIM', 'APPROVE', 'REJECT', 'REQUEST_CHANGES']),
+  note: z.string().trim().max(1000).optional(),
+  adminNote: z.string().trim().max(1000).optional(), // Backwards compat alias
+});
+
+const DAY_MAP: Record<string, DayOfWeek> = {
+  Monday: 'MONDAY',
+  Tuesday: 'TUESDAY',
+  Wednesday: 'WEDNESDAY',
+  Thursday: 'THURSDAY',
+  Friday: 'FRIDAY',
+  Saturday: 'SATURDAY',
+  Sunday: 'SUNDAY',
+  MONDAY: 'MONDAY',
+  TUESDAY: 'TUESDAY',
+  WEDNESDAY: 'WEDNESDAY',
+  THURSDAY: 'THURSDAY',
+  FRIDAY: 'FRIDAY',
+  SATURDAY: 'SATURDAY',
+  SUNDAY: 'SUNDAY',
+};
+
+/**
+ * Extract ONLY whitelisted safe Restaurant columns from modification request JSON.
+ * Properly flattens nested `address: { street, buildingNo, floor, suite, city, state, zipCode }`
+ * so approving an INFO_UPDATE never crashes Prisma or permits mass assignment.
+ */
+function buildWhitelistedRestaurantUpdate(
+  raw: Record<string, unknown>
+): Prisma.RestaurantUpdateInput {
+  const update: Prisma.RestaurantUpdateInput = {};
+
+  if (typeof raw.name === 'string' && raw.name.trim()) update.name = raw.name.trim();
+  if (typeof raw.description === 'string') update.description = raw.description.trim();
+  if (typeof raw.phone === 'string') update.phone = raw.phone.trim();
+  if (typeof raw.email === 'string') update.email = raw.email.trim();
+  if (typeof raw.website === 'string') update.website = raw.website.trim();
+  if (typeof raw.priceRange === 'string') update.priceRange = raw.priceRange;
+  if (typeof raw.coverImage === 'string' || raw.coverImage === null) update.coverImage = raw.coverImage;
+  if (typeof raw.themeColor === 'string' || raw.themeColor === null) update.themeColor = raw.themeColor;
+  if (typeof raw.capacity === 'number' && Number.isInteger(raw.capacity) && raw.capacity >= 0) {
+    update.capacity = raw.capacity;
+  }
+  if (typeof raw.latitude === 'number' && raw.latitude >= -90 && raw.latitude <= 90) {
+    update.latitude = raw.latitude;
+  }
+  if (typeof raw.longitude === 'number' && raw.longitude >= -180 && raw.longitude <= 180) {
+    update.longitude = raw.longitude;
+  }
+  if (Array.isArray(raw.paymentMethods)) {
+    update.paymentMethods = raw.paymentMethods.filter((v): v is string => typeof v === 'string');
+  }
+  if (Array.isArray(raw.amenities)) {
+    update.amenities = raw.amenities.filter((v): v is string => typeof v === 'string');
+  }
+  if (Array.isArray(raw.enabledCategories)) {
+    update.enabledCategories = raw.enabledCategories.filter((v): v is string => typeof v === 'string');
+  }
+
+  // Handle flattened OR nested address object safely
+  if (typeof raw.address === 'string' && raw.address.trim()) {
+    update.address = raw.address.trim();
+  } else if (raw.address && typeof raw.address === 'object' && !Array.isArray(raw.address)) {
+    const addr = raw.address as Record<string, unknown>;
+    if (typeof addr.street === 'string' && addr.street.trim()) update.address = addr.street.trim();
+    if (typeof addr.buildingNo === 'string') update.buildingNo = addr.buildingNo.trim();
+    if (typeof addr.floor === 'string') update.floor = addr.floor.trim();
+    if (typeof addr.suite === 'string') update.suite = addr.suite.trim();
+    if (typeof addr.city === 'string' && addr.city.trim()) update.city = addr.city.trim();
+    if (typeof addr.state === 'string') update.state = addr.state.trim();
+    if (typeof addr.zipCode === 'string') update.zipCode = addr.zipCode.trim();
+  }
+
+  if (typeof raw.buildingNo === 'string') update.buildingNo = raw.buildingNo.trim();
+  if (typeof raw.floor === 'string') update.floor = raw.floor.trim();
+  if (typeof raw.suite === 'string') update.suite = raw.suite.trim();
+  if (typeof raw.city === 'string' && raw.city.trim()) update.city = raw.city.trim();
+  if (typeof raw.state === 'string') update.state = raw.state.trim();
+  if (typeof raw.zipCode === 'string') update.zipCode = raw.zipCode.trim();
+
+  return update;
+}
+
+function buildWhitelistedMenuUpdate(raw: Record<string, unknown>): Prisma.MenuItemUpdateInput {
+  const update: Prisma.MenuItemUpdateInput = {
+    approvalStatus: 'APPROVED',
+    isVisible: true,
+  };
+  if (typeof raw.name === 'string' && raw.name.trim()) update.name = raw.name.trim();
+  if (typeof raw.description === 'string') update.description = raw.description.trim();
+  if (typeof raw.price === 'number' && raw.price > 0) update.price = raw.price;
+  if (typeof raw.category === 'string' && raw.category.trim()) update.category = raw.category.trim();
+  if (typeof raw.imageUrl === 'string' || raw.imageUrl === null) update.imageUrl = raw.imageUrl;
+  if (typeof raw.isAvailable === 'boolean') update.isAvailable = raw.isAvailable;
+  if (typeof raw.ingredients === 'string' || raw.ingredients === null) update.ingredients = raw.ingredients;
+  if (typeof raw.maxDailyQuantity === 'number' || raw.maxDailyQuantity === null) {
+    update.maxDailyQuantity = raw.maxDailyQuantity;
+  }
+  return update;
+}
 
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth();
-    if (session?.user?.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const { ctx } = authRes;
+
+    const body = await request.json();
+    const parsed = modRequestActionSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid action payload' },
+        { status: 400 }
+      );
     }
 
-    const { action, note } = await request.json(); // 'APPROVE', 'REJECT', 'REQUEST_CHANGES'
+    const { action } = parsed.data;
+    const note = parsed.data.note ?? parsed.data.adminNote;
     const { id: requestId } = await params;
 
     const modRequest = await prisma.modificationRequest.findUnique({
       where: { id: requestId },
+      include: {
+        restaurant: { select: { id: true, name: true, ownerId: true, city: true } },
+      },
     });
 
-    if (!modRequest) return NextResponse.json({ error: 'Request not found' }, { status: 404 });
-    
-    // Allow processing if status is PENDING or CHANGES_REQUESTED (admin might approve after requesting changes without user resubmitting? maybe not typical but ok)
-    if (modRequest.status === 'APPROVED' || modRequest.status === 'REJECTED') {
-         return NextResponse.json({ error: 'Request already processed' }, { status: 400 });
+    if (!modRequest) {
+      return NextResponse.json({ error: 'Request not found' }, { status: 404 });
     }
+
+    if (!canAdminAccessCity(ctx, modRequest.targetCity || modRequest.restaurant.city)) {
+      return NextResponse.json(
+        { error: 'Modification request is outside your jurisdiction' },
+        { status: 403 }
+      );
+    }
+
+    if (modRequest.status === 'APPROVED' || modRequest.status === 'REJECTED') {
+      return NextResponse.json({ error: 'Request already processed' }, { status: 400 });
+    }
+
+    // Prevent hijacking requests already claimed by a different admin (unless global admin)
+    if (
+      modRequest.assignedAdminId &&
+      modRequest.assignedAdminId !== ctx.adminId &&
+      !ctx.isGlobal
+    ) {
+      return NextResponse.json(
+        { error: 'This request is currently claimed by another administrator' },
+        { status: 409 }
+      );
+    }
+
+    const clientIp = getClientIP(request);
 
     if (action === 'CLAIM') {
       await prisma.modificationRequest.update({
         where: { id: requestId },
-        data: { assignedAdminId: session.user.id }
+        data: { assignedAdminId: ctx.adminId },
       });
       return NextResponse.json({ success: true, status: 'CLAIMED' });
     }
 
     if (action === 'REJECT') {
-      if (!note) return NextResponse.json({ error: 'Reason is required for rejection' }, { status: 400 });
-      await prisma.modificationRequest.update({
-        where: { id: requestId },
-        data: { status: 'REJECTED', adminNote: note }
-      });
-      
-      if (modRequest.type === 'NEW_MENU_ITEM' && modRequest.relatedMenuItemId) {
-          await prisma.menuItem.update({
-              where: { id: modRequest.relatedMenuItemId },
-              data: { approvalStatus: 'REJECTED' }
-          });
+      if (!note) {
+        return NextResponse.json({ error: 'Reason is required for rejection' }, { status: 400 });
       }
-      
-      await prisma.auditLog.create({
+
+      await prisma.$transaction(async (tx) => {
+        await tx.modificationRequest.update({
+          where: { id: requestId },
+          data: { status: 'REJECTED', adminNote: note, assignedAdminId: ctx.adminId },
+        });
+
+        if (modRequest.type === 'NEW_MENU_ITEM' && modRequest.relatedMenuItemId) {
+          await tx.menuItem.update({
+            where: { id: modRequest.relatedMenuItemId },
+            data: { approvalStatus: 'REJECTED', isVisible: false },
+          });
+        }
+
+        await tx.notification.create({
           data: {
-              action: 'request.rejected',
-              adminId: session.user.id,
-              targetId: requestId,
-              targetType: 'ModificationRequest',
-              details: { reason: note, type: modRequest.type },
-              ipAddress: request.headers.get('x-forwarded-for') || 'unknown'
-          }
+            userId: modRequest.restaurant.ownerId,
+            type: 'SYSTEM',
+            title: 'Modification Request Rejected',
+            message: `Your ${modRequest.type.replace(/_/g, ' ').toLowerCase()} request for ${modRequest.restaurant.name} was rejected: ${note}`,
+            region: modRequest.restaurant.city,
+            data: { requestId, url: '/restaurant/dashboard?tab=settings' },
+          },
+        });
       });
-      
+
+      await createAuditLog({
+        action: 'MOD_REQUEST_REJECTED',
+        adminId: ctx.adminId,
+        targetId: requestId,
+        targetType: 'MOD_REQUEST',
+        details: { reason: note, type: modRequest.type, restaurantId: modRequest.restaurantId },
+        ipAddress: clientIp,
+      });
+
       return NextResponse.json({ success: true, status: 'REJECTED' });
     }
 
     if (action === 'REQUEST_CHANGES') {
-       if (!note) return NextResponse.json({ error: 'Feedback is required to request changes' }, { status: 400 });
-       await prisma.modificationRequest.update({
-        where: { id: requestId },
-        data: { status: 'CHANGES_REQUESTED', adminNote: note }
-      });
+      if (!note) {
+        return NextResponse.json({ error: 'Feedback is required to request changes' }, { status: 400 });
+      }
 
-      await prisma.auditLog.create({
+      await prisma.$transaction(async (tx) => {
+        await tx.modificationRequest.update({
+          where: { id: requestId },
+          data: { status: 'CHANGES_REQUESTED', adminNote: note, assignedAdminId: ctx.adminId },
+        });
+
+        await tx.notification.create({
           data: {
-              action: 'request.changes_requested',
-              adminId: session.user.id,
-              targetId: requestId,
-              targetType: 'ModificationRequest',
-              details: { feedback: note, type: modRequest.type },
-              ipAddress: request.headers.get('x-forwarded-for') || 'unknown'
-          }
+            userId: modRequest.restaurant.ownerId,
+            type: 'SYSTEM',
+            title: 'Changes Requested on Submission',
+            message: `Admin requested changes for ${modRequest.restaurant.name}: ${note}`,
+            region: modRequest.restaurant.city,
+            data: { requestId, url: '/restaurant/dashboard?tab=settings' },
+          },
+        });
       });
 
-      return NextResponse.json({ success: true, status: 'CHANGES_REQUESTED' }); 
+      await createAuditLog({
+        action: 'MOD_REQUEST_CHANGES_REQUESTED',
+        adminId: ctx.adminId,
+        targetId: requestId,
+        targetType: 'MOD_REQUEST',
+        details: { feedback: note, type: modRequest.type, restaurantId: modRequest.restaurantId },
+        ipAddress: clientIp,
+      });
+
+      return NextResponse.json({ success: true, status: 'CHANGES_REQUESTED' });
     }
 
-    if (action === 'APPROVE') {
-      const data = modRequest.data as any; // Cast JSON
-      
-      // INFO_UPDATE
+    // APPROVE — all updates run inside a single atomic transaction
+    const rawData =
+      modRequest.data && typeof modRequest.data === 'object' && !Array.isArray(modRequest.data)
+        ? (modRequest.data as Record<string, unknown>)
+        : {};
+
+    await prisma.$transaction(async (tx) => {
       if (modRequest.type === 'INFO_UPDATE') {
-        const hours = data.operatingHours;
-        const mainData = { ...data };
-        delete mainData.operatingHours;
-        
-        // Update main fields
-        if (Object.keys(mainData).length > 0) {
-            await prisma.restaurant.update({
-                where: { id: modRequest.restaurantId },
-                data: mainData
-            });
-        }
-
-        // Update hours
-        if (hours && Array.isArray(hours)) {
-             const dayMapping: Record<string, string> = {
-                'Monday': 'MONDAY', 'Tuesday': 'TUESDAY', 'Wednesday': 'WEDNESDAY',
-                'Thursday': 'THURSDAY', 'Friday': 'FRIDAY', 'Saturday': 'SATURDAY', 'Sunday': 'SUNDAY',
-              };
-        
-              for (const h of hours) {
-                const dayOfWeek = dayMapping[h.day] || h.day.toUpperCase();
-                await prisma.operatingHours.upsert({
-                  where: { restaurantId_dayOfWeek: { restaurantId: modRequest.restaurantId, dayOfWeek: dayOfWeek as any } },
-                  update: { openTime: h.openTime, closeTime: h.closeTime, isClosed: h.isClosed },
-                  create: { restaurantId: modRequest.restaurantId, dayOfWeek: dayOfWeek as any, openTime: h.openTime, closeTime: h.closeTime, isClosed: h.isClosed },
-                });
-              }
-        }
-      }
-      
-      // NEW_MENU_ITEM or MENU_UPDATE
-      if (modRequest.type === 'NEW_MENU_ITEM' && modRequest.relatedMenuItemId) {
-          await prisma.menuItem.update({
-              where: { id: modRequest.relatedMenuItemId },
-              data: {
-                  approvalStatus: 'APPROVED',
-                  isVisible: true
-              }
+        const restaurantUpdate = buildWhitelistedRestaurantUpdate(rawData);
+        if (Object.keys(restaurantUpdate).length > 0) {
+          await tx.restaurant.update({
+            where: { id: modRequest.restaurantId },
+            data: restaurantUpdate,
           });
+        }
+
+        const hours = rawData.operatingHours;
+        if (Array.isArray(hours)) {
+          for (const entry of hours) {
+            if (!entry || typeof entry !== 'object') continue;
+            const h = entry as Record<string, unknown>;
+            const dayKey = String(h.dayOfWeek ?? h.day ?? '');
+            const dayOfWeek = DAY_MAP[dayKey];
+            if (!dayOfWeek) continue;
+
+            const openTime = typeof h.openTime === 'string' ? h.openTime : '09:00';
+            const closeTime = typeof h.closeTime === 'string' ? h.closeTime : '22:00';
+            const isClosed = Boolean(h.isClosed);
+
+            await tx.operatingHours.upsert({
+              where: {
+                restaurantId_dayOfWeek: {
+                  restaurantId: modRequest.restaurantId,
+                  dayOfWeek,
+                },
+              },
+              update: { openTime, closeTime, isClosed },
+              create: {
+                restaurantId: modRequest.restaurantId,
+                dayOfWeek,
+                openTime,
+                closeTime,
+                isClosed,
+              },
+            });
+          }
+        }
+      } else if (modRequest.type === 'NEW_MENU_ITEM' && modRequest.relatedMenuItemId) {
+        await tx.menuItem.update({
+          where: { id: modRequest.relatedMenuItemId },
+          data: { approvalStatus: 'APPROVED', isVisible: true },
+        });
+      } else if (modRequest.type === 'MENU_UPDATE' && modRequest.relatedMenuItemId) {
+        await tx.menuItem.update({
+          where: { id: modRequest.relatedMenuItemId },
+          data: buildWhitelistedMenuUpdate(rawData),
+        });
       }
 
-      await prisma.modificationRequest.update({
+      await tx.modificationRequest.update({
         where: { id: requestId },
-        data: { status: 'APPROVED', adminNote: note || undefined }
+        data: {
+          status: 'APPROVED',
+          adminNote: note || undefined,
+          assignedAdminId: ctx.adminId,
+        },
       });
-      
-      await prisma.auditLog.create({
-          data: {
-              action: 'request.approved',
-              adminId: session.user.id,
-              targetId: requestId,
-              targetType: 'ModificationRequest',
-              details: { type: modRequest.type },
-              ipAddress: request.headers.get('x-forwarded-for') || 'unknown'
-          }
+
+      await tx.notification.create({
+        data: {
+          userId: modRequest.restaurant.ownerId,
+          type: 'SYSTEM',
+          title: 'Changes Approved!',
+          message: `Your ${modRequest.type.replace(/_/g, ' ').toLowerCase()} for ${modRequest.restaurant.name} has been approved and is now live.`,
+          region: modRequest.restaurant.city,
+          data: { requestId, url: '/restaurant/dashboard' },
+        },
       });
-      
-      return NextResponse.json({ success: true, status: 'APPROVED' });
-    }
+    });
 
-    return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
+    await createAuditLog({
+      action: 'MOD_REQUEST_APPROVED',
+      adminId: ctx.adminId,
+      targetId: requestId,
+      targetType: 'MOD_REQUEST',
+      details: { type: modRequest.type, restaurantId: modRequest.restaurantId },
+      ipAddress: clientIp,
+    });
 
+    revalidateTag('homepage', 'default');
+    revalidateTag('restaurants', 'default');
+    revalidateTag('restaurant-menu', 'default');
+
+    return NextResponse.json({ success: true, status: 'APPROVED' });
   } catch (error) {
-    console.error(error);
+    console.error('[ModRequests PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Processing failed' }, { status: 500 });
   }
 }

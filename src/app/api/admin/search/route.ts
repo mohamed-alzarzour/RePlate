@@ -1,26 +1,35 @@
-// Admin Global Search API - Search Users, Restaurants, Orders
+// Admin Global Search API - Search Users, Restaurants, Orders (jurisdiction-scoped)
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import {
+  requireAdmin,
+  buildScopedRestaurantWhere,
+  buildScopedOrderWhere,
+} from '@/lib/admin-auth';
+import { andWhere } from '@/lib/admin-jurisdiction';
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await auth();
-    
-    if (!session?.user?.id || session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
+    const { ctx } = authRes;
 
     const { searchParams } = new URL(request.url);
     const query = searchParams.get('q')?.trim();
 
-    if (!query || query.length < 2) {
-      return NextResponse.json({ error: 'Query must be at least 2 characters' }, { status: 400 });
+    if (!query || query.length < 2 || query.length > 100) {
+      return NextResponse.json(
+        { error: 'Query must be between 2 and 100 characters' },
+        { status: 400 }
+      );
     }
 
-    // Search in parallel
+    const restaurantScope = buildScopedRestaurantWhere(ctx);
+    const orderScope = buildScopedOrderWhere(ctx);
+
     const [users, restaurants, orders] = await Promise.all([
-      // Search users
       prisma.user.findMany({
         where: {
           OR: [
@@ -34,24 +43,30 @@ export async function GET(request: NextRequest) {
           name: true,
           email: true,
           role: true,
+          isActive: true,
           avatar: true,
           createdAt: true,
         },
         take: 5,
       }),
 
-      // Search restaurants
       prisma.restaurant.findMany({
-        where: {
-          OR: [
-            { name: { contains: query, mode: 'insensitive' } },
-            { id: query },
-          ],
-        },
+        where: andWhere(
+          {
+            OR: [
+              { name: { contains: query, mode: 'insensitive' } },
+              { slug: { contains: query, mode: 'insensitive' } },
+              { city: { contains: query, mode: 'insensitive' } },
+              { id: query },
+            ],
+          },
+          restaurantScope
+        ),
         select: {
           id: true,
           name: true,
           slug: true,
+          city: true,
           isActive: true,
           isApproved: true,
           rating: true,
@@ -59,36 +74,37 @@ export async function GET(request: NextRequest) {
         take: 5,
       }),
 
-      // Search orders by ID
       prisma.order.findMany({
-        where: {
-          OR: [
-            { id: { contains: query, mode: 'insensitive' } },
-          ],
-        },
+        where: andWhere(
+          {
+            OR: [
+              { id: { contains: query, mode: 'insensitive' } },
+              { orderNumber: { contains: query, mode: 'insensitive' } },
+              { customer: { name: { contains: query, mode: 'insensitive' } } },
+              { customer: { email: { contains: query, mode: 'insensitive' } } },
+            ],
+          },
+          orderScope
+        ),
         include: {
-          customer: {
-            select: { name: true },
-          },
-          restaurant: {
-            select: { name: true },
-          },
+          customer: { select: { name: true, email: true } },
+          restaurant: { select: { name: true, city: true } },
         },
+        orderBy: { createdAt: 'desc' },
         take: 5,
       }),
     ]);
 
     return NextResponse.json({
       results: {
-        users: users.map(u => ({ ...u, type: 'user' })),
-        restaurants: restaurants.map(r => ({ ...r, type: 'restaurant' })),
-        orders: orders.map(o => ({ ...o, type: 'order' })),
+        users: users.map((u) => ({ ...u, type: 'user' })),
+        restaurants: restaurants.map((r) => ({ ...r, type: 'restaurant' })),
+        orders: orders.map((o) => ({ ...o, type: 'order' })),
       },
       total: users.length + restaurants.length + orders.length,
     });
-
   } catch (error) {
-    console.error('Global search error:', error);
+    console.error('[AdminSearch GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Search failed' }, { status: 500 });
   }
 }

@@ -1,22 +1,23 @@
-// API Route: GET /api/admin/users/[id] - Get detailed user information for admin
+// API Route: GET / PATCH /api/admin/users/[id] - Inspect or manage user account
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from '@/lib/auth';
+import { UserRole } from '@prisma/client';
+import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireAdmin } from '@/lib/admin-auth';
+import { createAuditLog, getClientIP } from '@/lib/auditLog';
 
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await auth();
-    
-    if (!session?.user?.id || session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
 
     const { id: userId } = await params;
 
-    // Get user with detailed information
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -30,7 +31,6 @@ export async function GET(
         isActive: true,
         createdAt: true,
         lastLoginAt: true,
-        // Get order history
         orders: {
           orderBy: { createdAt: 'desc' },
           take: 20,
@@ -41,16 +41,9 @@ export async function GET(
             total: true,
             createdAt: true,
             isRescueOrder: true,
-            restaurant: {
-              select: {
-                id: true,
-                name: true,
-                slug: true,
-              },
-            },
+            restaurant: { select: { id: true, name: true, slug: true } },
           },
         },
-        // Get addresses
         addresses: {
           take: 5,
           select: {
@@ -61,7 +54,6 @@ export async function GET(
             isDefault: true,
           },
         },
-        // Get recent support tickets
         supportTickets: {
           orderBy: { createdAt: 'desc' },
           take: 5,
@@ -79,19 +71,14 @@ export async function GET(
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
-    // Calculate stats
-    const totalOrders = await prisma.order.count({
-      where: { customerId: userId },
-    });
-
-    const orderStats = await prisma.order.aggregate({
-      where: { 
-        customerId: userId,
-        paymentStatus: 'COMPLETED',
-      },
-      _sum: { total: true },
-      _count: true,
-    });
+    const [totalOrders, orderStats] = await Promise.all([
+      prisma.order.count({ where: { customerId: userId } }),
+      prisma.order.aggregate({
+        where: { customerId: userId, paymentStatus: 'COMPLETED' },
+        _sum: { total: true },
+        _count: true,
+      }),
+    ]);
 
     return NextResponse.json({
       user: {
@@ -103,12 +90,113 @@ export async function GET(
         },
       },
     });
-
   } catch (error) {
-    console.error('Fetch user details error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch user details' },
-      { status: 500 }
-    );
+    console.error('[AdminUser GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch user details' }, { status: 500 });
+  }
+}
+
+const patchUserSchema = z.object({
+  isActive: z.boolean().optional(),
+  role: z.nativeEnum(UserRole).optional(),
+  emailVerified: z.boolean().optional(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const { ctx } = authRes;
+
+    const { id: userId } = await params;
+    const body = await request.json();
+    const parsed = patchUserSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid user update' },
+        { status: 400 }
+      );
+    }
+
+    if (userId === ctx.adminId && (parsed.data.isActive === false || parsed.data.role)) {
+      return NextResponse.json(
+        { error: 'You cannot ban or demote your own account' },
+        { status: 400 }
+      );
+    }
+
+    const target = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, role: true, isActive: true, email: true },
+    });
+
+    if (!target) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 });
+    }
+
+    // Only global admins can promote to ADMIN or modify existing ADMIN accounts
+    if ((target.role === 'ADMIN' || parsed.data.role === 'ADMIN') && !ctx.isGlobal) {
+      return NextResponse.json(
+        { error: 'Only global administrators can assign or modify admin roles' },
+        { status: 403 }
+      );
+    }
+
+    const shouldRevokeJwt =
+      (parsed.data.isActive !== undefined && parsed.data.isActive !== target.isActive) ||
+      (parsed.data.role !== undefined && parsed.data.role !== target.role);
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: {
+        ...(parsed.data.isActive !== undefined && { isActive: parsed.data.isActive }),
+        ...(parsed.data.role !== undefined && { role: parsed.data.role }),
+        ...(parsed.data.emailVerified !== undefined && { emailVerified: parsed.data.emailVerified }),
+        ...(shouldRevokeJwt && { tokenVersion: { increment: 1 } }),
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        isActive: true,
+        emailVerified: true,
+      },
+    });
+
+    const clientIp = getClientIP(request);
+
+    if (parsed.data.isActive !== undefined && parsed.data.isActive !== target.isActive) {
+      await createAuditLog({
+        action: parsed.data.isActive ? 'USER_UNBANNED' : 'USER_BANNED',
+        adminId: ctx.adminId,
+        targetId: userId,
+        targetType: 'USER',
+        details: { email: target.email, reason: parsed.data.reason ?? null },
+        ipAddress: clientIp,
+      });
+    }
+
+    if (parsed.data.role !== undefined && parsed.data.role !== target.role) {
+      await createAuditLog({
+        action: 'USER_ROLE_CHANGED',
+        adminId: ctx.adminId,
+        targetId: userId,
+        targetType: 'USER',
+        details: { email: target.email, from: target.role, to: parsed.data.role },
+        ipAddress: clientIp,
+      });
+    }
+
+    return NextResponse.json({ success: true, user: updated });
+  } catch (error) {
+    console.error('[AdminUser PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to update user' }, { status: 500 });
   }
 }
