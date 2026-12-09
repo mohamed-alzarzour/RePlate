@@ -7,14 +7,13 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "db:push": "prisma db push",
     "db:seed": "npx tsx prisma/seed.ts",
     "db:reset": "prisma db push --force-reset && npm run db:seed",
     "prisma:generate": "prisma generate",
     "prisma:studio": "prisma studio"
-  },
-  "prisma": {
-    "seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
@@ -40,8 +39,6 @@
     "recharts": "^3.7.0",
     "resend": "^6.8.0",
     "server-only": "^0.0.1",
-    "socket.io": "^4.8.1",
-    "socket.io-client": "^4.8.1",
     "swr": "^2.3.8",
     "tailwind-merge": "^3.4.0",
     "uploadthing": "^7.7.4",
@@ -60,6 +57,7 @@
     "eslint-config-next": "16.0.10",
     "tailwindcss": "^4",
     "tsx": "^4.21.0",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^3.2.7"
   }
 }
