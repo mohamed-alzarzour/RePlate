@@ -11,6 +11,8 @@ import {
   buildScopedOrderWhere,
 } from '@/lib/admin-auth';
 import { andWhere } from '@/lib/admin-jurisdiction';
+import { paymentService } from '@/lib/payment';
+import { releaseOrderInventory } from '@/lib/services/order-inventory';
 
 export async function GET(request: NextRequest) {
   try {
@@ -362,21 +364,13 @@ export async function POST(request: NextRequest) {
       }
 
       const cancelledOrder = await prisma.$transaction(async (tx) => {
-        // Restore soldCount / quantityClaimed on cancellation
-        for (const item of targetOrder.items) {
-          if (item.menuItemId) {
-            await tx.menuItem.updateMany({
-              where: { id: item.menuItemId, soldCount: { gte: item.quantity } },
-              data: { soldCount: { decrement: item.quantity } },
-            });
-          }
-          if (item.nightlyRescueItemId) {
-            await tx.nightlyRescueItem.updateMany({
-              where: { id: item.nightlyRescueItemId, quantityClaimed: { gte: item.quantity } },
-              data: { quantityClaimed: { decrement: item.quantity } },
-            });
-          }
-        }
+        await releaseOrderInventory(
+          tx,
+          id,
+          targetOrder.items,
+          reason || 'Cancelled by administrator',
+          new Date()
+        );
 
         const updated = await tx.order.update({
           where: { id },
@@ -425,9 +419,38 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // refund_order (Real Stripe refund wired in Phase 3; status + Payment log + audit updated atomically here)
+    // refund_order — calls real Stripe Refund API when order was paid via Stripe
     if (targetOrder.paymentStatus === 'REFUNDED') {
       return NextResponse.json({ error: 'Order already refunded' }, { status: 400 });
+    }
+
+    let stripeRefundId: string | null = null;
+    if (
+      targetOrder.paymentIntentId &&
+      targetOrder.paymentStatus === 'COMPLETED' &&
+      (targetOrder.paymentMethod === 'CREDIT_CARD' || targetOrder.paymentMethod === 'DEBIT_CARD')
+    ) {
+      try {
+        const refund = await paymentService.refundPayment({
+          paymentIntentId: targetOrder.paymentIntentId,
+          amountTry: targetOrder.total,
+          reason: 'requested_by_customer',
+          idempotencyKey: `admin-refund-${targetOrder.id}`,
+        });
+        stripeRefundId = refund.refundId;
+      } catch (err) {
+        console.error(
+          '[Admin Refund] Stripe refund failed:',
+          err instanceof Error ? err.message : 'Unknown'
+        );
+        return NextResponse.json(
+          {
+            error:
+              'Stripe refund failed. Verify Stripe keys and PaymentIntent status before retrying.',
+          },
+          { status: 502 }
+        );
+      }
     }
 
     const refundedOrder = await prisma.$transaction(async (tx) => {
@@ -439,14 +462,34 @@ export async function POST(request: NextRequest) {
           statusHistory: {
             create: {
               status: 'REFUNDED',
-              note: reason
-                ? `Refund processed by admin (₺${targetOrder.total.toFixed(2)}): ${reason}`
-                : `Refund processed by admin (₺${targetOrder.total.toFixed(2)})`,
+              note: stripeRefundId
+                ? `Stripe refund ${stripeRefundId} processed by admin (₺${targetOrder.total.toFixed(2)})${reason ? `: ${reason}` : ''}`
+                : reason
+                  ? `Refund processed by admin (₺${targetOrder.total.toFixed(2)}): ${reason}`
+                  : `Refund processed by admin (₺${targetOrder.total.toFixed(2)})`,
               changedBy: ctx.adminId,
             },
           },
         },
       });
+
+      if (stripeRefundId) {
+        await tx.payment.create({
+          data: {
+            orderId: id,
+            provider: 'STRIPE',
+            externalId: stripeRefundId,
+            amount: targetOrder.total,
+            currency: targetOrder.currency || 'TRY',
+            status: 'REFUNDED',
+            metadata: {
+              paymentIntentId: targetOrder.paymentIntentId,
+              adminId: ctx.adminId,
+              reason: reason ?? null,
+            },
+          },
+        });
+      }
 
       await tx.notification.create({
         data: {
@@ -454,7 +497,7 @@ export async function POST(request: NextRequest) {
           type: 'ORDER_UPDATE',
           title: 'Refund Processed',
           message: `Your refund of ₺${targetOrder.total.toFixed(2)} for order from ${targetOrder.restaurant.name} has been processed.`,
-          data: { orderId: id, type: 'refund', url: `/tracking/${id}` },
+          data: { orderId: id, type: 'refund', refundId: stripeRefundId, url: `/tracking/${id}` },
           region: targetOrder.restaurant.city,
         },
       });
@@ -470,6 +513,7 @@ export async function POST(request: NextRequest) {
       details: {
         orderNumber: refundedOrder.orderNumber,
         total: refundedOrder.total,
+        stripeRefundId,
         customerName: targetOrder.customer.name,
         restaurantName: targetOrder.restaurant.name,
       },
@@ -478,6 +522,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      refundId: stripeRefundId,
       message: `Refund of ₺${targetOrder.total.toFixed(2)} processed`,
       order: refundedOrder,
     });

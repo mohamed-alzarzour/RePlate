@@ -1,4 +1,4 @@
-// Server-Verified Multi-Restaurant Transactional Checkout API
+// Server-Verified Multi-Restaurant Transactional Checkout API (Cash + Real Stripe PaymentIntents)
 // Computes ALL prices, options, offers, coupons, fees, and stock exclusively from PostgreSQL.
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
@@ -13,6 +13,8 @@ import {
   calculateRestaurantOrderTotals,
   validateMinimumOrder,
 } from '@/lib/checkout-calculator';
+import { paymentService, PaymentConfigurationError } from '@/lib/payment';
+import { releaseOrderInventory } from '@/lib/services/order-inventory';
 
 const checkoutItemSchema = z.object({
   menuItemId: z.string().min(1, 'Menu item ID is required'),
@@ -87,8 +89,24 @@ export async function POST(request: NextRequest) {
     }
 
     const payload = parsed.data;
+    const isCardPayment =
+      payload.paymentMethod === 'CREDIT_CARD' || payload.paymentMethod === 'DEBIT_CARD';
 
-    if (payload.deliveryType === 'DELIVERY' && (!payload.deliveryAddress || payload.deliveryAddress.length < 4)) {
+    // Fail fast BEFORE reserving inventory if card payment is chosen without Stripe configured
+    if (isCardPayment && !paymentService.isConfigured()) {
+      return NextResponse.json(
+        {
+          error:
+            'Online card payments are currently unavailable. Please choose Cash on Delivery or configure Stripe API keys.',
+        },
+        { status: 503 }
+      );
+    }
+
+    if (
+      payload.deliveryType === 'DELIVERY' &&
+      (!payload.deliveryAddress || payload.deliveryAddress.length < 4)
+    ) {
       return NextResponse.json(
         { error: 'A valid delivery address is required for delivery orders' },
         { status: 400 }
@@ -140,7 +158,7 @@ export async function POST(request: NextRequest) {
 
       const preparedOrders: PreparedRestaurantOrder[] = [];
 
-      // 1. Verify every restaurant, menu item, option choice, rescue item, and stock atomically
+      // 1. Verify every restaurant, menu item, option choice, rescue item, and reserve stock atomically
       for (const restaurantId of restaurantIds) {
         const restaurant = await tx.restaurant.findUnique({
           where: { id: restaurantId },
@@ -157,7 +175,9 @@ export async function POST(request: NextRequest) {
         });
 
         if (!restaurant || !restaurant.isActive || !restaurant.isApproved) {
-          throw new CheckoutBusinessError('One or more selected restaurants are not currently available.');
+          throw new CheckoutBusinessError(
+            'One or more selected restaurants are not currently available.'
+          );
         }
 
         if (restaurant.ownerId === session.user.id) {
@@ -167,7 +187,6 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        // Fetch active offers for this restaurant
         const activeOffers = await tx.offer.findMany({
           where: {
             restaurantId,
@@ -214,7 +233,6 @@ export async function POST(request: NextRequest) {
           let selectedOptionsSnapshot: VerifiedLine['selectedOptions'] = [];
 
           if (item.nightlyRescueItemId) {
-            // Verify active Nightly Food Rescue item & reserve stock atomically
             const rescueItem = await tx.nightlyRescueItem.findFirst({
               where: {
                 id: item.nightlyRescueItemId,
@@ -250,9 +268,7 @@ export async function POST(request: NextRequest) {
                 status: 'ACTIVE',
                 quantityClaimed: { lte: rescueItem.quantityAvailable - item.quantity },
               },
-              data: {
-                quantityClaimed: { increment: item.quantity },
-              },
+              data: { quantityClaimed: { increment: item.quantity } },
             });
 
             if (updatedRescue.count === 0) {
@@ -274,7 +290,6 @@ export async function POST(request: NextRequest) {
           } else {
             hasRegularItem = true;
 
-            // Enforce atomic daily stock check if maxDailyQuantity is configured
             if (menuItem.maxDailyQuantity !== null) {
               const stockUpdate = await tx.menuItem.updateMany({
                 where: {
@@ -292,7 +307,6 @@ export async function POST(request: NextRequest) {
               }
             }
 
-            // Apply best active offer (item-specific or restaurant-wide)
             const matchingOffer = activeOffers
               .filter((o) => o.menuItemId === null || o.menuItemId === menuItem.id)
               .sort((a, b) => b.discountPercentage - a.discountPercentage)[0];
@@ -302,7 +316,6 @@ export async function POST(request: NextRequest) {
                 100;
             }
 
-            // Verify selected option choices strictly from DB (never trust client add-on prices)
             if (item.selectedChoiceIds && item.selectedChoiceIds.length > 0) {
               const uniqueIds = Array.from(new Set(item.selectedChoiceIds));
               const choices = await tx.menuItemOptionChoice.findMany({
@@ -346,7 +359,6 @@ export async function POST(request: NextRequest) {
           Math.round(verifiedLines.reduce((sum, l) => sum + l.totalPrice, 0) * 100) / 100;
         const isRescueOnly = hasRescueItem && !hasRegularItem;
 
-        // Enforce restaurant minimum order amount on regular delivery orders
         const minCheck = validateMinimumOrder({
           subtotal,
           minimumOrderAmount: restaurant.minimumOrderAmount,
@@ -419,12 +431,11 @@ export async function POST(request: NextRequest) {
           ? Math.round((payload.tip / preparedOrders.length) * 100) / 100
           : 0;
 
-      // Compute final per-restaurant breakdowns & grand OrderGroup total
       const pricedOrders = preparedOrders.map((prep, idx) => {
         const breakdown = calculateRestaurantOrderTotals({
           items: prep.lines.map((l) => ({
             unitPrice: l.unitPrice,
-            optionsPriceAdd: 0, // already folded into verified unitPrice
+            optionsPriceAdd: 0,
             quantity: l.quantity,
           })),
           deliveryFee: prep.deliveryFee,
@@ -450,6 +461,11 @@ export async function POST(request: NextRequest) {
       const orderNumbers: string[] = [];
       const orderIds: string[] = [];
       const pickupCodes: string[] = [];
+      const createdOrderSummaries: Array<{
+        orderId: string;
+        total: number;
+        items: Array<{ menuItemId: string; nightlyRescueItemId: string | null; quantity: number }>;
+      }> = [];
       const emailPayloads: Array<{
         customerName: string;
         orderNumber: string;
@@ -473,7 +489,7 @@ export async function POST(request: NextRequest) {
               .filter(Boolean)
               .join(', ');
 
-      // 4. Persist each restaurant Order, OrderItems, RescueClaims, and Notifications
+      // 4. Persist each restaurant Order, OrderItems, RescueClaims, and CASH Notifications
       for (const { prep, breakdown } of pricedOrders) {
         const orderNumber = generateOrderNumber();
 
@@ -495,14 +511,15 @@ export async function POST(request: NextRequest) {
             total: breakdown.total,
             currency: 'TRY',
             deliveryType: payload.deliveryType,
-            deliveryAddress: payload.deliveryType === 'PICKUP' ? 'Self Pickup' : payload.deliveryAddress,
+            deliveryAddress:
+              payload.deliveryType === 'PICKUP' ? 'Self Pickup' : payload.deliveryAddress,
             deliveryApartment: payload.deliveryApartment || null,
             deliveryCity: payload.deliveryCity || prep.restaurantCity,
             deliveryLatitude: payload.deliveryLatitude ?? null,
             deliveryLongitude: payload.deliveryLongitude ?? null,
             deliveryInstructions: payload.deliveryInstructions || null,
             paymentMethod: payload.paymentMethod,
-            paymentStatus: payload.paymentMethod === 'CASH' ? 'PENDING' : 'PROCESSING',
+            paymentStatus: isCardPayment ? 'PROCESSING' : 'PENDING',
             isRescueOrder: prep.isRescueOrder,
             items: {
               create: prep.lines.map((line) => ({
@@ -522,14 +539,15 @@ export async function POST(request: NextRequest) {
             statusHistory: {
               create: {
                 status: 'PENDING',
-                note: `Order placed (${payload.deliveryType.toLowerCase()}, ${payload.paymentMethod.toLowerCase()})`,
+                note: isCardPayment
+                  ? `Order created — awaiting online card payment (${payload.deliveryType.toLowerCase()})`
+                  : `Order placed (${payload.deliveryType.toLowerCase()}, cash)`,
                 changedBy: session.user.id,
               },
             },
           },
         });
 
-        // Create NightlyRescueClaim with a verifiable 6-digit pickup code for any rescued items
         for (const line of prep.lines) {
           if (line.nightlyRescueItemId) {
             const pickupCode = generatePickupCode();
@@ -541,27 +559,38 @@ export async function POST(request: NextRequest) {
                 pickupCode,
                 quantity: line.quantity,
                 totalPrice: line.totalPrice,
-                status: payload.paymentMethod === 'CASH' ? 'CONFIRMED' : 'PENDING',
+                status: isCardPayment ? 'PENDING' : 'CONFIRMED',
               },
             });
             pickupCodes.push(pickupCode);
           }
         }
 
-        // Notify restaurant owner of incoming order
-        await tx.notification.create({
-          data: {
-            userId: prep.restaurantOwnerId,
-            type: 'ORDER_UPDATE',
-            title: `New Order ${orderNumber}`,
-            message: `${session.user.name || 'A customer'} placed a ₺${breakdown.total.toFixed(2)} ${payload.deliveryType.toLowerCase()} order.`,
-            region: prep.restaurantCity,
-            data: { orderId: order.id, url: '/restaurant/dashboard?tab=orders' },
-          },
-        });
+        // Only notify kitchen immediately for CASH orders; card orders notify upon Stripe webhook confirmation
+        if (!isCardPayment) {
+          await tx.notification.create({
+            data: {
+              userId: prep.restaurantOwnerId,
+              type: 'ORDER_UPDATE',
+              title: `New Order ${orderNumber}`,
+              message: `${session.user.name || 'A customer'} placed a ₺${breakdown.total.toFixed(2)} ${payload.deliveryType.toLowerCase()} order.`,
+              region: prep.restaurantCity,
+              data: { orderId: order.id, url: '/restaurant/dashboard?tab=orders' },
+            },
+          });
+        }
 
         orderNumbers.push(orderNumber);
         orderIds.push(order.id);
+        createdOrderSummaries.push({
+          orderId: order.id,
+          total: breakdown.total,
+          items: prep.lines.map((l) => ({
+            menuItemId: l.menuItemId,
+            nightlyRescueItemId: l.nightlyRescueItemId,
+            quantity: l.quantity,
+          })),
+        });
         emailPayloads.push({
           customerName: session.user.name || 'Customer',
           orderNumber,
@@ -586,7 +615,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // 5. Record coupon redemption atomically (guards against concurrent limit overrun)
+      // 5. Record coupon redemption atomically
       if (appliedCoupon) {
         if (appliedCoupon.usageLimit !== null) {
           const updatedCoupon = await tx.coupon.updateMany({
@@ -621,10 +650,101 @@ export async function POST(request: NextRequest) {
         orderNumbers,
         orderIds,
         pickupCodes,
+        createdOrderSummaries,
         emailPayloads,
       };
     });
 
+    // 6. Card orders: create real Stripe PaymentIntent & bind paymentIntentId to all orders in group
+    if (isCardPayment) {
+      try {
+        const intent = await paymentService.createPaymentIntent({
+          amountTry: result.grandTotal,
+          currency: 'try',
+          customerEmail: session.user.email,
+          metadata: {
+            orderGroupId: result.orderGroupId,
+            orderIds: result.orderIds.join(','),
+            customerId: session.user.id,
+          },
+          idempotencyKey: `checkout-${result.orderGroupId}`,
+        });
+
+        await prisma.$transaction(async (tx) => {
+          await tx.order.updateMany({
+            where: { id: { in: result.orderIds } },
+            data: { paymentIntentId: intent.paymentIntentId },
+          });
+
+          for (const summary of result.createdOrderSummaries) {
+            await tx.payment.create({
+              data: {
+                orderId: summary.orderId,
+                provider: 'STRIPE',
+                externalId: intent.paymentIntentId,
+                amount: summary.total,
+                currency: 'TRY',
+                status: 'PROCESSING',
+                metadata: { orderGroupId: result.orderGroupId },
+              },
+            });
+          }
+        });
+
+        return NextResponse.json({
+          success: true,
+          requiresPaymentAction: true,
+          clientSecret: intent.clientSecret,
+          paymentIntentId: intent.paymentIntentId,
+          orderGroupId: result.orderGroupId,
+          total: result.grandTotal,
+          orderCount: restaurantIds.length,
+          orderNumbers: result.orderNumbers,
+          orderIds: result.orderIds,
+          pickupCodes: result.pickupCodes,
+        });
+      } catch (stripeErr) {
+        // Roll back created unpaid orders & restore reserved inventory cleanly
+        await prisma
+          .$transaction(async (tx) => {
+            for (const summary of result.createdOrderSummaries) {
+              await releaseOrderInventory(
+                tx,
+                summary.orderId,
+                summary.items,
+                'Stripe PaymentIntent creation failed',
+                now
+              );
+            }
+            await tx.order.updateMany({
+              where: { id: { in: result.orderIds } },
+              data: {
+                status: 'CANCELLED',
+                paymentStatus: 'FAILED',
+                cancelledAt: now,
+                cancellationReason: 'Payment initialization failed',
+              },
+            });
+          })
+          .catch((rollbackErr) => {
+            console.error('[Checkout Rollback] Failed:', rollbackErr);
+          });
+
+        if (stripeErr instanceof PaymentConfigurationError) {
+          return NextResponse.json({ error: stripeErr.message }, { status: 503 });
+        }
+        console.error(
+          '[Checkout Stripe] PaymentIntent error:',
+          stripeErr instanceof Error ? stripeErr.message : 'Unknown'
+        );
+        return NextResponse.json(
+          { error: 'Unable to initialize card payment. Please try again or pay with cash.' },
+          { status: 502 }
+        );
+      }
+    }
+
+    // 7. Cash orders: send immediate confirmation email
     if (session.user.email) {
       for (const emailData of result.emailPayloads) {
         sendOrderConfirmationEmail(session.user.email, emailData).catch((err) => {
@@ -635,6 +755,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      requiresPaymentAction: false,
       message:
         restaurantIds.length > 1
           ? `Created ${restaurantIds.length} orders successfully`

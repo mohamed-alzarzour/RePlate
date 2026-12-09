@@ -1,8 +1,10 @@
-// API Route: POST /api/orders/[orderId]/cancel - Customer self-cancellation before PREPARING
+// API Route: POST /api/orders/[orderId]/cancel - Customer self-cancellation with real Stripe refund
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { paymentService } from '@/lib/payment';
+import { releaseOrderInventory } from '@/lib/services/order-inventory';
 
 const cancelSchema = z.object({
   reason: z.string().trim().max(300).optional(),
@@ -57,58 +59,84 @@ export async function POST(
       );
     }
 
+    // Handle Stripe refund or PaymentIntent cancellation BEFORE mutating DB
+    let nextPaymentStatus = order.paymentStatus;
+    let refundExternalId: string | null = null;
+    const isCardOrder =
+      (order.paymentMethod === 'CREDIT_CARD' || order.paymentMethod === 'DEBIT_CARD') &&
+      Boolean(order.paymentIntentId);
+
+    if (isCardOrder && order.paymentIntentId) {
+      if (order.paymentStatus === 'COMPLETED') {
+        try {
+          const refund = await paymentService.refundPayment({
+            paymentIntentId: order.paymentIntentId,
+            amountTry: order.total,
+            reason: 'requested_by_customer',
+            idempotencyKey: `cancel-refund-${order.id}`,
+          });
+          nextPaymentStatus = 'REFUNDED';
+          refundExternalId = refund.refundId;
+        } catch (err) {
+          console.error(
+            '[OrderCancel] Stripe refund failed:',
+            err instanceof Error ? err.message : 'Unknown'
+          );
+          return NextResponse.json(
+            {
+              error:
+                'Could not process automatic card refund right now. Please contact support.',
+            },
+            { status: 502 }
+          );
+        }
+      } else if (order.paymentStatus === 'PROCESSING') {
+        try {
+          await paymentService.cancelPaymentIntent(order.paymentIntentId);
+        } catch {
+          // Best-effort cancellation if intent is already terminal
+        }
+        nextPaymentStatus = 'FAILED';
+      }
+    }
+
     const now = new Date();
     const cancelled = await prisma.$transaction(async (tx) => {
-      // Restore daily stock & rescue inventory atomically
-      for (const item of order.items) {
-        if (item.menuItemId && !item.nightlyRescueItemId) {
-          await tx.menuItem.updateMany({
-            where: { id: item.menuItemId, soldCount: { gte: item.quantity } },
-            data: { soldCount: { decrement: item.quantity } },
-          });
-        }
-        if (item.nightlyRescueItemId) {
-          await tx.nightlyRescueItem.updateMany({
-            where: { id: item.nightlyRescueItemId, quantityClaimed: { gte: item.quantity } },
-            data: { quantityClaimed: { decrement: item.quantity } },
-          });
-          // Re-open SOLD_OUT rescue item if listing window is still open
-          await tx.nightlyRescueItem.updateMany({
-            where: {
-              id: item.nightlyRescueItemId,
-              status: 'SOLD_OUT',
-              listingEndTime: { gt: now },
-            },
-            data: { status: 'ACTIVE' },
-          });
-        }
-      }
-
-      await tx.nightlyRescueClaim.updateMany({
-        where: { orderId: order.id, status: { in: ['PENDING', 'CONFIRMED'] } },
-        data: {
-          status: 'CANCELLED',
-          cancelledAt: now,
-          cancellationReason: reason,
-        },
-      });
+      await releaseOrderInventory(tx, order.id, order.items, reason, now);
 
       const updatedOrder = await tx.order.update({
         where: { id: order.id },
         data: {
           status: 'CANCELLED',
+          paymentStatus: nextPaymentStatus,
           cancelledAt: now,
           cancelledBy: session.user.id,
           cancellationReason: reason,
           statusHistory: {
             create: {
               status: 'CANCELLED',
-              note: reason,
+              note: refundExternalId
+                ? `${reason} — Stripe refund issued (${refundExternalId})`
+                : reason,
               changedBy: session.user.id,
             },
           },
         },
       });
+
+      if (refundExternalId) {
+        await tx.payment.create({
+          data: {
+            orderId: order.id,
+            provider: 'STRIPE',
+            externalId: refundExternalId,
+            amount: order.total,
+            currency: order.currency || 'TRY',
+            status: 'REFUNDED',
+            metadata: { paymentIntentId: order.paymentIntentId, reason },
+          },
+        });
+      }
 
       await tx.notification.create({
         data: {
@@ -126,7 +154,10 @@ export async function POST(
 
     return NextResponse.json({
       success: true,
-      message: 'Order cancelled successfully',
+      message: refundExternalId
+        ? 'Order cancelled and card refund initiated successfully.'
+        : 'Order cancelled successfully',
+      refundId: refundExternalId,
       order: cancelled,
     });
   } catch (error) {
