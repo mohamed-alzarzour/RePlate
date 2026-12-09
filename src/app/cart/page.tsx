@@ -1,7 +1,7 @@
 // Shopping Cart & Server-Verified Checkout Page
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { Suspense, useState, useMemo, useEffect } from 'react';
 import Image from 'next/image';
 import { motion } from 'framer-motion';
 import {
@@ -26,10 +26,11 @@ import {
   PackageCheck,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useCartStore, getCartItemUnitPrice } from '@/presentation/stores/cartStore';
 import { useAddressStore } from '@/presentation/stores/addressStore';
 import { AddressSelectionModal } from '@/presentation/components/features/address/AddressSelectionModal';
+import { StripePaymentModal } from '@/presentation/components/features/checkout/StripePaymentModal';
 import {
   allocateCouponDiscountAcrossOrders,
   calculateRestaurantOrderTotals,
@@ -44,16 +45,34 @@ interface AppliedCoupon {
   minOrderAmount: number | null;
 }
 
+interface PendingStripeSession {
+  clientSecret: string;
+  orderIds: string[];
+  orderNumbers: string[];
+  pickupCodes: string[];
+  total: number;
+}
+
 const TIP_PRESETS = [0, 10, 20, 30];
 
-export default function CartPage() {
+function CartPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const redirectSucceeded =
+    searchParams.get('payment_complete') === 'true' &&
+    searchParams.get('redirect_status') === 'succeeded';
+
   const { items, updateQuantity, removeItem, clearCart, getRestaurantGroups, _hasHydrated } =
     useCartStore();
   const { selectedAddress, fetchDefaultAddress } = useAddressStore();
 
   const [deliveryType, setDeliveryType] = useState<'DELIVERY' | 'PICKUP'>('DELIVERY');
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CREDIT_CARD'>('CASH');
+  const [stripeConfig, setStripeConfig] = useState<{
+    stripeEnabled: boolean;
+    publishableKey: string | null;
+  }>({ stripeEnabled: false, publishableKey: null });
+  const [pendingStripe, setPendingStripe] = useState<PendingStripeSession | null>(null);
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
   const [tip, setTip] = useState<number>(0);
   const [customTipInput, setCustomTipInput] = useState('');
@@ -67,12 +86,34 @@ export default function CartPage() {
 
   // Checkout state
   const [isCheckingOut, setIsCheckingOut] = useState(false);
-  const [checkoutSuccess, setCheckoutSuccess] = useState(false);
+  const [checkoutSuccess, setCheckoutSuccess] = useState(redirectSucceeded);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [orderNumbers, setOrderNumbers] = useState<string[]>([]);
   const [orderIds, setOrderIds] = useState<string[]>([]);
   const [pickupCodes, setPickupCodes] = useState<string[]>([]);
   const [showAddressModal, setShowAddressModal] = useState(false);
+
+  useEffect(() => {
+    if (redirectSucceeded) {
+      clearCart();
+    }
+  }, [redirectSucceeded, clearCart]);
+
+  useEffect(() => {
+    fetch('/api/payments/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) {
+          setStripeConfig({
+            stripeEnabled: Boolean(data.stripeEnabled && data.publishableKey),
+            publishableKey: data.publishableKey || null,
+          });
+        }
+      })
+      .catch(() => {
+        // Cash fallback remains active
+      });
+  }, []);
 
   useEffect(() => {
     if (!selectedAddress) {
@@ -250,6 +291,17 @@ export default function CartPage() {
         throw new Error(data.error || 'Checkout failed');
       }
 
+      if (data.requiresPaymentAction && data.clientSecret && stripeConfig.publishableKey) {
+        setPendingStripe({
+          clientSecret: data.clientSecret,
+          orderIds: data.orderIds || [],
+          orderNumbers: data.orderNumbers || [],
+          pickupCodes: data.pickupCodes || [],
+          total: data.total ?? pricingSummary.totals.total,
+        });
+        return;
+      }
+
       setOrderNumbers(data.orderNumbers || []);
       setOrderIds(data.orderIds || []);
       setPickupCodes(data.pickupCodes || []);
@@ -261,6 +313,32 @@ export default function CartPage() {
     } finally {
       setIsCheckingOut(false);
     }
+  };
+
+  const handleStripeSuccess = () => {
+    if (!pendingStripe) return;
+    setOrderNumbers(pendingStripe.orderNumbers);
+    setOrderIds(pendingStripe.orderIds);
+    setPickupCodes(pendingStripe.pickupCodes);
+    setPendingStripe(null);
+    setCheckoutSuccess(true);
+    clearCart();
+  };
+
+  const handleCancelPendingStripe = async () => {
+    if (!pendingStripe) return;
+    const idsToCancel = pendingStripe.orderIds;
+    setPendingStripe(null);
+    await Promise.allSettled(
+      idsToCancel.map((id) =>
+        fetch(`/api/orders/${encodeURIComponent(id)}/cancel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Customer cancelled card payment before completion' }),
+        })
+      )
+    );
+    setCheckoutError('Card payment cancelled. Your items are still in your basket.');
   };
 
   // Checkout Success View
@@ -829,20 +907,32 @@ export default function CartPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={!stripeConfig.stripeEnabled}
                     onClick={() => setPaymentMethod('CREDIT_CARD')}
                     className={`flex items-center gap-2 p-3 rounded-xl border-2 text-left transition-all ${
-                      paymentMethod === 'CREDIT_CARD'
-                        ? 'border-green-500 bg-green-50'
-                        : 'border-gray-200 hover:border-green-300'
+                      !stripeConfig.stripeEnabled
+                        ? 'border-gray-100 bg-gray-50 opacity-60 cursor-not-allowed'
+                        : paymentMethod === 'CREDIT_CARD'
+                          ? 'border-green-500 bg-green-50'
+                          : 'border-gray-200 hover:border-green-300'
                     }`}
                   >
                     <CreditCard className="w-4 h-4 text-green-600 flex-shrink-0" />
                     <div>
                       <p className="text-xs font-bold text-gray-900">Card</p>
-                      <p className="text-[10px] text-gray-500">Stripe Checkout</p>
+                      <p className="text-[10px] text-gray-500">
+                        {stripeConfig.stripeEnabled ? 'Stripe Elements' : 'Not configured'}
+                      </p>
                     </div>
                   </button>
                 </div>
+                {!stripeConfig.stripeEnabled && (
+                  <p className="text-[11px] text-gray-400 mt-1.5">
+                    Configure <code className="font-mono">STRIPE_SECRET_KEY</code> and{' '}
+                    <code className="font-mono">NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY</code> to enable
+                    online card checkout.
+                  </p>
+                )}
               </div>
 
               {/* Exact Price Breakdown (matches POST /api/checkout cent-for-cent) */}
@@ -941,6 +1031,32 @@ export default function CartPage() {
         isOpen={showAddressModal}
         onClose={() => setShowAddressModal(false)}
       />
+
+      {pendingStripe && stripeConfig.publishableKey && (
+        <StripePaymentModal
+          isOpen={true}
+          publishableKey={stripeConfig.publishableKey}
+          clientSecret={pendingStripe.clientSecret}
+          totalAmount={pendingStripe.total}
+          orderNumbers={pendingStripe.orderNumbers}
+          onSuccess={handleStripeSuccess}
+          onCancelOrder={handleCancelPendingStripe}
+        />
+      )}
     </div>
+  );
+}
+
+export default function CartPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+          <Loader2 className="w-8 h-8 text-green-600 animate-spin" />
+        </div>
+      }
+    >
+      <CartPageContent />
+    </Suspense>
   );
 }
