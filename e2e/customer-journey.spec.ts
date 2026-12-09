@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-const CUSTOMER_EMAIL = process.env.E2E_CUSTOMER_EMAIL || 'customer@replate.tr';
-const CUSTOMER_PASSWORD = process.env.E2E_CUSTOMER_PASSWORD || 'RePlate2026!';
+const CUSTOMER_EMAIL = process.env.E2E_CUSTOMER_EMAIL || 'ali@customer.com';
+const CUSTOMER_PASSWORD = process.env.E2E_CUSTOMER_PASSWORD || 'password123';
 
 test.describe('Customer Ordering Journey', () => {
   test('login -> discover restaurant -> verify JSON-LD -> customize item -> cart & checkout', async ({

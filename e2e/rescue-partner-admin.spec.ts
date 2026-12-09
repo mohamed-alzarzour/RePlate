@@ -1,11 +1,11 @@
 import { test, expect } from '@playwright/test';
 
-const PARTNER_EMAIL = process.env.E2E_PARTNER_EMAIL || 'partner@replate.tr';
-const PARTNER_PASSWORD = process.env.E2E_PARTNER_PASSWORD || 'RePlate2026!';
-const COURIER_EMAIL = process.env.E2E_COURIER_EMAIL || 'courier@replate.tr';
-const COURIER_PASSWORD = process.env.E2E_COURIER_PASSWORD || 'RePlate2026!';
-const ADMIN_EMAIL = process.env.E2E_ADMIN_EMAIL || 'admin@replate.tr';
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || 'RePlate2026!';
+const PARTNER_EMAIL = process.env.E2E_PARTNER_EMAIL || 'partner1@replate.com';
+const PARTNER_PASSWORD = process.env.E2E_PARTNER_PASSWORD || 'password123';
+const COURIER_EMAIL = process.env.E2E_COURIER_EMAIL || 'courier1@replate.com';
+const COURIER_PASSWORD = process.env.E2E_COURIER_PASSWORD || 'password123';
+const ADMIN_EMAIL = process.env.E2E_ADMIN_EMAIL || 'admin@replate.com';
+const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || 'password123';
 
 async function signIn(page: import('@playwright/test').Page, email: string, password: string) {
   await page.goto('/login');

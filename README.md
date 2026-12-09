@@ -46,10 +46,13 @@ Visit **http://localhost:3000** (health check at `GET /api/health`).
 ### Seeded Demo Accounts (`prisma/seed.ts`)
 | Role | Email | Password | Portal |
 |---|---|---|---|
-| Customer | `customer@replate.tr` | `RePlate2026!` | `/`, `/search`, `/rescue`, `/profile` |
-| Partner | `partner@replate.tr` | `RePlate2026!` | `/restaurant/dashboard` |
-| Courier | `courier@replate.tr` | `RePlate2026!` | `/courier` |
-| Admin (Global) | `admin@replate.tr` | `RePlate2026!` | `/admin` |
+| Customer | `ali@customer.com` (also `fatma@customer.com`, `zeynep@customer.com`) | `password123` | `/`, `/search`, `/rescue`, `/profile` |
+| Partner | `partner1@replate.com` .. `partner7@replate.com` (`pending@replate.com`) | `password123` | `/restaurant/dashboard` |
+| Courier | `courier1@replate.com` / `courier2@replate.com` | `password123` | `/courier` |
+| Admin (Global) | `admin@replate.com` | `password123` | `/admin` |
+| Admin (Regional) | `admin.karabuk@replate.com` / `admin.kastamonu@replate.com` | `password123` | `/admin` |
+
+**Seeded Promo Coupons:** `WELCOME20`, `RESCUE50`, `KARABUK25`
 
 ---
 
