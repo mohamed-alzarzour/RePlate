@@ -159,11 +159,12 @@ export async function POST(request: NextRequest) {
     });
 
     await createAuditLog({
-      action: 'ADMIN_SUPPORT_TICKET_CREATED',
+      action: 'TICKET_ESCALATED',
       adminId: ctx.adminId,
       targetId: ticket.id,
-      targetType: 'SUPPORT_TICKET',
+      targetType: 'TICKET',
       details: {
+        event: 'admin_internal_support_created',
         subject,
         targetAdminId: targetNode.id,
         targetAdminName: targetNode.name,

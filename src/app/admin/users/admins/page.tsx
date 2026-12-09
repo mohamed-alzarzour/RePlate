@@ -33,7 +33,7 @@ import {
   ADMIN_DEPARTMENTS,
   splitFullName,
 } from '@/lib/world-cities';
-import type { AdminTier } from '@/lib/admin-hierarchy';
+import { MAX_CITY_ADMIN_CITIES, type AdminTier } from '@/lib/admin-hierarchy';
 
 interface AdminUser {
   id: string;
@@ -100,6 +100,8 @@ function PyramidAccessPicker({
     return base.filter((c) => c.toLowerCase().includes(q));
   }, [activeRegionTab, cityQuery]);
 
+  const atCityLimit = tier === 'CITY' && selectedCities.length >= MAX_CITY_ADMIN_CITIES;
+
   const toggleCity = (city: string) => {
     const exists = selectedCities.some(
       (c) => c.toLocaleLowerCase('tr-TR') === city.toLocaleLowerCase('tr-TR')
@@ -111,6 +113,9 @@ function PyramidAccessPicker({
         )
       );
     } else {
+      if (tier === 'CITY' && selectedCities.length >= MAX_CITY_ADMIN_CITIES) {
+        return;
+      }
       onCitiesChange([...selectedCities, city]);
     }
   };
@@ -118,6 +123,9 @@ function PyramidAccessPicker({
   const addCustomCity = () => {
     const trimmed = customCity.trim();
     if (!trimmed) return;
+    if (tier === 'CITY' && selectedCities.length >= MAX_CITY_ADMIN_CITIES) {
+      return;
+    }
     const exists = selectedCities.some(
       (c) => c.toLocaleLowerCase('tr-TR') === trimmed.toLocaleLowerCase('tr-TR')
     );
@@ -144,7 +152,12 @@ function PyramidAccessPicker({
       <div className="grid sm:grid-cols-3 gap-2">
         <button
           type="button"
-          onClick={() => onTierChange('CITY')}
+          onClick={() => {
+            onTierChange('CITY');
+            if (selectedCities.length > MAX_CITY_ADMIN_CITIES) {
+              onCitiesChange(selectedCities.slice(0, MAX_CITY_ADMIN_CITIES));
+            }
+          }}
           className={`p-2.5 rounded-xl border text-left transition-all ${
             tier === 'CITY'
               ? 'bg-white border-blue-500 ring-2 ring-blue-100'
@@ -153,10 +166,10 @@ function PyramidAccessPicker({
         >
           <div className="flex items-center gap-1.5 font-semibold text-xs text-gray-900">
             <MapPin className="w-3.5 h-3.5 text-blue-600" />
-            Normal Admin · City
+            Normal Admin · City (1–{MAX_CITY_ADMIN_CITIES})
           </div>
           <p className="text-[11px] text-gray-500 mt-0.5">
-            Base of pyramid. Manages assigned city/cities &amp; views only own logs.
+            Manages up to {MAX_CITY_ADMIN_CITIES} independent cities &amp; views own logs.
           </p>
         </button>
 
@@ -174,7 +187,7 @@ function PyramidAccessPicker({
             Normal Admin · Region
           </div>
           <p className="text-[11px] text-indigo-700/80 mt-0.5">
-            Middle tier. Manages a country/region &amp; views city admins&apos; logs below them.
+            Covers a country/region + optional direct cities &amp; supervises City Admins below.
           </p>
         </button>
 
@@ -197,7 +210,7 @@ function PyramidAccessPicker({
             Super Admin · Global
           </div>
           <p className="text-[11px] text-purple-700/80 mt-0.5">
-            Top of pyramid. Worldwide access, creates admins &amp; sees ALL logs.
+            Governance only (no city assignment). Creates admins, oversees platform &amp; handles admin escalations.
           </p>
         </button>
       </div>
@@ -206,8 +219,9 @@ function PyramidAccessPicker({
         <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-800 flex items-start gap-2">
           <Crown className="w-4 h-4 text-purple-600 shrink-0 mt-0.5" />
           <div>
-            <strong>Super Admin (Global):</strong> Unrestricted worldwide access across all cities,
-            full admin creation rights, and visibility over every admin&apos;s audit logs.
+            <strong>Super Admin (Global Governance — No Specific Cities):</strong> Oversees all
+            admins, handles direct Admin-to-Admin support requests, views all audit logs, and has
+            read-only oversight across all Users, Restaurants, Couriers, and Orders.
           </div>
         </div>
       ) : (
@@ -277,12 +291,29 @@ function PyramidAccessPicker({
 
           {/* Selected Cities Chips */}
           <div>
-            <p className="text-[11px] font-semibold uppercase text-gray-500 mb-1.5">
-              Assigned World Cities ({selectedCities.length})
-            </p>
+            <div className="flex items-center justify-between mb-1.5">
+              <p className="text-[11px] font-semibold uppercase text-gray-500">
+                {tier === 'REGION'
+                  ? `Direct Cities (Optional — ${selectedCities.length} selected)`
+                  : `Assigned Cities (${selectedCities.length} / ${MAX_CITY_ADMIN_CITIES} max)`}
+              </p>
+              {atCityLimit && (
+                <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                  Max {MAX_CITY_ADMIN_CITIES} cities reached for City Admin
+                </span>
+              )}
+            </div>
             {selectedCities.length === 0 ? (
-              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                Pick one or more cities below, or type any city in the world.
+              <p
+                className={`text-xs rounded-lg px-2.5 py-1.5 border ${
+                  tier === 'REGION'
+                    ? 'text-indigo-800 bg-indigo-50 border-indigo-200'
+                    : 'text-amber-700 bg-amber-50 border-amber-200'
+                }`}
+              >
+                {tier === 'REGION'
+                  ? 'No direct cities selected — this Regional Admin will cover all cities in their Country/Region. You may optionally pick direct cities below too.'
+                  : `Pick 1 to ${MAX_CITY_ADMIN_CITIES} cities below, or type any city in the world.`}
               </p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
@@ -310,6 +341,7 @@ function PyramidAccessPicker({
           <div className="flex gap-2">
             <input
               value={customCity}
+              disabled={atCityLimit}
               onChange={(e) => setCustomCity(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
@@ -317,13 +349,18 @@ function PyramidAccessPicker({
                   addCustomCity();
                 }
               }}
-              placeholder="Type ANY city in the world (e.g., Berlin, Riyadh, Tokyo, Toronto)..."
-              className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 outline-none"
+              placeholder={
+                atCityLimit
+                  ? `City Admin limit (${MAX_CITY_ADMIN_CITIES} cities) reached — remove one to add another`
+                  : 'Type ANY city in the world (e.g., Berlin, Riyadh, Tokyo, Toronto)...'
+              }
+              className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 outline-none disabled:bg-gray-100 disabled:text-gray-400"
             />
             <button
               type="button"
+              disabled={atCityLimit || !customCity.trim()}
               onClick={addCustomCity}
-              className="px-3 py-2 bg-purple-600 text-white rounded-lg text-xs font-semibold hover:bg-purple-700 whitespace-nowrap"
+              className="px-3 py-2 bg-purple-600 text-white rounded-lg text-xs font-semibold hover:bg-purple-700 whitespace-nowrap disabled:opacity-40"
             >
               + Add City
             </button>
@@ -379,11 +416,14 @@ function PyramidAccessPicker({
                 <button
                   key={city}
                   type="button"
+                  disabled={!active && atCityLimit}
                   onClick={() => toggleCity(city)}
                   className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
                     active
                       ? 'bg-purple-600 text-white border-purple-600'
-                      : 'bg-white text-gray-700 border-gray-200 hover:border-purple-300'
+                      : atCityLimit
+                        ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                        : 'bg-white text-gray-700 border-gray-200 hover:border-purple-300'
                   }`}
                 >
                   {city}
@@ -530,9 +570,19 @@ export default function AdminManagementPage() {
     e.preventDefault();
     setFormError(null);
 
-    if (createTier !== 'GLOBAL' && jurisdictions.length === 0) {
-      setFormError('Please assign at least one city for a Normal Admin, or switch to Super Admin (Global).');
+    if (createTier === 'REGION' && !createScopeRegion.trim()) {
+      setFormError('Please specify a country or region for a Regional Admin account.');
       return;
+    }
+    if (createTier === 'CITY') {
+      if (jurisdictions.length === 0) {
+        setFormError('Please assign at least one city for a City Admin account.');
+        return;
+      }
+      if (jurisdictions.length > MAX_CITY_ADMIN_CITIES) {
+        setFormError(`A city-level Normal Admin can be assigned at most ${MAX_CITY_ADMIN_CITIES} cities.`);
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -573,9 +623,19 @@ export default function AdminManagementPage() {
     if (!editingAdmin) return;
     setFormError(null);
 
-    if (editTier !== 'GLOBAL' && editJurisdictions.length === 0) {
-      setFormError('Please assign at least one city, or switch to Super Admin (Global).');
+    if (editTier === 'REGION' && !editScopeRegion.trim()) {
+      setFormError('Please specify a country or region for a Regional Admin account.');
       return;
+    }
+    if (editTier === 'CITY') {
+      if (editJurisdictions.length === 0) {
+        setFormError('Please assign at least one city for a City Admin account.');
+        return;
+      }
+      if (editJurisdictions.length > MAX_CITY_ADMIN_CITIES) {
+        setFormError(`A city-level Normal Admin can be assigned at most ${MAX_CITY_ADMIN_CITIES} cities.`);
+        return;
+      }
     }
 
     setSubmitting(true);

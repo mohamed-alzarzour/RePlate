@@ -76,6 +76,7 @@ interface UserDetailsModalProps {
   onClose: () => void;
   onStartChat?: (userId: string) => void;
   onUpdated?: () => void;
+  readOnly?: boolean;
 }
 
 export function UserDetailsModal({
@@ -84,6 +85,7 @@ export function UserDetailsModal({
   onClose,
   onStartChat,
   onUpdated,
+  readOnly = false,
 }: UserDetailsModalProps) {
   const [user, setUser] = useState<UserDetails | null>(null);
   const [callerIsGlobalAdmin, setCallerIsGlobalAdmin] = useState(false);
@@ -240,7 +242,11 @@ export function UserDetailsModal({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        {user.role === 'ADMIN' && !callerIsGlobalAdmin ? (
+                        {readOnly || callerIsGlobalAdmin ? (
+                          <span className="px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-semibold">
+                            Global Oversight · View Only
+                          </span>
+                        ) : user.role === 'ADMIN' ? (
                           <span className="px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-semibold">
                             ADMIN · Managed by Super Admin Only
                           </span>
@@ -327,7 +333,7 @@ export function UserDetailsModal({
                       </div>
                     </div>
 
-                    {onStartChat && (
+                    {onStartChat && !readOnly && !callerIsGlobalAdmin && (
                       <button
                         type="button"
                         onClick={() => onStartChat(user.id)}

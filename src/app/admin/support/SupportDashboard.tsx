@@ -1,4 +1,7 @@
-// Support Dashboard Client Component - Deep links (?ticket=), ALL/CLOSED filters, Priority, Reopen & safe polling
+// Role-Aware Admin Support Hub
+// - Super Admin (GLOBAL): Admin Requests to Me | All Admin Escalations | Customer Ticket Oversight (read-only by admin/city)
+// - Regional Admin (REGION): Customer Tickets (Region/Direct) | Admin Requests to Me | Contact Super Admin (targeted)
+// - City Admin (CITY): Customer Tickets (1-3 cities) | Contact Regional / Super Admin (targeted)
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -14,14 +17,41 @@ import {
   Loader2,
   ExternalLink,
   RotateCcw,
+  Crown,
+  Shield,
+  Plus,
+  X,
+  AlertCircle,
+  Globe,
+  MapPin,
+  Eye,
+  Inbox,
+  SendHorizontal,
+  UserCheck,
 } from 'lucide-react';
 import { UserDetailsModal } from '@/presentation/components/features/admin/UserDetailsModal';
+import type { AdminTier } from '@/lib/admin-hierarchy';
 
 interface TicketUser {
   id: string;
   name: string;
   email: string;
-  avatar: string | null;
+  avatar?: string | null;
+  role?: string;
+  employeeNumber?: string | null;
+  adminTier?: string | null;
+  adminScopeRegion?: string | null;
+  adminJurisdiction?: string[];
+}
+
+interface TargetAdminSummary {
+  id: string;
+  name: string;
+  email: string;
+  employeeNumber?: string | null;
+  adminTier?: string | null;
+  adminScopeRegion?: string | null;
+  jobTitle?: string | null;
 }
 
 interface Message {
@@ -40,13 +70,57 @@ interface Message {
 interface Ticket {
   id: string;
   subject: string;
+  channel: 'CUSTOMER_SUPPORT' | 'ADMIN_INTERNAL';
   status: 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+  region?: string | null;
+  targetAdminId?: string | null;
+  handledByAdminId?: string | null;
   createdAt: string;
   updatedAt: string;
   user: TicketUser;
+  targetAdmin?: TargetAdminSummary | null;
+  handledByAdmin?: {
+    id: string;
+    name: string;
+    email: string;
+    employeeNumber?: string | null;
+    adminTier?: string | null;
+  } | null;
+  order?: { id: string; orderNumber: string; status: string } | null;
   messages: Message[];
 }
+
+interface FilterableAdmin {
+  id: string;
+  name: string;
+  email: string;
+  employeeNumber: string | null;
+  adminTier: string;
+  adminScopeRegion: string | null;
+  adminJurisdiction: string[];
+}
+
+interface RecipientOption {
+  id: string;
+  name: string;
+  surname?: string | null;
+  email: string;
+  employeeNumber?: string | null;
+  department?: string | null;
+  jobTitle?: string | null;
+  adminTier: string;
+  adminScopeRegion?: string | null;
+  adminJurisdiction?: string[];
+  isDirectSupervisor?: boolean;
+}
+
+type HubTab =
+  | 'admin_inbox'
+  | 'admin_all'
+  | 'admin_sent'
+  | 'customer_tickets'
+  | 'customer_oversight';
 
 const STATUS_COLORS: Record<string, string> = {
   ALL: 'bg-gray-900 text-white',
@@ -74,41 +148,114 @@ const FILTER_STATUSES = [
 ] as const;
 
 interface SupportDashboardProps {
-  userId?: string;
-  userRole?: string;
+  userId: string;
+  adminTier: AdminTier;
+  adminScopeRegion?: string | null;
+  directCities?: string[];
 }
 
-export function SupportDashboard(_props: SupportDashboardProps) {
-  void _props;
+export function SupportDashboard({
+  userId,
+  adminTier,
+  adminScopeRegion,
+  directCities = [],
+}: SupportDashboardProps) {
   const searchParams = useSearchParams();
   const deepLinkedTicketId = searchParams.get('ticket');
 
+  const isGlobal = adminTier === 'GLOBAL';
+  const isRegion = adminTier === 'REGION';
+  const isCity = adminTier === 'CITY';
+
+  const [activeTab, setActiveTab] = useState<HubTab>(
+    isGlobal ? 'admin_inbox' : 'customer_tickets'
+  );
+  const [scopeMode, setScopeMode] = useState<'region' | 'direct'>('region');
+
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
+  const [selectedPermissions, setSelectedPermissions] = useState<{
+    canReply: boolean;
+    canManageStatus: boolean;
+    readOnly: boolean;
+  }>({ canReply: true, canManageStatus: true, readOnly: false });
+
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState('');
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [oversightAdminId, setOversightAdminId] = useState('');
+  const [oversightCity, setOversightCity] = useState('');
+  const [filterableAdmins, setFilterableAdmins] = useState<FilterableAdmin[]>([]);
   const [isUserDetailsOpen, setIsUserDetailsOpen] = useState(false);
+
+  // Targeted Admin-to-Admin Ticket Modal
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [recipientsLoading, setRecipientsLoading] = useState(false);
+  const [regionalRecipients, setRegionalRecipients] = useState<RecipientOption[]>([]);
+  const [superRecipients, setSuperRecipients] = useState<RecipientOption[]>([]);
+  const [recipientGroup, setRecipientGroup] = useState<'REGION' | 'GLOBAL'>(
+    isRegion ? 'GLOBAL' : 'REGION'
+  );
+  const [selectedRecipientId, setSelectedRecipientId] = useState('');
+  const [newSubject, setNewSubject] = useState('');
+  const [newPriority, setNewPriority] = useState<'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT'>('MEDIUM');
+  const [newMessage, setNewMessage] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const buildQueryParams = useCallback(() => {
+    const params = new URLSearchParams({ status: statusFilter });
+    if (activeTab === 'admin_inbox') {
+      params.set('channel', 'ADMIN_INTERNAL');
+      params.set('box', 'inbox');
+    } else if (activeTab === 'admin_all') {
+      params.set('channel', 'ADMIN_INTERNAL');
+      params.set('box', 'all');
+    } else if (activeTab === 'admin_sent') {
+      params.set('channel', 'ADMIN_INTERNAL');
+      params.set('box', 'sent');
+    } else if (activeTab === 'customer_oversight') {
+      params.set('channel', 'CUSTOMER_SUPPORT');
+      if (oversightAdminId) params.set('adminId', oversightAdminId);
+      if (oversightCity.trim()) params.set('city', oversightCity.trim());
+    } else {
+      params.set('channel', 'CUSTOMER_SUPPORT');
+      if (isRegion) params.set('scope', scopeMode);
+    }
+    if (searchQuery.trim()) params.set('q', searchQuery.trim());
+    return params;
+  }, [activeTab, statusFilter, oversightAdminId, oversightCity, isRegion, scopeMode, searchQuery]);
 
   const fetchTickets = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const response = await fetch(`/api/admin/support?status=${encodeURIComponent(statusFilter)}`);
+        const params = buildQueryParams();
+        const response = await fetch(`/api/admin/support?${params.toString()}`);
         const data = await response.json();
         if (response.ok) {
           setTickets(data.tickets || []);
+          if (Array.isArray(data.filterableAdmins) && data.filterableAdmins.length > 0) {
+            setFilterableAdmins(data.filterableAdmins);
+          }
+          setErrorBanner(null);
+        } else if (!silent) {
+          setErrorBanner(data.error || 'Failed to load tickets');
         }
-      } catch (error) {
-        console.error('Fetch tickets error:', error);
+      } catch (err) {
+        if (!silent) {
+          setErrorBanner(err instanceof Error ? err.message : 'Failed to load tickets');
+        }
       } finally {
         if (!silent) setLoading(false);
       }
     },
-    [statusFilter]
+    [buildQueryParams]
   );
 
   const fetchTicketDetails = useCallback(async (ticketId: string) => {
@@ -117,6 +264,9 @@ export function SupportDashboard(_props: SupportDashboardProps) {
       const data = await response.json();
       if (response.ok && data.ticket) {
         setSelectedTicket(data.ticket);
+        if (data.permissions) {
+          setSelectedPermissions(data.permissions);
+        }
       }
     } catch (error) {
       console.error('Fetch ticket error:', error);
@@ -124,22 +274,11 @@ export function SupportDashboard(_props: SupportDashboardProps) {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const response = await fetch(`/api/admin/support?status=${encodeURIComponent(statusFilter)}`);
-        const data = await response.json();
-        if (!cancelled && response.ok) {
-          setTickets(data.tickets || []);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [statusFilter]);
+    const timer = setTimeout(() => {
+      void fetchTickets(false);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [fetchTickets]);
 
   // Honor ?ticket=<id> deep links
   useEffect(() => {
@@ -149,15 +288,24 @@ export function SupportDashboard(_props: SupportDashboardProps) {
       const res = await fetch(`/api/admin/support/${encodeURIComponent(deepLinkedTicketId)}`);
       const data = await res.json();
       if (!cancelled && res.ok && data.ticket) {
-        setSelectedTicket(data.ticket);
+        const t = data.ticket as Ticket;
+        setSelectedTicket(t);
+        if (data.permissions) setSelectedPermissions(data.permissions);
+        if (t.channel === 'ADMIN_INTERNAL') {
+          if (t.targetAdminId === userId) setActiveTab('admin_inbox');
+          else if (t.user.id === userId) setActiveTab('admin_sent');
+          else if (isGlobal) setActiveTab('admin_all');
+        } else {
+          setActiveTab(isGlobal ? 'customer_oversight' : 'customer_tickets');
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [deepLinkedTicketId]);
+  }, [deepLinkedTicketId, userId, isGlobal]);
 
-  // Non-hijacking background poll every 10s (preserves user's draft input & scroll)
+  // Background poll every 12s
   const selectedId = selectedTicket?.id;
   useEffect(() => {
     const interval = setInterval(() => {
@@ -165,7 +313,7 @@ export function SupportDashboard(_props: SupportDashboardProps) {
       if (selectedId) {
         void fetchTicketDetails(selectedId);
       }
-    }, 10000);
+    }, 12000);
     return () => clearInterval(interval);
   }, [fetchTickets, fetchTicketDetails, selectedId]);
 
@@ -173,299 +321,866 @@ export function SupportDashboard(_props: SupportDashboardProps) {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [selectedTicket?.messages?.length]);
 
+  const openCreateInternalModal = async () => {
+    setCreateModalOpen(true);
+    setCreateError(null);
+    setSelectedRecipientId('');
+    setNewSubject('');
+    setNewMessage('');
+    setNewPriority('MEDIUM');
+    setRecipientsLoading(true);
+    try {
+      const res = await fetch('/api/admin/support/recipients');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load administrators');
+      const regs: RecipientOption[] = data.regionalAdmins || [];
+      const sups: RecipientOption[] = data.superAdmins || [];
+      setRegionalRecipients(regs);
+      setSuperRecipients(sups);
+      if (isRegion || regs.length === 0) {
+        setRecipientGroup('GLOBAL');
+        if (sups.length === 1) setSelectedRecipientId(sups[0].id);
+      } else {
+        setRecipientGroup('REGION');
+        if (regs.length === 1) setSelectedRecipientId(regs[0].id);
+      }
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Failed to load recipient admins');
+    } finally {
+      setRecipientsLoading(false);
+    }
+  };
+
+  const handleCreateInternalTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedRecipientId) {
+      setCreateError('Please choose the specific administrator you want to contact.');
+      return;
+    }
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const res = await fetch('/api/admin/support/internal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetAdminId: selectedRecipientId,
+          subject: newSubject.trim(),
+          message: newMessage.trim(),
+          priority: newPriority,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to send request');
+
+      setCreateModalOpen(false);
+      setActiveTab('admin_sent');
+      if (data.ticket) {
+        setSelectedTicket(data.ticket);
+        setSelectedPermissions({ canReply: true, canManageStatus: true, readOnly: false });
+      }
+      await fetchTickets(true);
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Failed to send request');
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!message.trim() || !selectedTicket) return;
+    if (!message.trim() || !selectedTicket || !selectedPermissions.canReply) return;
 
     setSending(true);
+    setErrorBanner(null);
     try {
       const response = await fetch(`/api/admin/support/${encodeURIComponent(selectedTicket.id)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: message.trim() }),
       });
-
       const data = await response.json();
-      if (response.ok && data.message) {
-        setSelectedTicket((prev) =>
-          prev
-            ? {
-                ...prev,
-                status: 'WAITING_CUSTOMER',
-                messages: [...prev.messages, data.message],
-              }
-            : null
-        );
-        setMessage('');
-        void fetchTickets(true);
-      } else {
-        alert(data.error || 'Failed to send reply');
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to send message');
       }
+      setMessage('');
+      await fetchTicketDetails(selectedTicket.id);
+      await fetchTickets(true);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to send message');
     } finally {
       setSending(false);
     }
   };
 
-  const patchTicket = async (payload: {
-    status?: Ticket['status'];
-    priority?: Ticket['priority'];
-  }) => {
-    if (!selectedTicket) return;
+  const updateTicketStatus = async (status: Ticket['status']) => {
+    if (!selectedTicket || !selectedPermissions.canManageStatus) return;
     try {
-      const response = await fetch(`/api/admin/support/${encodeURIComponent(selectedTicket.id)}`, {
+      const res = await fetch(`/api/admin/support/${encodeURIComponent(selectedTicket.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ status }),
       });
-      if (response.ok) {
-        setSelectedTicket((prev) => (prev ? { ...prev, ...payload } : null));
-        void fetchTickets(true);
-      }
-    } catch (error) {
-      console.error('Update ticket error:', error);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update status');
+      await fetchTicketDetails(selectedTicket.id);
+      await fetchTickets(true);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to update status');
     }
   };
 
-  const filteredTickets = tickets.filter(
-    (t) =>
-      t.subject.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.user.email.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const updateTicketPriority = async (priority: Ticket['priority']) => {
+    if (!selectedTicket || !selectedPermissions.canManageStatus) return;
+    try {
+      const res = await fetch(`/api/admin/support/${encodeURIComponent(selectedTicket.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ priority }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update priority');
+      await fetchTicketDetails(selectedTicket.id);
+      await fetchTickets(true);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to update priority');
+    }
+  };
+
+  const hubTabs: Array<{ id: HubTab; label: string; icon: React.ReactNode }> = isGlobal
+    ? [
+        { id: 'admin_inbox', label: 'Admin Requests to Me', icon: <Inbox className="w-4 h-4" /> },
+        { id: 'admin_all', label: 'All Admin Escalations', icon: <Shield className="w-4 h-4" /> },
+        {
+          id: 'customer_oversight',
+          label: 'Customer Ticket Oversight (Read-Only)',
+          icon: <Eye className="w-4 h-4" />,
+        },
+      ]
+    : isRegion
+      ? [
+          {
+            id: 'customer_tickets',
+            label: 'Customer Tickets',
+            icon: <MessageSquare className="w-4 h-4" />,
+          },
+          { id: 'admin_inbox', label: 'Admin Requests to Me', icon: <Inbox className="w-4 h-4" /> },
+          {
+            id: 'admin_sent',
+            label: 'Contact Super Admin',
+            icon: <SendHorizontal className="w-4 h-4" />,
+          },
+        ]
+      : [
+          {
+            id: 'customer_tickets',
+            label: 'Customer Tickets',
+            icon: <MessageSquare className="w-4 h-4" />,
+          },
+          {
+            id: 'admin_sent',
+            label: 'Contact Regional / Super Admin',
+            icon: <SendHorizontal className="w-4 h-4" />,
+          },
+        ];
+
+  const activeRecipientChoices =
+    recipientGroup === 'REGION' ? regionalRecipients : superRecipients;
 
   return (
-    <div className="bg-gray-100">
-      <div className="flex h-[calc(100vh-10.5rem)]">
-        {/* Ticket List */}
-        <div
-          className={`${selectedTicket ? 'hidden md:flex' : 'flex'} flex-col w-full md:w-96 bg-white border-r border-gray-200`}
-        >
-          <div className="p-4 border-b border-gray-200">
-            <h2 className="text-lg font-bold text-gray-900 mb-3">Support Tickets</h2>
+    <div className="container mx-auto px-4 py-6 max-w-7xl space-y-4">
+      {/* Top Role Header & Primary CTA */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
+            {isGlobal ? (
+              <Crown className="w-6 h-6 text-purple-600" />
+            ) : (
+              <MessageSquare className="w-6 h-6 text-red-500" />
+            )}
+            {isGlobal ? 'Admin Support & Customer Ticket Oversight' : 'Admin Support Hub'}
+          </h1>
+          <p className="text-sm text-gray-500 mt-0.5">
+            {isGlobal
+              ? 'Respond directly to Regional and City Admins who specifically select you, or audit local customer tickets (read-only).'
+              : isRegion
+                ? `Handle customer tickets for ${adminScopeRegion || 'your region'}, support your City Admins, or message a specific Super Admin.`
+                : 'Handle customer support strictly for your assigned cities, or open a direct ticket with a specific Regional or Super Admin.'}
+          </p>
+        </div>
 
-            <div className="relative mb-3">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+        <div className="flex flex-wrap items-center gap-2">
+          {isRegion && activeTab === 'customer_tickets' && directCities.length > 0 && (
+            <div className="inline-flex bg-white border border-gray-200 rounded-xl p-1 shadow-xs">
+              <button
+                type="button"
+                onClick={() => setScopeMode('region')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                  scopeMode === 'region'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" /> All Region
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeMode('direct')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                  scopeMode === 'direct'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <MapPin className="w-3.5 h-3.5" /> My Direct Cities ({directCities.length})
+              </button>
+            </div>
+          )}
+
+          {!isGlobal && (
+            <button
+              type="button"
+              onClick={() => void openCreateInternalModal()}
+              className="px-4 py-2.5 bg-purple-600 text-white rounded-xl text-xs font-bold hover:bg-purple-700 inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              {isRegion ? 'Message a Super Admin' : 'Contact Regional / Super Admin'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Role-Aware Mode Tabs */}
+      <div className="flex flex-wrap gap-2 bg-white p-1.5 rounded-2xl border border-gray-200 shadow-xs">
+        {hubTabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => {
+              setActiveTab(t.id);
+              setSelectedTicket(null);
+              setErrorBanner(null);
+            }}
+            className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+              activeTab === t.id
+                ? isGlobal
+                  ? 'bg-purple-600 text-white shadow-xs'
+                  : 'bg-gray-900 text-white shadow-xs'
+                : 'text-gray-600 hover:bg-gray-100'
+            }`}
+          >
+            {t.icon}
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Super Admin Oversight Filter Bar */}
+      {isGlobal && activeTab === 'customer_oversight' && (
+        <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-purple-900">
+              <Eye className="w-4 h-4 text-purple-600 shrink-0" />
+              <span>
+                <strong>Customer Support Oversight (Read-Only):</strong> Routine customer tickets
+                are routed directly to their local City/Regional Admin. Use the filters below to
+                inspect tickets handled by a specific admin or city.
+              </span>
+            </div>
+            <span className="px-2.5 py-0.5 bg-white border border-purple-200 rounded-full text-[11px] font-bold text-purple-700">
+              READ-ONLY AUDIT
+            </span>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-purple-800 mb-1">
+                Inspect Tickets for Specific Admin
+              </label>
+              <select
+                value={oversightAdminId}
+                onChange={(e) => setOversightAdminId(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl text-xs font-medium"
+              >
+                <option value="">All City &amp; Regional Admins</option>
+                {filterableAdmins.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                    {a.employeeNumber ? ` (${a.employeeNumber})` : ''} —{' '}
+                    {a.adminTier === 'REGION'
+                      ? `Region: ${a.adminScopeRegion || 'Assigned'}`
+                      : `Cities: ${a.adminJurisdiction.join(', ')}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-purple-800 mb-1">
+                Filter by City / Area
+              </label>
+              <input
+                type="text"
+                value={oversightCity}
+                onChange={(e) => setOversightCity(e.target.value)}
+                placeholder="e.g. Karabük, Kastamonu, Istanbul..."
+                className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl text-xs"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {errorBanner && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          {errorBanner}
+        </div>
+      )}
+
+      {/* Main Split Inbox + Thread View */}
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden h-[calc(100vh-20rem)] min-h-[520px] flex">
+        {/* Left: Ticket List */}
+        <div
+          className={`w-full md:w-96 border-r border-gray-200 flex flex-col shrink-0 ${
+            selectedTicket ? 'hidden md:flex' : 'flex'
+          }`}
+        >
+          <div className="p-3.5 border-b border-gray-100 space-y-2.5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search tickets or users..."
-                className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none"
+                placeholder="Search subject, person, city, order #..."
+                className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-purple-500 outline-none"
               />
             </div>
 
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
-              {FILTER_STATUSES.map((status) => (
+            <div className="flex flex-wrap gap-1">
+              {FILTER_STATUSES.map((s) => (
                 <button
-                  key={status}
+                  key={s}
                   type="button"
-                  onClick={() => {
-                    setLoading(true);
-                    setStatusFilter(status);
-                  }}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-full whitespace-nowrap transition-colors ${
-                    statusFilter === status
-                      ? STATUS_COLORS[status]
+                  onClick={() => setStatusFilter(s)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                    statusFilter === s
+                      ? STATUS_COLORS[s]
                       : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                   }`}
                 >
-                  {status.replace(/_/g, ' ')}
+                  {s.replace(/_/g, ' ')}
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto">
+          <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
             {loading ? (
-              <div className="flex items-center justify-center h-32">
-                <Loader2 className="w-6 h-6 animate-spin text-gray-400" />
+              <div className="flex items-center justify-center py-14 text-gray-400">
+                <Loader2 className="w-6 h-6 animate-spin" />
               </div>
-            ) : filteredTickets.length === 0 ? (
-              <div className="text-center py-12 text-gray-500 text-sm">
-                <MessageSquare className="w-10 h-10 mx-auto mb-2 text-gray-300" />
-                <p>No tickets found</p>
+            ) : tickets.length === 0 ? (
+              <div className="p-8 text-center text-gray-500 text-sm">
+                <MessageSquare className="w-9 h-9 mx-auto mb-2 text-gray-300" />
+                <p className="font-medium">No tickets in this view</p>
+                {!isGlobal && activeTab === 'admin_sent' && (
+                  <button
+                    type="button"
+                    onClick={() => void openCreateInternalModal()}
+                    className="mt-3 px-3.5 py-2 bg-purple-600 text-white rounded-xl text-xs font-semibold hover:bg-purple-700"
+                  >
+                    Start a Direct Admin Ticket
+                  </button>
+                )}
               </div>
             ) : (
-              filteredTickets.map((ticket) => (
-                <button
-                  key={ticket.id}
-                  type="button"
-                  onClick={() => fetchTicketDetails(ticket.id)}
-                  className={`w-full p-4 text-left border-b border-gray-100 hover:bg-gray-50 transition-colors ${
-                    selectedTicket?.id === ticket.id ? 'bg-blue-50' : ''
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2 mb-1">
-                    <h3 className="font-semibold text-sm text-gray-900 truncate">
-                      {ticket.subject}
-                    </h3>
-                    <span
-                      className={`px-2 py-0.5 text-[10px] font-bold rounded-full shrink-0 ${PRIORITY_COLORS[ticket.priority]}`}
-                    >
-                      {ticket.priority}
-                    </span>
-                  </div>
-                  <p className="text-xs text-gray-500 truncate">{ticket.user.name}</p>
-                  <div className="flex items-center gap-2 mt-2">
-                    <span
-                      className={`px-2 py-0.5 text-[10px] font-semibold rounded-full ${STATUS_COLORS[ticket.status]}`}
-                    >
-                      {ticket.status.replace(/_/g, ' ')}
-                    </span>
-                    <span className="text-[11px] text-gray-400">
-                      {new Date(ticket.updatedAt).toLocaleDateString()}
-                    </span>
-                  </div>
-                </button>
-              ))
+              tickets.map((t) => {
+                const isSelected = selectedTicket?.id === t.id;
+                const isInternal = t.channel === 'ADMIN_INTERNAL';
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => void fetchTicketDetails(t.id)}
+                    className={`w-full text-left p-3.5 transition-colors hover:bg-gray-50 ${
+                      isSelected ? 'bg-purple-50/70 border-l-4 border-purple-600' : ''
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-semibold text-sm text-gray-900 line-clamp-1">
+                        {t.subject}
+                      </p>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                          STATUS_COLORS[t.status] || 'bg-gray-100 text-gray-700'
+                        }`}
+                      >
+                        {t.status.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-gray-600">
+                      <span className="font-medium">{t.user.name}</span>
+                      {isInternal && t.targetAdmin && (
+                        <span className="text-[11px] text-purple-700 font-semibold">
+                          → {t.targetAdmin.name}
+                        </span>
+                      )}
+                      {t.region && (
+                        <span className="px-1.5 py-0.5 bg-gray-100 text-gray-600 rounded text-[10px]">
+                          {t.region}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-gray-400">
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-semibold ${
+                          PRIORITY_COLORS[t.priority] || 'bg-gray-100 text-gray-600'
+                        }`}
+                      >
+                        {t.priority}
+                      </span>
+                      <span>{new Date(t.updatedAt).toLocaleDateString()}</span>
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
 
-        {/* Chat Thread */}
-        <div className={`${selectedTicket ? 'flex' : 'hidden md:flex'} flex-col flex-1 bg-gray-50`}>
-          {selectedTicket ? (
+        {/* Right: Active Conversation Thread */}
+        <div
+          className={`flex-1 flex flex-col min-w-0 ${
+            selectedTicket ? 'flex' : 'hidden md:flex'
+          }`}
+        >
+          {!selectedTicket ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-gray-400 p-8 text-center">
+              <MessageSquare className="w-12 h-12 mb-3 text-gray-300" />
+              <p className="font-semibold text-gray-600">Select a ticket to inspect the thread</p>
+              <p className="text-xs text-gray-400 mt-1 max-w-sm">
+                {isGlobal
+                  ? 'Direct admin tickets addressed to you are fully interactive. Customer tickets in Oversight are read-only.'
+                  : 'Respond to customers in your area, or open a direct thread with a specific Regional or Super Admin.'}
+              </p>
+            </div>
+          ) : (
             <>
-              <div className="bg-white border-b border-gray-200 p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
+              {/* Thread Header */}
+              <div className="p-4 border-b border-gray-200 bg-gray-50/70 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <button
                     type="button"
                     onClick={() => setSelectedTicket(null)}
-                    className="md:hidden p-2 hover:bg-gray-100 rounded-lg"
+                    className="md:hidden p-1.5 rounded-lg hover:bg-gray-200 text-gray-600"
+                    aria-label="Back to ticket list"
                   >
                     <ChevronLeft className="w-5 h-5" />
                   </button>
-                  <div>
-                    <h3 className="font-bold text-gray-900">{selectedTicket.subject}</h3>
-                    <button
-                      type="button"
-                      onClick={() => setIsUserDetailsOpen(true)}
-                      className="flex items-center gap-1 text-xs text-gray-500 hover:text-blue-600"
-                    >
-                      <User className="w-3.5 h-3.5" />
-                      {selectedTicket.user.name} • {selectedTicket.user.email}
-                      <ExternalLink className="w-3 h-3 ml-0.5" />
-                    </button>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-bold text-gray-900 text-sm truncate">
+                        {selectedTicket.subject}
+                      </h2>
+                      {selectedTicket.channel === 'ADMIN_INTERNAL' ? (
+                        <span className="px-2 py-0.5 bg-purple-100 text-purple-800 rounded-full text-[10px] font-bold">
+                          ADMIN-TO-ADMIN
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full text-[10px] font-bold">
+                          CUSTOMER TICKET
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 mt-0.5">
+                      <span className="inline-flex items-center gap-1">
+                        <User className="w-3.5 h-3.5" />
+                        From: <strong className="text-gray-700">{selectedTicket.user.name}</strong> (
+                        {selectedTicket.user.email})
+                      </span>
+                      {selectedTicket.targetAdmin && (
+                        <span className="inline-flex items-center gap-1 text-purple-700 font-semibold">
+                          <UserCheck className="w-3.5 h-3.5" />
+                          To: {selectedTicket.targetAdmin.name}
+                          {selectedTicket.targetAdmin.employeeNumber
+                            ? ` (${selectedTicket.targetAdmin.employeeNumber})`
+                            : ''}
+                        </span>
+                      )}
+                      {selectedTicket.handledByAdmin && (
+                        <span className="text-emerald-700 font-medium">
+                          Handled by: {selectedTicket.handledByAdmin.name}
+                        </span>
+                      )}
+                      {selectedTicket.region && (
+                        <span className="px-1.5 py-0.5 bg-gray-200/80 text-gray-700 rounded text-[11px]">
+                          {selectedTicket.region}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
+                {/* Controls */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="Ticket priority"
-                    value={selectedTicket.priority}
-                    onChange={(e) =>
-                      patchTicket({ priority: e.target.value as Ticket['priority'] })
-                    }
-                    className="px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold bg-white"
-                  >
-                    <option value="LOW">Low Priority</option>
-                    <option value="MEDIUM">Medium Priority</option>
-                    <option value="HIGH">High Priority</option>
-                    <option value="URGENT">Urgent</option>
-                  </select>
-
-                  {(selectedTicket.status === 'RESOLVED' || selectedTicket.status === 'CLOSED') ? (
+                  {selectedTicket.channel === 'CUSTOMER_SUPPORT' && (
                     <button
                       type="button"
-                      onClick={() => patchTicket({ status: 'OPEN' })}
-                      className="flex items-center gap-1 px-3 py-1.5 bg-blue-100 text-blue-700 rounded-lg text-xs font-semibold hover:bg-blue-200"
+                      onClick={() => setIsUserDetailsOpen(true)}
+                      className="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 hover:bg-gray-50 inline-flex items-center gap-1"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" /> Reopen
+                      <ExternalLink className="w-3.5 h-3.5" /> User Profile
                     </button>
-                  ) : (
+                  )}
+
+                  {selectedPermissions.canManageStatus ? (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => patchTicket({ status: 'RESOLVED' })}
-                        className="flex items-center gap-1 px-3 py-1.5 bg-green-100 text-green-700 rounded-lg text-xs font-semibold hover:bg-green-200"
+                      <select
+                        value={selectedTicket.priority}
+                        onChange={(e) =>
+                          void updateTicketPriority(e.target.value as Ticket['priority'])
+                        }
+                        aria-label="Ticket priority"
+                        className="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-semibold"
                       >
-                        <CheckCircle className="w-3.5 h-3.5" /> Resolve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => patchTicket({ status: 'CLOSED' })}
-                        className="flex items-center gap-1 px-3 py-1.5 bg-gray-100 text-gray-700 rounded-lg text-xs font-semibold hover:bg-gray-200"
-                      >
-                        <XCircle className="w-3.5 h-3.5" /> Close
-                      </button>
+                        <option value="LOW">LOW</option>
+                        <option value="MEDIUM">MEDIUM</option>
+                        <option value="HIGH">HIGH</option>
+                        <option value="URGENT">URGENT</option>
+                      </select>
+
+                      {selectedTicket.status !== 'RESOLVED' && selectedTicket.status !== 'CLOSED' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void updateTicketStatus('RESOLVED')}
+                            className="px-2.5 py-1.5 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700 inline-flex items-center gap-1"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" /> Resolve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void updateTicketStatus('CLOSED')}
+                            className="px-2.5 py-1.5 bg-gray-200 text-gray-700 rounded-lg text-xs font-semibold hover:bg-gray-300 inline-flex items-center gap-1"
+                          >
+                            <XCircle className="w-3.5 h-3.5" /> Close
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void updateTicketStatus('OPEN')}
+                          className="px-2.5 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 inline-flex items-center gap-1"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> Reopen
+                        </button>
+                      )}
                     </>
+                  ) : (
+                    <span className="px-2.5 py-1 bg-purple-100 text-purple-800 rounded-full text-[11px] font-bold">
+                      READ-ONLY OVERSIGHT
+                    </span>
                   )}
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                {selectedTicket.messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex ${msg.isFromAdmin ? 'justify-end' : 'justify-start'}`}
-                  >
+              {/* Messages Thread */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-50/30">
+                {selectedTicket.messages.map((msg) => {
+                  const isMine = msg.sender?.id === userId;
+                  return (
                     <div
-                      className={`max-w-[75%] rounded-2xl px-4 py-3 ${
-                        msg.isFromAdmin
-                          ? 'bg-blue-600 text-white rounded-br-md'
-                          : 'bg-white text-gray-900 rounded-bl-md shadow-sm border border-gray-100'
-                      }`}
+                      key={msg.id}
+                      className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
                     >
-                      <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
-                      <p
-                        className={`text-[11px] mt-1 ${
-                          msg.isFromAdmin ? 'text-blue-100' : 'text-gray-400'
+                      <div
+                        className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-xs ${
+                          isMine
+                            ? 'bg-purple-600 text-white rounded-br-sm'
+                            : msg.isFromAdmin
+                              ? 'bg-indigo-50 text-indigo-950 border border-indigo-200 rounded-bl-sm'
+                              : 'bg-white text-gray-800 border border-gray-200 rounded-bl-sm'
                         }`}
                       >
-                        {msg.sender?.name || (msg.isFromAdmin ? 'Support Admin' : 'Customer')} •{' '}
-                        {new Date(msg.createdAt).toLocaleTimeString()}
-                      </p>
+                        <p
+                          className={`text-[11px] font-semibold mb-1 ${
+                            isMine ? 'text-purple-100' : 'text-gray-500'
+                          }`}
+                        >
+                          {msg.sender?.name || (msg.isFromAdmin ? 'Admin' : 'Customer')} ·{' '}
+                          {new Date(msg.createdAt).toLocaleString()}
+                        </p>
+                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 <div ref={messagesEndRef} />
               </div>
 
-              {selectedTicket.status === 'CLOSED' ? (
-                <div className="bg-gray-100 border-t border-gray-200 p-4 text-center text-xs text-gray-600">
-                  This ticket is closed. Click <strong>Reopen</strong> above to continue chatting.
-                </div>
-              ) : (
-                <form onSubmit={sendMessage} className="bg-white border-t border-gray-200 p-4">
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={message}
-                      onChange={(e) => setMessage(e.target.value)}
-                      placeholder="Type your reply to the customer..."
-                      className="flex-1 px-4 py-2.5 text-sm border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none"
-                      disabled={sending}
-                    />
-                    <button
-                      type="submit"
-                      disabled={!message.trim() || sending}
-                      className="px-5 py-2.5 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 disabled:opacity-50"
-                    >
-                      {sending ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Send className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
+              {/* Reply Composer or Read-Only Notice */}
+              {selectedPermissions.canReply && selectedTicket.status !== 'CLOSED' ? (
+                <form
+                  onSubmit={sendMessage}
+                  className="p-3.5 border-t border-gray-200 bg-white flex gap-2"
+                >
+                  <input
+                    type="text"
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    placeholder={
+                      selectedTicket.channel === 'ADMIN_INTERNAL'
+                        ? 'Write a direct reply to this administrator...'
+                        : 'Write a reply to the customer...'
+                    }
+                    className="flex-1 px-4 py-2.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-purple-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sending || !message.trim()}
+                    className="px-4 py-2.5 bg-purple-600 text-white rounded-xl text-sm font-semibold hover:bg-purple-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+                  >
+                    {sending ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                    Send
+                  </button>
                 </form>
+              ) : (
+                <div className="p-3.5 border-t border-gray-200 bg-gray-50 text-center text-xs text-gray-500">
+                  {selectedTicket.status === 'CLOSED'
+                    ? 'This ticket is closed.'
+                    : selectedTicket.channel === 'CUSTOMER_SUPPORT'
+                      ? 'Global Super Admins inspect customer tickets in read-only oversight mode. The local City or Regional Admin handles replies.'
+                      : 'Only the sender and the specifically addressed administrator can reply to this internal ticket.'}
+                </div>
               )}
             </>
-          ) : (
-            <div className="flex-1 flex flex-col items-center justify-center text-gray-500">
-              <MessageSquare className="w-14 h-14 mb-3 text-gray-300" />
-              <p className="text-base font-semibold text-gray-800">Select a support ticket</p>
-              <p className="text-sm">Choose a conversation from the left queue to inspect and reply.</p>
-            </div>
           )}
         </div>
       </div>
 
-      {selectedTicket && (
+      {/* Targeted Admin-to-Admin Ticket Creation Modal */}
+      {createModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900">
+                  {isRegion ? 'Message a Specific Super Admin' : 'Request Support from an Admin'}
+                </h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Choose the exact administrator you want to message directly — no random routing.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100"
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateInternalTicket} className="p-5 space-y-4">
+              {createError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  {createError}
+                </div>
+              )}
+
+              {/* City Admin can toggle Regional Admin vs Super Admin */}
+              {isCity && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecipientGroup('REGION');
+                      setSelectedRecipientId(regionalRecipients[0]?.id || '');
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      recipientGroup === 'REGION'
+                        ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-100'
+                        : 'border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5 text-indigo-600" />
+                      Regional Admin ({regionalRecipients.length})
+                    </p>
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      Escalate to a specific Regional Admin overseeing your area
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecipientGroup('GLOBAL');
+                      setSelectedRecipientId(superRecipients[0]?.id || '');
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      recipientGroup === 'GLOBAL'
+                        ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-100'
+                        : 'border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
+                      <Crown className="w-3.5 h-3.5 text-purple-600" />
+                      Super Admin ({superRecipients.length})
+                    </p>
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      Contact a specific Global Super Admin directly
+                    </p>
+                  </button>
+                </div>
+              )}
+
+              {/* Explicit Recipient Selector */}
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-2">
+                  Select Specific {recipientGroup === 'REGION' ? 'Regional Admin' : 'Super Admin'} *
+                </label>
+                {recipientsLoading ? (
+                  <div className="py-6 text-center text-gray-400">
+                    <Loader2 className="w-5 h-5 animate-spin mx-auto" />
+                  </div>
+                ) : activeRecipientChoices.length === 0 ? (
+                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                    No active {recipientGroup === 'REGION' ? 'Regional Admins' : 'Super Admins'}{' '}
+                    found.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    {activeRecipientChoices.map((admin) => {
+                      const selected = selectedRecipientId === admin.id;
+                      return (
+                        <button
+                          key={admin.id}
+                          type="button"
+                          onClick={() => setSelectedRecipientId(admin.id)}
+                          className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                            selected
+                              ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-100'
+                              : 'bg-white border-gray-200 hover:border-purple-300'
+                          }`}
+                        >
+                          <div>
+                            <p className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
+                              {admin.name}
+                              {admin.employeeNumber && (
+                                <span className="px-1.5 py-0.5 bg-gray-100 text-gray-600 rounded font-mono text-[10px]">
+                                  {admin.employeeNumber}
+                                </span>
+                              )}
+                              {admin.isDirectSupervisor && (
+                                <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded text-[10px] font-bold">
+                                  Direct Supervisor
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-xs text-gray-500">
+                              {admin.jobTitle ||
+                                (admin.adminTier === 'GLOBAL'
+                                  ? 'Super Administrator'
+                                  : `Regional Admin (${admin.adminScopeRegion || ''})`)}{' '}
+                              · {admin.email}
+                            </p>
+                          </div>
+                          <span
+                            className={`w-4 h-4 rounded-full border-2 shrink-0 ${
+                              selected ? 'bg-purple-600 border-purple-600' : 'border-gray-300'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Subject *</label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={200}
+                    value={newSubject}
+                    onChange={(e) => setNewSubject(e.target.value)}
+                    placeholder="e.g., Restaurant payout escalation in Karabük"
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-purple-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Priority</label>
+                  <select
+                    value={newPriority}
+                    onChange={(e) =>
+                      setNewPriority(e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT')
+                    }
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
+                  >
+                    <option value="LOW">Low</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="HIGH">High</option>
+                    <option value="URGENT">Urgent</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Message *</label>
+                <textarea
+                  required
+                  minLength={3}
+                  maxLength={2000}
+                  rows={4}
+                  value={newMessage}
+                  onChange={(e) => setNewMessage(e.target.value)}
+                  placeholder="Describe the issue, order ID, or assistance needed..."
+                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-purple-500 outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateModalOpen(false)}
+                  className="px-4 py-2 bg-gray-100 text-gray-700 rounded-xl text-xs font-semibold hover:bg-gray-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating || !selectedRecipientId}
+                  className="px-4 py-2 bg-purple-600 text-white rounded-xl text-xs font-bold hover:bg-purple-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  {creating ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                  Send Direct Ticket
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {selectedTicket && isUserDetailsOpen && (
         <UserDetailsModal
           userId={selectedTicket.user.id}
           isOpen={isUserDetailsOpen}
           onClose={() => setIsUserDetailsOpen(false)}
+          readOnly={isGlobal}
         />
       )}
     </div>

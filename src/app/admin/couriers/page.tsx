@@ -22,6 +22,8 @@ import {
   Package,
   Radio,
   Shield,
+  Crown,
+  Globe,
 } from 'lucide-react';
 
 interface ActiveOrderBrief {
@@ -138,6 +140,10 @@ export default function AdminCouriersPage() {
   });
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'delivering' | 'offline'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [scopeMode, setScopeMode] = useState<'region' | 'direct'>('region');
+  const [adminTier, setAdminTier] = useState<'GLOBAL' | 'REGION' | 'CITY'>('CITY');
+  const [directCities, setDirectCities] = useState<string[]>([]);
+  const [isGlobalOversight, setIsGlobalOversight] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -151,26 +157,31 @@ export default function AdminCouriersPage() {
 
   const fetchCouriers = useCallback(async () => {
     try {
-      const params = new URLSearchParams({ status: statusFilter });
+      const params = new URLSearchParams({ status: statusFilter, scope: scopeMode });
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
       const res = await fetch(`/api/admin/couriers?${params.toString()}`, { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load couriers');
       setCouriers(data.couriers || []);
       if (data.summary) setSummary(data.summary);
+      if (data.scope) {
+        setAdminTier(data.scope.adminTier || (data.scope.isGlobal ? 'GLOBAL' : 'CITY'));
+        setDirectCities(data.scope.jurisdictions || []);
+        setIsGlobalOversight(Boolean(data.scope.isReadOnlyOversight || data.scope.isGlobal));
+      }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load couriers');
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, searchQuery]);
+  }, [statusFilter, searchQuery, scopeMode]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const params = new URLSearchParams({ status: statusFilter });
+        const params = new URLSearchParams({ status: statusFilter, scope: scopeMode });
         if (searchQuery.trim()) params.set('q', searchQuery.trim());
         const res = await fetch(`/api/admin/couriers?${params.toString()}`, { cache: 'no-store' });
         const data = await res.json();
@@ -178,6 +189,11 @@ export default function AdminCouriersPage() {
         if (!res.ok) throw new Error(data.error || 'Failed to load couriers');
         setCouriers(data.couriers || []);
         if (data.summary) setSummary(data.summary);
+        if (data.scope) {
+          setAdminTier(data.scope.adminTier || (data.scope.isGlobal ? 'GLOBAL' : 'CITY'));
+          setDirectCities(data.scope.jurisdictions || []);
+          setIsGlobalOversight(Boolean(data.scope.isReadOnlyOversight || data.scope.isGlobal));
+        }
         setError(null);
       } catch (err) {
         if (!cancelled) {
@@ -190,7 +206,7 @@ export default function AdminCouriersPage() {
     return () => {
       cancelled = true;
     };
-  }, [statusFilter, searchQuery]);
+  }, [statusFilter, searchQuery, scopeMode]);
 
   const openCourierInspector = async (courierId: string, initialTab: 'history' | 'logs' = 'history') => {
     setSelectedCourierId(courierId);
@@ -230,16 +246,49 @@ export default function AdminCouriersPage() {
             Monitor couriers operating in your city jurisdiction, their active deliveries, delivered vs. not-delivered history, and activity logs
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setLoading(true);
-            void fetchCouriers();
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:bg-gray-50"
-        >
-          <RefreshCw className="w-4 h-4" /> Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {adminTier === 'REGION' && directCities.length > 0 && (
+            <div className="inline-flex bg-white border border-gray-200 rounded-xl p-1 shadow-xs">
+              <button
+                type="button"
+                onClick={() => setScopeMode('region')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                  scopeMode === 'region'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" /> All Region Cities
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeMode('direct')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                  scopeMode === 'direct'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <MapPin className="w-3.5 h-3.5" /> My Direct Cities ({directCities.length})
+              </button>
+            </div>
+          )}
+          {isGlobalOversight && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-xl text-xs font-semibold">
+              <Crown className="w-3.5 h-3.5" /> Global Oversight · Read-Only
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              void fetchCouriers();
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:bg-gray-50"
+          >
+            <RefreshCw className="w-4 h-4" /> Refresh
+          </button>
+        </div>
       </div>
 
       {/* KPI Cards */}
