@@ -2,40 +2,39 @@
 import 'server-only';
 import { prisma } from '@/infrastructure/database/prisma/client';
 
-export type AuditAction =
-  // User actions
-  | 'USER_BANNED'
-  | 'USER_UNBANNED'
-  | 'USER_ROLE_CHANGED'
-  | 'USER_SUSPENDED'
-  | 'USER_REINSTATED'
-  // Order actions
-  | 'ORDER_REFUNDED'
-  | 'ORDER_CANCELLED'
-  | 'ORDER_EDITED'
-  | 'ORDER_STATUS_CHANGED'
-  // Restaurant actions
-  | 'RESTAURANT_APPROVED'
-  | 'RESTAURANT_REJECTED'
-  | 'RESTAURANT_SUSPENDED'
-  | 'RESTAURANT_REINSTATED'
-  // Support ticket actions
-  | 'TICKET_ASSIGNED'
-  | 'TICKET_RESOLVED'
-  | 'TICKET_CLOSED'
-  | 'TICKET_ESCALATED'
-  | 'TICKET_MESSAGE_SENT'
-  // Coupon & Offer actions
-  | 'COUPON_CREATED'
-  | 'COUPON_UPDATED'
-  | 'COUPON_DELETED'
-  // System actions
-  | 'SETTINGS_CHANGED'
-  | 'MENU_ITEM_REMOVED'
-  // Modification request actions
-  | 'MOD_REQUEST_APPROVED'
-  | 'MOD_REQUEST_REJECTED'
-  | 'MOD_REQUEST_CHANGES_REQUESTED';
+export const ALL_AUDIT_ACTIONS = [
+  'USER_BANNED',
+  'USER_UNBANNED',
+  'USER_ROLE_CHANGED',
+  'USER_SUSPENDED',
+  'USER_REINSTATED',
+  'ORDER_REFUNDED',
+  'ORDER_CANCELLED',
+  'ORDER_EDITED',
+  'ORDER_STATUS_CHANGED',
+  'RESTAURANT_APPROVED',
+  'RESTAURANT_REJECTED',
+  'RESTAURANT_SUSPENDED',
+  'RESTAURANT_REINSTATED',
+  'TICKET_ASSIGNED',
+  'TICKET_RESOLVED',
+  'TICKET_CLOSED',
+  'TICKET_ESCALATED',
+  'TICKET_MESSAGE_SENT',
+  'COUPON_CREATED',
+  'COUPON_UPDATED',
+  'COUPON_DELETED',
+  'OFFER_CREATED',
+  'OFFER_UPDATED',
+  'OFFER_DELETED',
+  'SETTINGS_CHANGED',
+  'MENU_ITEM_REMOVED',
+  'MOD_REQUEST_APPROVED',
+  'MOD_REQUEST_REJECTED',
+  'MOD_REQUEST_CHANGES_REQUESTED',
+] as const;
+
+export type AuditAction = (typeof ALL_AUDIT_ACTIONS)[number];
 
 export type TargetType =
   | 'USER'
@@ -44,6 +43,7 @@ export type TargetType =
   | 'TICKET'
   | 'MENU_ITEM'
   | 'COUPON'
+  | 'OFFER'
   | 'SYSTEM'
   | 'MOD_REQUEST';
 

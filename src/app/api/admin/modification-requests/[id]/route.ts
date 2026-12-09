@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
-import { DayOfWeek, Prisma } from '@prisma/client';
+import { Allergen, DayOfWeek, DietaryTag, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
@@ -102,9 +102,62 @@ function buildWhitelistedMenuUpdate(raw: Record<string, unknown>): Prisma.MenuIt
   if (typeof raw.imageUrl === 'string' || raw.imageUrl === null) update.imageUrl = raw.imageUrl;
   if (typeof raw.isAvailable === 'boolean') update.isAvailable = raw.isAvailable;
   if (typeof raw.ingredients === 'string' || raw.ingredients === null) update.ingredients = raw.ingredients;
+  if (typeof raw.nutritionInfo === 'string' || raw.nutritionInfo === null) {
+    update.nutritionInfo = raw.nutritionInfo;
+  }
   if (typeof raw.maxDailyQuantity === 'number' || raw.maxDailyQuantity === null) {
     update.maxDailyQuantity = raw.maxDailyQuantity;
   }
+  if (typeof raw.calories === 'number' || raw.calories === null) update.calories = raw.calories;
+  if (typeof raw.prepTime === 'number' || raw.prepTime === null) update.prepTime = raw.prepTime;
+
+  const validAllergens = new Set<string>(Object.values(Allergen));
+  if (Array.isArray(raw.allergens)) {
+    update.allergens = raw.allergens.filter(
+      (a): a is Allergen => typeof a === 'string' && validAllergens.has(a)
+    );
+  }
+  const validDietary = new Set<string>(Object.values(DietaryTag));
+  if (Array.isArray(raw.dietaryTags)) {
+    update.dietaryTags = raw.dietaryTags.filter(
+      (d): d is DietaryTag => typeof d === 'string' && validDietary.has(d)
+    );
+  }
+
+  if (Array.isArray(raw.itemOptions)) {
+    const cleanGroups = raw.itemOptions
+      .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+      .map((g) => {
+        const rawChoices = Array.isArray(g.choices) ? g.choices : [];
+        const choices = rawChoices
+          .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+          .map((c) => ({
+            name: String(c.name || '').trim(),
+            priceAdd: Math.max(0, Number(c.priceAdd) || 0),
+          }))
+          .filter((c) => c.name.length > 0);
+        return {
+          name: String(g.name || '').trim(),
+          isRequired: Boolean(g.isRequired),
+          minSelect: Number.isInteger(g.minSelect) ? Number(g.minSelect) : Boolean(g.isRequired) ? 1 : 0,
+          maxSelect: Math.max(1, Number.isInteger(g.maxSelect) ? Number(g.maxSelect) : 1),
+          choices,
+        };
+      })
+      .filter((g) => g.name.length > 0 && g.choices.length > 0);
+
+    update.itemOptions = {
+      deleteMany: {},
+      create: cleanGroups.map((g) => ({
+        name: g.name,
+        isRequired: g.isRequired,
+        minSelect: g.minSelect,
+        maxSelect: g.maxSelect,
+        choices: { create: g.choices },
+      })),
+    };
+  }
+
   return update;
 }
 
@@ -281,6 +334,10 @@ export async function PATCH(
             const openTime = typeof h.openTime === 'string' ? h.openTime : '09:00';
             const closeTime = typeof h.closeTime === 'string' ? h.closeTime : '22:00';
             const isClosed = Boolean(h.isClosed);
+            const rescueStartTime =
+              typeof h.rescueStartTime === 'string' ? h.rescueStartTime : undefined;
+            const rescueEndTime =
+              typeof h.rescueEndTime === 'string' ? h.rescueEndTime : undefined;
 
             await tx.operatingHours.upsert({
               where: {
@@ -289,13 +346,21 @@ export async function PATCH(
                   dayOfWeek,
                 },
               },
-              update: { openTime, closeTime, isClosed },
+              update: {
+                openTime,
+                closeTime,
+                isClosed,
+                ...(rescueStartTime !== undefined && { rescueStartTime }),
+                ...(rescueEndTime !== undefined && { rescueEndTime }),
+              },
               create: {
                 restaurantId: modRequest.restaurantId,
                 dayOfWeek,
                 openTime,
                 closeTime,
                 isClosed,
+                rescueStartTime: rescueStartTime ?? '21:00',
+                rescueEndTime: rescueEndTime ?? '02:00',
               },
             });
           }

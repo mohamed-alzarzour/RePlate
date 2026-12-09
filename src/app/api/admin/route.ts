@@ -1,6 +1,7 @@
 // Admin API Routes - Regional jurisdiction enforced & all mutations audit-logged
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
+import { UserRole, type Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
@@ -69,23 +70,60 @@ export async function GET(request: NextRequest) {
       }
 
       case 'users': {
-        const users = await prisma.user.findMany({
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            phone: true,
-            role: true,
-            isActive: true,
-            emailVerified: true,
-            createdAt: true,
-            lastLoginAt: true,
-            _count: { select: { orders: true } },
+        const q = searchParams.get('q')?.trim() || '';
+        const roleParam = searchParams.get('role')?.trim() || '';
+        const statusParam = searchParams.get('status')?.trim() || '';
+        const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
+        const rawLimit = Number.parseInt(searchParams.get('limit') || '25', 10);
+        const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+        const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 25;
+
+        const where: Prisma.UserWhereInput = {};
+        if (q) {
+          where.OR = [
+            { name: { contains: q, mode: 'insensitive' } },
+            { email: { contains: q, mode: 'insensitive' } },
+            { phone: { contains: q, mode: 'insensitive' } },
+          ];
+        }
+        const validRoles = new Set<string>(Object.values(UserRole));
+        if (roleParam && validRoles.has(roleParam)) {
+          where.role = roleParam as UserRole;
+        }
+        if (statusParam === 'active') where.isActive = true;
+        if (statusParam === 'banned') where.isActive = false;
+
+        const [users, total] = await Promise.all([
+          prisma.user.findMany({
+            where,
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              phone: true,
+              role: true,
+              isActive: true,
+              emailVerified: true,
+              createdAt: true,
+              lastLoginAt: true,
+              _count: { select: { orders: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+            skip: (page - 1) * limit,
+            take: limit,
+          }),
+          prisma.user.count({ where }),
+        ]);
+
+        return NextResponse.json({
+          users,
+          pagination: {
+            page,
+            limit,
+            total,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
           },
-          orderBy: { createdAt: 'desc' },
-          take: 100,
         });
-        return NextResponse.json({ users });
       }
 
       case 'contacts': {
@@ -119,6 +157,10 @@ export async function GET(request: NextRequest) {
       }
 
       case 'stats': {
+        const fourteenDaysAgo = new Date();
+        fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
+        fourteenDaysAgo.setHours(0, 0, 0, 0);
+
         const allCities = await prisma.restaurant.findMany({
           where: { isActive: true },
           select: { city: true },
@@ -132,19 +174,77 @@ export async function GET(request: NextRequest) {
           ? []
           : activeRegions.filter((region) => !coveredLower.has(region.trim().toLocaleLowerCase('tr-TR')));
 
-        const [totalUsers, totalRestaurants, pendingCount, totalOrders, totalRevenue] =
-          await Promise.all([
-            prisma.user.count(),
-            prisma.restaurant.count({ where: restaurantScope }),
-            prisma.restaurant.count({
-              where: andWhere({ isApproved: false, isActive: true }, restaurantScope),
-            }),
-            prisma.order.count({ where: orderScope }),
-            prisma.order.aggregate({
-              where: andWhere({ paymentStatus: 'COMPLETED' }, orderScope),
-              _sum: { total: true },
-            }),
-          ]);
+        const [
+          totalUsers,
+          totalRestaurants,
+          pendingCount,
+          totalOrders,
+          totalRevenue,
+          recentOrdersForCharts,
+          rescueOrderCount,
+          activeRescueListings,
+          openTickets,
+          pendingModRequests,
+        ] = await Promise.all([
+          prisma.user.count(),
+          prisma.restaurant.count({ where: restaurantScope }),
+          prisma.restaurant.count({
+            where: andWhere({ isApproved: false, isActive: true }, restaurantScope),
+          }),
+          prisma.order.count({ where: orderScope }),
+          prisma.order.aggregate({
+            where: andWhere({ paymentStatus: 'COMPLETED' }, orderScope),
+            _sum: { total: true },
+          }),
+          prisma.order.findMany({
+            where: andWhere(
+              { createdAt: { gte: fourteenDaysAgo }, status: { notIn: ['CANCELLED', 'REFUNDED'] } },
+              orderScope
+            ),
+            select: {
+              total: true,
+              createdAt: true,
+              isRescueOrder: true,
+              restaurant: { select: { city: true } },
+            },
+          }),
+          prisma.order.count({
+            where: andWhere({ isRescueOrder: true, status: { notIn: ['CANCELLED', 'REFUNDED'] } }, orderScope),
+          }),
+          prisma.nightlyRescueItem.count({
+            where: { status: 'ACTIVE', restaurant: restaurantScope },
+          }),
+          prisma.supportTicket.count({
+            where: { status: { in: ['OPEN', 'IN_PROGRESS'] } },
+          }),
+          prisma.modificationRequest.count({
+            where: { status: { in: ['PENDING', 'CHANGES_REQUESTED'] } },
+          }),
+        ]);
+
+        // 14-day daily trend map
+        const trendMap = new Map<string, { date: string; revenue: number; orders: number }>();
+        for (let i = 0; i < 14; i++) {
+          const d = new Date(fourteenDaysAgo);
+          d.setDate(d.getDate() + i);
+          const key = d.toISOString().split('T')[0];
+          trendMap.set(key, { date: key, revenue: 0, orders: 0 });
+        }
+        const cityMap = new Map<string, { city: string; orders: number; revenue: number }>();
+
+        for (const o of recentOrdersForCharts) {
+          const key = o.createdAt.toISOString().split('T')[0];
+          const day = trendMap.get(key);
+          if (day) {
+            day.orders += 1;
+            day.revenue = Math.round((day.revenue + o.total) * 100) / 100;
+          }
+          const city = o.restaurant?.city || 'Other';
+          const curr = cityMap.get(city) || { city, orders: 0, revenue: 0 };
+          curr.orders += 1;
+          curr.revenue = Math.round((curr.revenue + o.total) * 100) / 100;
+          cityMap.set(city, curr);
+        }
 
         return NextResponse.json({
           stats: {
@@ -155,6 +255,17 @@ export async function GET(request: NextRequest) {
             totalRevenue: totalRevenue._sum.total || 0,
             adminJurisdiction: ctx.adminJurisdiction,
             uncoveredRegions,
+            openTickets,
+            pendingModRequests,
+            rescueSummary: {
+              totalRescueOrders: rescueOrderCount,
+              activeListings: activeRescueListings,
+              estimatedCo2SavedKg: Math.round(rescueOrderCount * 2.5 * 10) / 10,
+            },
+            trend: Array.from(trendMap.values()),
+            regionalBreakdown: Array.from(cityMap.values())
+              .sort((a, b) => b.revenue - a.revenue)
+              .slice(0, 6),
           },
         });
       }

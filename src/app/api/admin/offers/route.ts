@@ -1,0 +1,302 @@
+// API Route: GET / POST / PATCH / DELETE /api/admin/offers
+// Admin Promotional Offers moderation & CRUD with regional jurisdiction enforcement
+import { NextRequest, NextResponse } from 'next/server';
+import { revalidateTag } from 'next/cache';
+import { z } from 'zod';
+import { prisma } from '@/infrastructure/database/prisma/client';
+import {
+  requireAdmin,
+  canAdminAccessCity,
+  buildScopedRestaurantWhere,
+} from '@/lib/admin-auth';
+import { createAuditLog, getClientIP } from '@/lib/auditLog';
+
+const createAdminOfferSchema = z.object({
+  restaurantId: z.string().optional().nullable(),
+  menuItemId: z.string().optional().nullable(),
+  title: z.string().trim().min(3, 'Title must be at least 3 characters').max(120),
+  description: z.string().trim().max(500).optional().nullable(),
+  discountPercentage: z.coerce.number().min(5).max(90),
+  startDate: z.string().datetime('Valid start date is required'),
+  endDate: z.string().datetime('Valid end date is required'),
+  isActive: z.boolean().default(true),
+});
+
+const patchAdminOfferSchema = z.object({
+  id: z.string().min(1, 'Offer ID is required'),
+  title: z.string().trim().min(3).max(120).optional(),
+  description: z.string().trim().max(500).optional().nullable(),
+  discountPercentage: z.coerce.number().min(5).max(90).optional(),
+  startDate: z.string().datetime().optional(),
+  endDate: z.string().datetime().optional(),
+  isActive: z.boolean().optional(),
+});
+
+export async function GET() {
+  try {
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const { ctx } = authRes;
+
+    const restaurantScope = buildScopedRestaurantWhere(ctx);
+    const where = ctx.isGlobal
+      ? {}
+      : {
+          OR: [{ restaurantId: null }, { restaurant: restaurantScope }],
+        };
+
+    const [offers, restaurants] = await Promise.all([
+      prisma.offer.findMany({
+        where,
+        include: {
+          restaurant: { select: { id: true, name: true, city: true } },
+          menuItem: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      prisma.restaurant.findMany({
+        where: restaurantScope,
+        select: { id: true, name: true, city: true },
+        orderBy: { name: 'asc' },
+        take: 100,
+      }),
+    ]);
+
+    return NextResponse.json({ offers, restaurants });
+  } catch (error) {
+    console.error('[AdminOffers GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch offers' }, { status: 500 });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const { ctx } = authRes;
+
+    const body = await request.json();
+    const parsed = createAdminOfferSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid offer payload' },
+        { status: 400 }
+      );
+    }
+
+    const d = parsed.data;
+    const startDate = new Date(d.startDate);
+    const endDate = new Date(d.endDate);
+    if (endDate <= startDate) {
+      return NextResponse.json({ error: 'End date must be after start date' }, { status: 400 });
+    }
+
+    if (d.restaurantId) {
+      const rest = await prisma.restaurant.findUnique({
+        where: { id: d.restaurantId },
+        select: { id: true, city: true },
+      });
+      if (!rest) {
+        return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 });
+      }
+      if (!canAdminAccessCity(ctx, rest.city)) {
+        return NextResponse.json(
+          { error: 'Restaurant is outside your administrative jurisdiction' },
+          { status: 403 }
+        );
+      }
+    } else if (!ctx.isGlobal) {
+      return NextResponse.json(
+        { error: 'Only global administrators can create platform-wide offers' },
+        { status: 403 }
+      );
+    }
+
+    const offer = await prisma.offer.create({
+      data: {
+        restaurantId: d.restaurantId || null,
+        menuItemId: d.menuItemId || null,
+        title: d.title,
+        description: d.description || null,
+        discountPercentage: d.discountPercentage,
+        startDate,
+        endDate,
+        isActive: d.isActive,
+      },
+      include: {
+        restaurant: { select: { id: true, name: true, city: true } },
+        menuItem: { select: { id: true, name: true } },
+      },
+    });
+
+    await createAuditLog({
+      action: 'OFFER_CREATED',
+      adminId: ctx.adminId,
+      targetId: offer.id,
+      targetType: 'OFFER',
+      details: {
+        title: offer.title,
+        discountPercentage: offer.discountPercentage,
+        restaurantId: offer.restaurantId,
+      },
+      ipAddress: getClientIP(request),
+    });
+
+    try {
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+    } catch {
+      // Ignore outside Next.js cache context
+    }
+
+    return NextResponse.json({ success: true, offer }, { status: 201 });
+  } catch (error) {
+    console.error('[AdminOffers POST] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to create offer' }, { status: 500 });
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const { ctx } = authRes;
+
+    const body = await request.json();
+    const parsed = patchAdminOfferSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid offer update' },
+        { status: 400 }
+      );
+    }
+
+    const { id, ...rest } = parsed.data;
+    const existing = await prisma.offer.findUnique({
+      where: { id },
+      include: { restaurant: { select: { id: true, city: true } } },
+    });
+
+    if (!existing) {
+      return NextResponse.json({ error: 'Offer not found' }, { status: 404 });
+    }
+
+    if (existing.restaurant && !canAdminAccessCity(ctx, existing.restaurant.city)) {
+      return NextResponse.json(
+        { error: 'Offer is outside your administrative jurisdiction' },
+        { status: 403 }
+      );
+    }
+    if (!existing.restaurant && !ctx.isGlobal) {
+      return NextResponse.json(
+        { error: 'Only global administrators can modify platform-wide offers' },
+        { status: 403 }
+      );
+    }
+
+    const updated = await prisma.offer.update({
+      where: { id },
+      data: {
+        ...(rest.title !== undefined && { title: rest.title }),
+        ...(rest.description !== undefined && { description: rest.description || null }),
+        ...(rest.discountPercentage !== undefined && {
+          discountPercentage: rest.discountPercentage,
+        }),
+        ...(rest.startDate !== undefined && { startDate: new Date(rest.startDate) }),
+        ...(rest.endDate !== undefined && { endDate: new Date(rest.endDate) }),
+        ...(rest.isActive !== undefined && { isActive: rest.isActive }),
+      },
+      include: {
+        restaurant: { select: { id: true, name: true, city: true } },
+        menuItem: { select: { id: true, name: true } },
+      },
+    });
+
+    await createAuditLog({
+      action: 'OFFER_UPDATED',
+      adminId: ctx.adminId,
+      targetId: updated.id,
+      targetType: 'OFFER',
+      details: { title: updated.title, isActive: updated.isActive },
+      ipAddress: getClientIP(request),
+    });
+
+    try {
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+    } catch {
+      // Ignore
+    }
+
+    return NextResponse.json({ success: true, offer: updated });
+  } catch (error) {
+    console.error('[AdminOffers PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to update offer' }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const { ctx } = authRes;
+
+    const offerId = new URL(request.url).searchParams.get('id');
+    if (!offerId) {
+      return NextResponse.json({ error: 'Offer ID is required' }, { status: 400 });
+    }
+
+    const existing = await prisma.offer.findUnique({
+      where: { id: offerId },
+      include: { restaurant: { select: { id: true, city: true } } },
+    });
+
+    if (!existing) {
+      return NextResponse.json({ error: 'Offer not found' }, { status: 404 });
+    }
+    if (existing.restaurant && !canAdminAccessCity(ctx, existing.restaurant.city)) {
+      return NextResponse.json(
+        { error: 'Offer is outside your administrative jurisdiction' },
+        { status: 403 }
+      );
+    }
+    if (!existing.restaurant && !ctx.isGlobal) {
+      return NextResponse.json(
+        { error: 'Only global administrators can delete platform-wide offers' },
+        { status: 403 }
+      );
+    }
+
+    await prisma.offer.delete({ where: { id: offerId } });
+
+    await createAuditLog({
+      action: 'OFFER_DELETED',
+      adminId: ctx.adminId,
+      targetId: offerId,
+      targetType: 'OFFER',
+      details: { title: existing.title },
+      ipAddress: getClientIP(request),
+    });
+
+    try {
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+    } catch {
+      // Ignore
+    }
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error('[AdminOffers DELETE] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to delete offer' }, { status: 500 });
+  }
+}
