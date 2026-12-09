@@ -19,7 +19,6 @@ import {
   Calendar,
   BellRing,
   BellOff,
-  Upload,
   X
 } from 'lucide-react';
 import Link from 'next/link';
@@ -67,8 +66,12 @@ export default function ProfileSettingsPage() {
     isSupported: isPushSupported,
   } = useNotificationPermission();
 
-  // Load user data from session
-  // Load user data from API
+  const isFirebasePushConfigured = Boolean(
+    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
+      process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY
+  );
+
+  // Load user data & persisted notification preferences from API
   useEffect(() => {
     async function loadProfile() {
       try {
@@ -81,8 +84,16 @@ export default function ProfileSettingsPage() {
               email: data.user.email || '',
               phone: data.user.phone || '',
               image: data.user.image || data.user.avatar || '',
-              birthDate: data.user.birthDate ? new Date(data.user.birthDate).toISOString().split('T')[0] : '',
+              birthDate: data.user.birthDate
+                ? new Date(data.user.birthDate).toISOString().split('T')[0]
+                : '',
             });
+            if (data.user.notificationPreferences) {
+              setNotifications((prev) => ({
+                ...prev,
+                ...data.user.notificationPreferences,
+              }));
+            }
           }
         }
       } catch (error) {
@@ -111,6 +122,7 @@ export default function ProfileSettingsPage() {
           phone: formData.phone?.trim() || null,
           image: formData.image?.trim() || null,
           birthDate: formData.birthDate || null,
+          notificationPreferences: notifications,
         }),
       });
 
@@ -348,7 +360,8 @@ export default function ProfileSettingsPage() {
               Notification Preferences
             </h3>
 
-            {/* Push Notifications Enable Button */}
+            {/* Push Notifications Enable Button (only shown when Firebase push keys are configured) */}
+            {isFirebasePushConfigured && (
             <div className="mb-6 p-4 bg-gradient-to-r from-green-50 to-emerald-50 rounded-xl border border-green-200">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -376,6 +389,7 @@ export default function ProfileSettingsPage() {
                 
                 {pushPermission !== 'granted' && isPushSupported && (
                   <motion.button
+                    type="button"
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.98 }}
                     onClick={requestPushPermission}
@@ -412,6 +426,7 @@ export default function ProfileSettingsPage() {
                 </p>
               )}
             </div>
+            )}
 
             <div className="space-y-3">
               {[

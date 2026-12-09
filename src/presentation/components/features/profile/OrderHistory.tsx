@@ -16,6 +16,7 @@ import {
   Calendar,
   Loader2,
   Ban,
+  Star,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useCartStore, type CartItemInput } from '@/presentation/stores/cartStore';
@@ -297,6 +298,16 @@ function OrderCard({
                 <Ban className="w-4 h-4" />
                 Cancel
               </button>
+            )}
+
+            {order.status === 'DELIVERED' && (
+              <Link
+                href={`/restaurants/${order.restaurantSlug}#reviews`}
+                className="flex items-center justify-center gap-1.5 px-4 py-2 border border-amber-200 bg-amber-50 text-amber-800 rounded-xl text-sm font-medium hover:bg-amber-100 transition-colors"
+              >
+                <Star className="w-4 h-4 fill-amber-500 text-amber-500" />
+                Rate Order
+              </Link>
             )}
 
             {!ACTIVE_STATUSES.includes(order.status) && !order.isRescueOrder && (

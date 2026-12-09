@@ -16,7 +16,8 @@ import {
   Plus,
   AlertCircle,
   ClipboardList,
-  HelpCircle
+  HelpCircle,
+  MessageSquare,
 } from 'lucide-react';
 import Link from 'next/link';
 import { RestaurantOverview } from '@/presentation/components/features/restaurant/RestaurantOverview';
@@ -25,11 +26,55 @@ import { RestaurantSettings } from '@/presentation/components/features/restauran
 
 import { OrdersManagement } from '@/presentation/components/features/restaurant/OrdersManagement';
 import { RescuePickupVerifier } from '@/presentation/components/features/restaurant/RescuePickupVerifier';
+import { PartnerReviewsTab } from '@/presentation/components/features/restaurant/PartnerReviewsTab';
 import { RestaurantAnalytics } from '@/presentation/components/features/restaurant/RestaurantAnalytics';
 import { RestaurantTasks } from '@/presentation/components/features/restaurant/RestaurantTasks';
 import { BarChart3 } from 'lucide-react';
 
-type Tab = 'overview' | 'orders' | 'menu' | 'settings' | 'analytics' | 'tasks' | 'support';
+type Tab = 'overview' | 'orders' | 'menu' | 'reviews' | 'settings' | 'analytics' | 'tasks' | 'support';
+
+function playIncomingOrderChime() {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const freqs = [587.33, 880]; // Crisp D5 -> A5 kitchen alert chime
+    freqs.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.14 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.3);
+    });
+  } catch {
+    // Browser autoplay policy may require prior user interaction
+  }
+}
+
+interface DashboardMenuItem {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  category: string;
+  imageUrl: string | null;
+  isAvailable: boolean;
+  ingredients?: string;
+  nutritionInfo?: string;
+  maxDailyQuantity?: number;
+  soldCount?: number;
+  approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+}
 
 interface Restaurant {
   id: string;
@@ -37,16 +82,27 @@ interface Restaurant {
   description: string | null;
   phone: string | null;
   isRescueActive: boolean;
-  enabledCategories: string[]; // Use enabledCategories now
+  enabledCategories: string[];
   cuisineTypes: string[];
   rating: number;
   reviewCount: number;
-  menuItems: any[]; // Using any to avoid duplicating MenuItem type def, or import it
+  menuItems: DashboardMenuItem[];
 }
 
 interface RestaurantDashboardClientProps {
-  userId: string;
+  userId?: string;
 }
+
+const VALID_TABS: Tab[] = [
+  'overview',
+  'menu',
+  'reviews',
+  'settings',
+  'analytics',
+  'tasks',
+  'orders',
+  'support',
+];
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-5 h-5" /> },
@@ -54,28 +110,34 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: 'orders', label: 'Orders', icon: <ClipboardList className="w-5 h-5" /> },
   { id: 'tasks', label: 'Tasks', icon: <ClipboardList className="w-5 h-5" /> }, // Reusing icon or imports another? Check check.
   { id: 'menu', label: 'Menu Management', icon: <UtensilsCrossed className="w-5 h-5" /> },
+  { id: 'reviews', label: 'Reviews', icon: <MessageSquare className="w-5 h-5" /> },
   { id: 'settings', label: 'Settings', icon: <Settings className="w-5 h-5" /> },
   { id: 'support', label: 'Support', icon: <HelpCircle className="w-5 h-5" /> },
 ];
 
-export function RestaurantDashboardClient({ userId }: RestaurantDashboardClientProps) {
+export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps) {
+  void _props;
   const searchParams = useSearchParams();
   const tabFromUrl = searchParams.get('tab') as Tab | null;
-  const [activeTab, setActiveTab] = useState<Tab>(tabFromUrl || 'overview');
+  const [activeTab, setActiveTab] = useState<Tab>(
+    tabFromUrl && VALID_TABS.includes(tabFromUrl) ? tabFromUrl : 'overview'
+  );
+  const [prevTabFromUrl, setPrevTabFromUrl] = useState<Tab | null>(tabFromUrl);
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [isTogglingRescue, setIsTogglingRescue] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasNewOrders, setHasNewOrders] = useState(false);
-  const [lastOrderCount, setLastOrderCount] = useState(0);
+  const [pendingOrderCount, setPendingOrderCount] = useState(0);
 
-  // Update tab when URL changes
-  useEffect(() => {
-    if (tabFromUrl && ['overview', 'menu', 'settings', 'analytics', 'tasks', 'orders', 'support'].includes(tabFromUrl)) {
+  // Sync active tab when URL search params change without triggering cascading effect renders
+  if (tabFromUrl !== prevTabFromUrl) {
+    setPrevTabFromUrl(tabFromUrl);
+    if (tabFromUrl && VALID_TABS.includes(tabFromUrl)) {
       setActiveTab(tabFromUrl);
     }
-  }, [tabFromUrl]);
+  }
 
   // Fetch restaurant data
   const fetchRestaurant = useCallback(async () => {
@@ -106,33 +168,76 @@ export function RestaurantDashboardClient({ userId }: RestaurantDashboardClientP
   }, []);
 
   useEffect(() => {
-    fetchRestaurant();
-  }, [fetchRestaurant]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch('/api/restaurant');
+        const data = await response.json();
+        if (cancelled) return;
 
-  // Poll for new orders every 30 seconds
+        if (!response.ok) {
+          throw new Error(data.details || data.error || 'Failed to fetch restaurant');
+        }
+
+        if (data.needsSetup || !data.restaurant) {
+          setNeedsSetup(true);
+          setRestaurant(null);
+        } else {
+          setRestaurant(data.restaurant);
+          setNeedsSetup(false);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Fetch restaurant error:', err);
+          setError(err instanceof Error ? err.message : 'Failed to load restaurant');
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Real-time SSE incoming-order stream with Web Audio chime alert
   useEffect(() => {
     if (!restaurant?.id) return;
 
-    const checkNewOrders = async () => {
-      try {
-        const response = await fetch(`/api/restaurant/orders?status=PENDING`);
-        if (response.ok) {
-          const data = await response.json();
-          const currentCount = data.orders?.length || 0;
-          if (currentCount > lastOrderCount && lastOrderCount > 0) {
-            setHasNewOrders(true);
-          }
-          setLastOrderCount(currentCount);
-        }
-      } catch (error) {
-        console.error('Order polling error:', error);
-      }
-    };
+    const es = new EventSource(
+      `/api/restaurant/orders/stream?restaurantId=${encodeURIComponent(restaurant.id)}`
+    );
 
-    checkNewOrders();
-    const interval = setInterval(checkNewOrders, 30000);
-    return () => clearInterval(interval);
-  }, [restaurant?.id, lastOrderCount]);
+    es.addEventListener('new_order', (ev) => {
+      setHasNewOrders(true);
+      playIncomingOrderChime();
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data);
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          new Notification(`New Order ${payload.orderNumber || ''}`, {
+            body: payload.total ? `New ₺${Number(payload.total).toFixed(2)} order received!` : 'A new order has arrived.',
+          });
+        }
+      } catch {
+        // Non-blocking
+      }
+    });
+
+    es.addEventListener('snapshot', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data);
+        if (typeof payload.pendingCount === 'number') {
+          setPendingOrderCount(payload.pendingCount);
+        }
+      } catch {
+        // Ignore
+      }
+    });
+
+    return () => {
+      es.close();
+    };
+  }, [restaurant?.id]);
 
   // Toggle rescue mode
   const toggleRescueMode = async () => {
@@ -214,7 +319,7 @@ export function RestaurantDashboardClient({ userId }: RestaurantDashboardClientP
           </div>
           <h1 className="text-2xl font-bold text-gray-900 mb-2">Welcome to RePlate Partner Portal!</h1>
           <p className="text-gray-500 mb-6">
-            Let's set up your restaurant profile so you can start receiving orders and participating in our Nightly Food Rescue program.
+            Let&apos;s set up your restaurant profile so you can start receiving orders and participating in our Nightly Food Rescue program.
           </p>
           <button
             onClick={createRestaurant}
@@ -272,28 +377,37 @@ export function RestaurantDashboardClient({ userId }: RestaurantDashboardClientP
             </div>
 
             <div className="flex items-center gap-4">
-              {/* Rescue Status Badge */}
-              {restaurant?.isRescueActive && (
-                <div className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-xl font-medium shadow-sm animate-pulse">
-                  <Leaf className="w-4 h-4" />
-                  <span className="hidden sm:inline">Rescue Mode Active</span>
-                </div>
-              )}
-              
-              {!restaurant?.isRescueActive && (
-                <div className="flex items-center gap-2 px-4 py-2 bg-gray-100 text-gray-500 rounded-xl font-medium border border-gray-200">
-                  <Leaf className="w-4 h-4" />
-                  <span className="hidden sm:inline">Standard Mode</span>
-                </div>
-              )}
+              {/* Interactive Rescue Mode Toggle */}
+              <button
+                type="button"
+                onClick={toggleRescueMode}
+                disabled={isTogglingRescue}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl font-medium transition-colors disabled:opacity-60 ${
+                  restaurant?.isRescueActive
+                    ? 'bg-gradient-to-r from-green-500 to-emerald-600 text-white shadow-sm'
+                    : 'bg-gray-100 text-gray-600 border border-gray-200 hover:bg-gray-200'
+                }`}
+              >
+                <Leaf className="w-4 h-4" />
+                <span className="hidden sm:inline">
+                  {restaurant?.isRescueActive ? 'Rescue Mode Active' : 'Standard Mode'}
+                </span>
+              </button>
 
-              <button 
-                onClick={() => setHasNewOrders(false)}
+              <button
+                type="button"
+                onClick={() => {
+                  setHasNewOrders(false);
+                  setActiveTab('orders');
+                }}
+                aria-label="View incoming orders"
                 className="relative p-2 hover:bg-gray-100 rounded-lg transition-colors"
               >
                 <Bell className="w-5 h-5 text-gray-600" />
-                {hasNewOrders && (
-                  <span className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full animate-pulse" />
+                {(hasNewOrders || pendingOrderCount > 0) && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
+                    {pendingOrderCount > 0 ? pendingOrderCount : '!'}
+                  </span>
                 )}
               </button>
             </div>
@@ -351,6 +465,9 @@ export function RestaurantDashboardClient({ userId }: RestaurantDashboardClientP
                 availableCategories={restaurant?.enabledCategories || []}
                 onUpdate={fetchRestaurant}
               />
+            )}
+            {activeTab === 'reviews' && (
+              <PartnerReviewsTab restaurantId={restaurant?.id} />
             )}
             {activeTab === 'settings' && (
               <RestaurantSettings 

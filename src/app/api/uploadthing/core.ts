@@ -57,20 +57,32 @@ export const ourFileRouter = {
   restaurantBanner: f({ image: { maxFileSize: '4MB', maxFileCount: 1 } })
     .middleware(async () => {
       const session = await auth();
-      
+
       if (!session?.user?.id) {
         throw new UploadThingError('Unauthorized');
       }
-      
+
       if (session.user.role !== 'RESTAURANT_OWNER' && session.user.role !== 'ADMIN') {
         throw new UploadThingError('Only restaurant owners can upload banners');
       }
-      
+
       return { userId: session.user.id };
     })
-    .onUploadComplete(async ({ metadata, file }) => {
-      console.log('[UploadThing] Restaurant banner uploaded by:', metadata.userId);
-      return { url: file.url };
+    .onUploadComplete(async ({ file }) => {
+      return { url: file.ufsUrl || file.url };
+    }),
+
+  // Customer review photos - Any authenticated user (up to 4 images)
+  reviewImage: f({ image: { maxFileSize: '4MB', maxFileCount: 4 } })
+    .middleware(async () => {
+      const session = await auth();
+      if (!session?.user?.id) {
+        throw new UploadThingError('Unauthorized');
+      }
+      return { userId: session.user.id };
+    })
+    .onUploadComplete(async ({ file }) => {
+      return { url: file.ufsUrl || file.url };
     }),
 
 } satisfies FileRouter;
