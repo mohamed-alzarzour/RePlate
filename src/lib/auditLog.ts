@@ -2,7 +2,7 @@
 import 'server-only';
 import { prisma } from '@/infrastructure/database/prisma/client';
 
-export type AuditAction = 
+export type AuditAction =
   // User actions
   | 'USER_BANNED'
   | 'USER_UNBANNED'
@@ -25,8 +25,11 @@ export type AuditAction =
   | 'TICKET_CLOSED'
   | 'TICKET_ESCALATED'
   | 'TICKET_MESSAGE_SENT'
+  // Coupon & Offer actions
+  | 'COUPON_CREATED'
+  | 'COUPON_UPDATED'
+  | 'COUPON_DELETED'
   // System actions
-  | 'ROLE_CHANGED'
   | 'SETTINGS_CHANGED'
   | 'MENU_ITEM_REMOVED'
   // Modification request actions
@@ -34,7 +37,15 @@ export type AuditAction =
   | 'MOD_REQUEST_REJECTED'
   | 'MOD_REQUEST_CHANGES_REQUESTED';
 
-export type TargetType = 'USER' | 'ORDER' | 'RESTAURANT' | 'TICKET' | 'MENU_ITEM' | 'SYSTEM' | 'MOD_REQUEST';
+export type TargetType =
+  | 'USER'
+  | 'ORDER'
+  | 'RESTAURANT'
+  | 'TICKET'
+  | 'MENU_ITEM'
+  | 'COUPON'
+  | 'SYSTEM'
+  | 'MOD_REQUEST';
 
 interface AuditLogParams {
   action: AuditAction;
@@ -65,14 +76,17 @@ export async function createAuditLog({
       },
     });
   } catch (error) {
-    console.error('Failed to create audit log:', error);
-    // Don't throw - audit logging should not break the main operation
+    console.error('[AuditLog] Failed to create log:', error instanceof Error ? error.message : 'Unknown');
   }
 }
 
-// Helper to get IP from request headers
-export function getClientIP(headers: Headers): string {
-  return headers.get('x-forwarded-for')?.split(',')[0] || 
-         headers.get('x-real-ip') || 
-         'unknown';
+export function getClientIP(input: Headers | Request): string {
+  const headers = input instanceof Headers ? input : input.headers;
+  const cfIp = headers.get('cf-connecting-ip');
+  if (cfIp) return cfIp.trim();
+  const realIp = headers.get('x-real-ip');
+  if (realIp) return realIp.trim();
+  const forwarded = headers.get('x-forwarded-for');
+  if (forwarded) return forwarded.split(',')[0].trim() || 'unknown';
+  return 'unknown';
 }

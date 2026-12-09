@@ -1,0 +1,243 @@
+import { CuisineType, DietaryTag, DayOfWeek } from '@prisma/client';
+import { z } from 'zod';
+
+const CUISINE_ALIASES: Record<string, CuisineType> = {
+  KEBAB: CuisineType.TURKISH,
+  DONER: CuisineType.TURKISH,
+  SALADS: CuisineType.SALAD,
+  BURGER: CuisineType.BURGERS,
+  DESSERT: CuisineType.DESSERTS,
+  SANDWICH: CuisineType.SANDWICHES,
+  SMOOTHIE: CuisineType.SMOOTHIES,
+};
+
+const VALID_CUISINES = new Set<string>(Object.values(CuisineType));
+const VALID_DIETARY = new Set<string>(Object.values(DietaryTag));
+
+function normalizeEnumToken(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/([a-z])([A-Z])/g, '$1_$2');
+}
+
+export function normalizeCuisineType(raw: string | undefined): CuisineType | undefined {
+  if (!raw) return undefined;
+  const token = normalizeEnumToken(raw);
+  if (VALID_CUISINES.has(token)) return token as CuisineType;
+  return CUISINE_ALIASES[token];
+}
+
+export function normalizeDietaryTag(raw: string | undefined): DietaryTag | undefined {
+  if (!raw) return undefined;
+  const token = raw
+    .trim()
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
+  if (VALID_DIETARY.has(token)) return token as DietaryTag;
+  return undefined;
+}
+
+function emptyToUndefined(val: unknown): unknown {
+  if (val === null || val === undefined) return undefined;
+  if (typeof val === 'string' && val.trim() === '') return undefined;
+  return val;
+}
+
+const optionalNumber = (schema: z.ZodNumber) =>
+  z.preprocess(emptyToUndefined, z.coerce.number().pipe(schema).optional());
+
+const searchQuerySchema = z.object({
+  q: z.preprocess(emptyToUndefined, z.string().trim().max(100).optional()),
+  minPrice: optionalNumber(z.number().min(0)),
+  maxPrice: optionalNumber(z.number().min(0)),
+  priceLevel: optionalNumber(z.number().int().min(1).max(4)),
+  minRating: optionalNumber(z.number().min(0).max(5)),
+  maxDeliveryTime: optionalNumber(z.number().int().min(1).max(240)),
+  freeDelivery: z.preprocess(
+    (v) => (v === 'true' ? true : v === 'false' ? false : undefined),
+    z.boolean().optional()
+  ),
+  cuisineType: z.preprocess(emptyToUndefined, z.string().max(64).optional()),
+  dietary: z.preprocess(emptyToUndefined, z.string().max(64).optional()),
+  city: z.preprocess(emptyToUndefined, z.string().trim().max(64).optional()),
+  lat: optionalNumber(z.number().min(-90).max(90)),
+  lng: optionalNumber(z.number().min(-180).max(180)),
+  radiusKm: optionalNumber(z.number().min(0.5).max(100)),
+  sortBy: z.preprocess(
+    emptyToUndefined,
+    z.enum(['rating', 'deliveryTime', 'deliveryFee', 'distance', 'price', 'recommended']).default('recommended')
+  ),
+  page: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(1)),
+  limit: z.preprocess(
+    emptyToUndefined,
+    z.coerce
+      .number()
+      .int()
+      .min(1)
+      .transform((n) => Math.min(n, 50))
+      .default(20)
+  ),
+});
+
+export interface ParsedSearchQuery {
+  q?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  priceLevel?: number;
+  minRating?: number;
+  maxDeliveryTime?: number;
+  freeDelivery?: boolean;
+  cuisineType?: CuisineType;
+  rawCuisine?: string;
+  dietary?: DietaryTag;
+  city?: string;
+  lat?: number;
+  lng?: number;
+  radiusKm?: number;
+  sortBy: 'rating' | 'deliveryTime' | 'deliveryFee' | 'distance' | 'price' | 'recommended';
+  page: number;
+  limit: number;
+}
+
+export function parseSearchQuery(
+  searchParams: URLSearchParams
+): { success: true; data: ParsedSearchQuery } | { success: false; error: z.ZodError } {
+  const rawObj: Record<string, string | null> = {
+    q: searchParams.get('q'),
+    minPrice: searchParams.get('minPrice'),
+    maxPrice: searchParams.get('maxPrice'),
+    priceLevel: searchParams.get('priceLevel'),
+    minRating: searchParams.get('minRating'),
+    maxDeliveryTime: searchParams.get('maxDeliveryTime'),
+    freeDelivery: searchParams.get('freeDelivery'),
+    cuisineType: searchParams.get('cuisineType') ?? searchParams.get('category'),
+    dietary: searchParams.get('dietary'),
+    city: searchParams.get('city'),
+    lat: searchParams.get('lat'),
+    lng: searchParams.get('lng'),
+    radiusKm: searchParams.get('radius') ?? searchParams.get('radiusKm'),
+    sortBy: searchParams.get('sortBy') ?? searchParams.get('sort'),
+    page: searchParams.get('page'),
+    limit: searchParams.get('limit'),
+  };
+
+  const parsed = searchQuerySchema.safeParse(rawObj);
+  if (!parsed.success) {
+    return { success: false, error: parsed.error };
+  }
+
+  return {
+    success: true,
+    data: {
+      ...parsed.data,
+      cuisineType: normalizeCuisineType(parsed.data.cuisineType),
+      rawCuisine: parsed.data.cuisineType,
+      dietary: normalizeDietaryTag(parsed.data.dietary),
+    },
+  };
+}
+
+/**
+ * Calculate great-circle Haversine distance in kilometers.
+ */
+export function calculateDistanceKm(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 10) / 10;
+}
+
+/**
+ * Map Restaurant.priceRange ("₺", "₺₺", "$$$", etc.) to numeric level 1..4.
+ */
+export function mapPriceRangeToLevel(priceRange: string | null | undefined): number {
+  if (!priceRange) return 2;
+  const symbols = (priceRange.match(/[₺$€£]/g) || []).length;
+  if (symbols >= 1 && symbols <= 4) return symbols;
+  return 2;
+}
+
+/**
+ * Evaluate whether a restaurant is currently open in Europe/Istanbul timezone,
+ * correctly supporting overnight shifts (e.g. 18:00 - 02:00).
+ */
+export function isRestaurantOpenNow(
+  operatingHours: Array<{
+    dayOfWeek: DayOfWeek | string;
+    openTime: string;
+    closeTime: string;
+    isClosed: boolean;
+  }>,
+  now: Date = new Date()
+): boolean {
+  if (!operatingHours || operatingHours.length === 0) return true;
+
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Istanbul',
+    weekday: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+
+  const parts = formatter.formatToParts(now);
+  const weekday = (parts.find((p) => p.type === 'weekday')?.value ?? 'MONDAY').toUpperCase();
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '12');
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  const currentMins = (hour === 24 ? 0 : hour) * 60 + minute;
+
+  const DAYS: DayOfWeek[] = [
+    'SUNDAY',
+    'MONDAY',
+    'TUESDAY',
+    'WEDNESDAY',
+    'THURSDAY',
+    'FRIDAY',
+    'SATURDAY',
+  ];
+  const todayIdx = DAYS.indexOf(weekday as DayOfWeek);
+  const prevDay = DAYS[(todayIdx + 6) % 7];
+
+  const toMinutes = (hhmm: string): number => {
+    const [h, m] = hhmm.split(':').map(Number);
+    return (h || 0) * 60 + (m || 0);
+  };
+
+  // Check today's shift
+  const todayHours = operatingHours.find((h) => h.dayOfWeek === weekday);
+  if (todayHours && !todayHours.isClosed) {
+    const open = toMinutes(todayHours.openTime);
+    const close = toMinutes(todayHours.closeTime);
+    if (close > open) {
+      if (currentMins >= open && currentMins <= close) return true;
+    } else if (close < open) {
+      // Overnight shift starting today (e.g. 18:00 -> 02:00)
+      if (currentMins >= open) return true;
+    }
+  }
+
+  // Check yesterday's overnight spillover into early morning
+  const yesterdayHours = operatingHours.find((h) => h.dayOfWeek === prevDay);
+  if (yesterdayHours && !yesterdayHours.isClosed) {
+    const open = toMinutes(yesterdayHours.openTime);
+    const close = toMinutes(yesterdayHours.closeTime);
+    if (close < open && currentMins <= close) {
+      return true;
+    }
+  }
+
+  return false;
+}
