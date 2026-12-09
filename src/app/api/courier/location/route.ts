@@ -11,6 +11,7 @@ const locationSchema = z.object({
   longitude: z.number().min(-180).max(180).optional(),
   isAvailable: z.boolean().optional(),
   vehicleType: z.nativeEnum(VehicleType).optional(),
+  city: z.string().trim().max(80).optional().nullable(),
 });
 
 export async function POST(request: NextRequest) {
@@ -32,8 +33,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { latitude, longitude, isAvailable, vehicleType } = parsed.data;
+    const { latitude, longitude, isAvailable, vehicleType, city } = parsed.data;
     const now = new Date();
+    const cleanCity = city !== undefined ? (city && city.length > 0 ? city : null) : undefined;
 
     const profile = await prisma.courierProfile.upsert({
       where: { userId: session.user.id },
@@ -43,9 +45,11 @@ export async function POST(request: NextRequest) {
         ...(latitude !== undefined && longitude !== undefined && { lastLocationAt: now }),
         ...(isAvailable !== undefined && { isAvailable }),
         ...(vehicleType !== undefined && { vehicleType }),
+        ...(cleanCity !== undefined && { city: cleanCity }),
       },
       create: {
         userId: session.user.id,
+        city: cleanCity ?? null,
         currentLatitude: latitude ?? null,
         currentLongitude: longitude ?? null,
         lastLocationAt: latitude !== undefined && longitude !== undefined ? now : null,

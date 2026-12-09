@@ -13,6 +13,7 @@ import {
   Globe,
   MapPin,
   Crown,
+  Bike,
 } from 'lucide-react';
 
 interface AdminNavShellProps {
@@ -43,6 +44,7 @@ export function AdminNavShell({
   const navItems = [
     { href: '/admin', label: 'Command Center', icon: LayoutDashboard, exact: true, show: true },
     { href: '/admin/requests', label: 'Change Requests', icon: FileDiff, exact: false, show: true },
+    { href: '/admin/couriers', label: 'Couriers', icon: Bike, exact: false, show: true },
     { href: '/admin/marketing', label: 'Marketing', icon: Tag, exact: false, show: true },
     { href: '/admin/support', label: 'Support Desk', icon: MessageSquare, exact: false, show: true },
     {

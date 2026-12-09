@@ -56,6 +56,16 @@ export async function POST(
 
       if (!order) return null;
 
+      await tx.courierProfile.upsert({
+        where: { userId: session.user.id },
+        update: order.restaurant.city ? { city: order.restaurant.city } : {},
+        create: {
+          userId: session.user.id,
+          city: order.restaurant.city || null,
+          isAvailable: true,
+        },
+      });
+
       await tx.orderStatusHistory.create({
         data: {
           orderId: order.id,

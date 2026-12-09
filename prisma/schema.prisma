@@ -92,6 +92,7 @@ enum UserRole {
 model CourierProfile {
   id               String      @id @default(cuid())
   userId           String      @unique
+  city             String?
   vehicleType      VehicleType @default(MOTORCYCLE)
   licensePlate     String?
   isAvailable      Boolean     @default(false)
@@ -106,6 +107,7 @@ model CourierProfile {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([isAvailable])
+  @@index([city])
   @@map("courier_profiles")
 }
 

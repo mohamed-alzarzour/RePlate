@@ -360,6 +360,7 @@ async function main() {
       emailVerified: true,
       courierProfile: {
         create: {
+          city: 'Karabük',
           vehicleType: 'MOTORCYCLE',
           licensePlate: '78 REP 01',
           isAvailable: true,
@@ -383,6 +384,7 @@ async function main() {
       emailVerified: true,
       courierProfile: {
         create: {
+          city: 'Kastamonu',
           vehicleType: 'BICYCLE',
           isAvailable: true,
           currentLatitude: 41.3895,

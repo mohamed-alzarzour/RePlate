@@ -1,0 +1,778 @@
+// City-Scoped Admin Couriers Monitor — Live Delivering Carriers, Delivery History & Activity Logs
+'use client';
+
+import { useState, useEffect, useCallback } from 'react';
+import {
+  Bike,
+  Search,
+  RefreshCw,
+  Loader2,
+  MapPin,
+  Phone,
+  Mail,
+  Star,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Navigation,
+  History,
+  ScrollText,
+  X,
+  AlertCircle,
+  Package,
+  Radio,
+  Shield,
+} from 'lucide-react';
+
+interface ActiveOrderBrief {
+  id: string;
+  orderNumber: string;
+  status: string;
+  total: number;
+  restaurantName: string;
+  city: string;
+  customerName: string;
+  updatedAt: string;
+}
+
+interface AdminCourierRow {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  isActive: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  city: string | null;
+  citiesOperated: string[];
+  vehicleType: string;
+  licensePlate: string | null;
+  isAvailable: boolean;
+  currentLatitude: number | null;
+  currentLongitude: number | null;
+  lastLocationAt: string | null;
+  rating: number;
+  lifetimeDeliveries: number;
+  activeCount: number;
+  deliveredCount: number;
+  notDeliveredCount: number;
+  activeOrders: ActiveOrderBrief[];
+}
+
+interface CourierSummary {
+  totalCouriers: number;
+  onlineCouriers: number;
+  activeDeliveringCouriers: number;
+  totalDelivered: number;
+  totalNotDelivered: number;
+}
+
+interface CourierDeliveryDetail {
+  id: string;
+  orderNumber: string;
+  status: string;
+  outcome: 'DELIVERED' | 'NOT_DELIVERED' | 'IN_PROGRESS';
+  total: number;
+  deliveryFee: number;
+  tip: number;
+  paymentMethod: string;
+  deliveryAddress: string | null;
+  deliveryCity: string | null;
+  cancellationReason: string | null;
+  createdAt: string;
+  actualPickupTime: string | null;
+  actualDeliveryTime: string | null;
+  cancelledAt: string | null;
+  restaurant: { id: string; name: string; city: string; address: string };
+  customer: { id: string; name: string; phone: string | null };
+  items: Array<{ id: string; name: string; quantity: number }>;
+}
+
+interface CourierActivityLog {
+  id: string;
+  category: 'DELIVERY_EVENT' | 'GPS_HEARTBEAT' | 'ACCOUNT_AUDIT';
+  title: string;
+  description: string;
+  orderNumber?: string | null;
+  status?: string | null;
+  city?: string | null;
+  timestamp: string;
+}
+
+interface CourierDetailResponse {
+  courier: {
+    id: string;
+    name: string;
+    email: string;
+    phone: string | null;
+    city: string | null;
+    citiesOperated: string[];
+    vehicleType: string;
+    licensePlate: string | null;
+    isAvailable: boolean;
+    currentLatitude: number | null;
+    currentLongitude: number | null;
+    lastLocationAt: string | null;
+    rating: number;
+  };
+  stats: {
+    activeCount: number;
+    deliveredCount: number;
+    notDeliveredCount: number;
+    successRatePercent: number;
+    totalDeliveryFeesEarned: number;
+    totalTipsEarned: number;
+  };
+  deliveries: CourierDeliveryDetail[];
+  activityLogs: CourierActivityLog[];
+}
+
+export default function AdminCouriersPage() {
+  const [couriers, setCouriers] = useState<AdminCourierRow[]>([]);
+  const [summary, setSummary] = useState<CourierSummary>({
+    totalCouriers: 0,
+    onlineCouriers: 0,
+    activeDeliveringCouriers: 0,
+    totalDelivered: 0,
+    totalNotDelivered: 0,
+  });
+  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'delivering' | 'offline'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Inspector modal state
+  const [selectedCourierId, setSelectedCourierId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<CourierDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<'history' | 'logs'>('history');
+  const [deliveryFilter, setDeliveryFilter] = useState<'all' | 'DELIVERED' | 'NOT_DELIVERED' | 'IN_PROGRESS'>('all');
+
+  const fetchCouriers = useCallback(async () => {
+    try {
+      const params = new URLSearchParams({ status: statusFilter });
+      if (searchQuery.trim()) params.set('q', searchQuery.trim());
+      const res = await fetch(`/api/admin/couriers?${params.toString()}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load couriers');
+      setCouriers(data.couriers || []);
+      if (data.summary) setSummary(data.summary);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load couriers');
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter, searchQuery]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const params = new URLSearchParams({ status: statusFilter });
+        if (searchQuery.trim()) params.set('q', searchQuery.trim());
+        const res = await fetch(`/api/admin/couriers?${params.toString()}`, { cache: 'no-store' });
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok) throw new Error(data.error || 'Failed to load couriers');
+        setCouriers(data.couriers || []);
+        if (data.summary) setSummary(data.summary);
+        setError(null);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to load couriers');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [statusFilter, searchQuery]);
+
+  const openCourierInspector = async (courierId: string, initialTab: 'history' | 'logs' = 'history') => {
+    setSelectedCourierId(courierId);
+    setDetailTab(initialTab);
+    setDeliveryFilter('all');
+    setDetail(null);
+    setDetailError(null);
+    setDetailLoading(true);
+    try {
+      const res = await fetch(`/api/admin/couriers/${encodeURIComponent(courierId)}`, {
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load courier details');
+      setDetail(data);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : 'Failed to load courier details');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const filteredDeliveries = (detail?.deliveries || []).filter((d) =>
+    deliveryFilter === 'all' ? true : d.outcome === deliveryFilter
+  );
+
+  return (
+    <div className="container mx-auto px-4 py-8 max-w-7xl space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
+            <Bike className="w-6 h-6 text-blue-600" />
+            Delivering Carriers &amp; Courier Fleet
+          </h2>
+          <p className="text-sm text-gray-500 mt-0.5">
+            Monitor couriers operating in your city jurisdiction, their active deliveries, delivered vs. not-delivered history, and activity logs
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            void fetchCouriers();
+          }}
+          className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:bg-gray-50"
+        >
+          <RefreshCw className="w-4 h-4" /> Refresh
+        </button>
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-gray-200 p-4 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-gray-500 font-semibold uppercase">Couriers in Scope</p>
+            <p className="text-2xl font-bold text-gray-900 mt-0.5">{summary.totalCouriers}</p>
+            <p className="text-xs text-green-600 font-medium">{summary.onlineCouriers} online now</p>
+          </div>
+          <div className="p-3 bg-blue-50 rounded-xl">
+            <Bike className="w-5 h-5 text-blue-600" />
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-gray-200 p-4 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-gray-500 font-semibold uppercase">Currently Delivering</p>
+            <p className="text-2xl font-bold text-indigo-700 mt-0.5">
+              {summary.activeDeliveringCouriers}
+            </p>
+            <p className="text-xs text-gray-500">Active on routes</p>
+          </div>
+          <div className="p-3 bg-indigo-50 rounded-xl">
+            <Radio className="w-5 h-5 text-indigo-600" />
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-gray-200 p-4 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-gray-500 font-semibold uppercase">Delivered Orders</p>
+            <p className="text-2xl font-bold text-green-700 mt-0.5">{summary.totalDelivered}</p>
+            <p className="text-xs text-gray-500">Completed successfully</p>
+          </div>
+          <div className="p-3 bg-green-50 rounded-xl">
+            <CheckCircle2 className="w-5 h-5 text-green-600" />
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-gray-200 p-4 flex items-center justify-between">
+          <div>
+            <p className="text-xs text-gray-500 font-semibold uppercase">Not Delivered</p>
+            <p className="text-2xl font-bold text-red-600 mt-0.5">{summary.totalNotDelivered}</p>
+            <p className="text-xs text-gray-500">Cancelled / refunded</p>
+          </div>
+          <div className="p-3 bg-red-50 rounded-xl">
+            <XCircle className="w-5 h-5 text-red-600" />
+          </div>
+        </div>
+      </div>
+
+      {/* Filter & Search Bar */}
+      <div className="bg-white rounded-2xl border border-gray-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            { id: 'all' as const, label: 'All Couriers' },
+            { id: 'delivering' as const, label: 'Delivering Now' },
+            { id: 'online' as const, label: 'Online' },
+            { id: 'offline' as const, label: 'Offline' },
+          ].map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setStatusFilter(f.id);
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                statusFilter === f.id
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        <div className="relative w-full sm:w-72">
+          <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search name, phone, city, plate..."
+            className="w-full pl-9 pr-3 py-1.5 border border-gray-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+      </div>
+
+      {error && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4" /> {error}
+        </div>
+      )}
+
+      {/* Couriers List */}
+      {loading ? (
+        <div className="py-16 flex justify-center">
+          <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+        </div>
+      ) : couriers.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-gray-200 p-14 text-center text-gray-500">
+          <Bike className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+          <p className="font-semibold text-gray-800">No couriers found in your city scope</p>
+          <p className="text-xs text-gray-400 mt-1">
+            Couriers operating in your assigned city/region will appear here automatically.
+          </p>
+        </div>
+      ) : (
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 border-b border-gray-100 text-xs uppercase text-gray-500">
+                <tr>
+                  <th className="px-5 py-3.5 text-left">Courier &amp; Vehicle</th>
+                  <th className="px-5 py-3.5 text-left">City &amp; Contact</th>
+                  <th className="px-5 py-3.5 text-left">Live Status &amp; Active Delivery</th>
+                  <th className="px-5 py-3.5 text-left">Delivery Record</th>
+                  <th className="px-5 py-3.5 text-right">History &amp; Logs</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {couriers.map((c) => (
+                  <tr key={c.id} className="hover:bg-gray-50/70 align-top">
+                    <td className="px-5 py-4">
+                      <div className="flex items-start gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 font-bold text-sm flex items-center justify-center shrink-0">
+                          {c.name
+                            .split(' ')
+                            .map((p) => p[0])
+                            .join('')
+                            .slice(0, 2)
+                            .toUpperCase()}
+                        </div>
+                        <div>
+                          <p className="font-bold text-gray-900">{c.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-gray-500 mt-0.5">
+                            <span className="px-2 py-0.5 bg-gray-100 text-gray-700 rounded font-medium">
+                              {c.vehicleType}
+                            </span>
+                            {c.licensePlate && (
+                              <span className="font-mono text-[11px] bg-gray-50 border border-gray-200 px-1.5 py-0.5 rounded">
+                                {c.licensePlate}
+                              </span>
+                            )}
+                            <span className="inline-flex items-center gap-0.5 text-amber-600 font-semibold">
+                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                              {c.rating.toFixed(1)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+
+                    <td className="px-5 py-4 space-y-1 text-xs">
+                      <div className="flex flex-wrap gap-1">
+                        {c.city ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-full font-semibold">
+                            <MapPin className="w-3 h-3" />
+                            {c.city}
+                          </span>
+                        ) : (
+                          <span className="text-gray-400">City not set</span>
+                        )}
+                      </div>
+                      <p className="text-gray-600 flex items-center gap-1">
+                        <Mail className="w-3 h-3 text-gray-400" />
+                        {c.email}
+                      </p>
+                      {c.phone && (
+                        <p className="text-gray-600 flex items-center gap-1">
+                          <Phone className="w-3 h-3 text-gray-400" />
+                          {c.phone}
+                        </p>
+                      )}
+                    </td>
+
+                    <td className="px-5 py-4 space-y-1.5 text-xs">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-semibold ${
+                          c.isAvailable
+                            ? 'bg-green-100 text-green-800'
+                            : 'bg-gray-100 text-gray-600'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            c.isAvailable ? 'bg-green-500 animate-pulse' : 'bg-gray-400'
+                          }`}
+                        />
+                        {c.isAvailable ? 'Online' : 'Offline'}
+                      </span>
+
+                      {c.activeOrders.length > 0 ? (
+                        <div className="space-y-1">
+                          {c.activeOrders.map((ord) => (
+                            <div
+                              key={ord.id}
+                              className="px-2.5 py-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-900"
+                            >
+                              <p className="font-semibold">
+                                #{ord.orderNumber} · {ord.status.replace(/_/g, ' ')}
+                              </p>
+                              <p className="text-[11px] text-indigo-700">
+                                {ord.restaurantName} → {ord.customerName}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-gray-400">No active delivery</p>
+                      )}
+
+                      {c.lastLocationAt && (
+                        <p className="text-[11px] text-gray-400 flex items-center gap-1">
+                          <Navigation className="w-3 h-3" />
+                          GPS: {new Date(c.lastLocationAt).toLocaleTimeString()}
+                        </p>
+                      )}
+                    </td>
+
+                    <td className="px-5 py-4 space-y-1 text-xs">
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className="px-2 py-0.5 bg-green-50 text-green-700 border border-green-200 rounded-lg font-bold inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" />
+                          {c.deliveredCount} Delivered
+                        </span>
+                        <span className="px-2 py-0.5 bg-red-50 text-red-700 border border-red-200 rounded-lg font-bold inline-flex items-center gap-1">
+                          <XCircle className="w-3 h-3" />
+                          {c.notDeliveredCount} Not Delivered
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-500">
+                        Lifetime deliveries: {c.lifetimeDeliveries}
+                      </p>
+                    </td>
+
+                    <td className="px-5 py-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openCourierInspector(c.id, 'history')}
+                          className="px-3 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          History
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCourierInspector(c.id, 'logs')}
+                          className="px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <ScrollText className="w-3.5 h-3.5" />
+                          Logs
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Courier Delivery History & Activity Logs Modal */}
+      {selectedCourierId && (
+        <div
+          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+          onClick={() => setSelectedCourierId(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-blue-100 text-blue-700 rounded-xl">
+                  <Bike className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-gray-900">
+                    {detail?.courier.name || 'Courier Inspector'}
+                  </h3>
+                  {detail && (
+                    <p className="text-xs text-gray-500">
+                      {detail.courier.email}
+                      {detail.courier.phone ? ` · ${detail.courier.phone}` : ''}
+                      {detail.courier.city ? ` · ${detail.courier.city}` : ''}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCourierId(null)}
+                aria-label="Close inspector"
+                className="p-1.5 hover:bg-gray-100 rounded-lg"
+              >
+                <X className="w-5 h-5 text-gray-400" />
+              </button>
+            </div>
+
+            {detailLoading ? (
+              <div className="p-16 flex justify-center">
+                <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+              </div>
+            ) : detailError ? (
+              <div className="p-10 text-center text-red-600 space-y-2">
+                <AlertCircle className="w-8 h-8 mx-auto" />
+                <p className="text-sm font-medium">{detailError}</p>
+              </div>
+            ) : detail ? (
+              <>
+                {/* Stats Strip */}
+                <div className="px-5 py-4 bg-gray-50 border-b border-gray-100 grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+                  <div className="bg-white p-3 rounded-xl border border-gray-200">
+                    <p className="text-gray-500">Active</p>
+                    <p className="text-lg font-bold text-indigo-700">{detail.stats.activeCount}</p>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-green-200">
+                    <p className="text-gray-500">Delivered</p>
+                    <p className="text-lg font-bold text-green-700">
+                      {detail.stats.deliveredCount}
+                    </p>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-red-200">
+                    <p className="text-gray-500">Not Delivered</p>
+                    <p className="text-lg font-bold text-red-600">
+                      {detail.stats.notDeliveredCount}
+                    </p>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-blue-200">
+                    <p className="text-gray-500">Completion Rate</p>
+                    <p className="text-lg font-bold text-blue-700">
+                      {detail.stats.successRatePercent}%
+                    </p>
+                  </div>
+                  <div className="bg-white p-3 rounded-xl border border-emerald-200">
+                    <p className="text-gray-500">Fees + Tips</p>
+                    <p className="text-lg font-bold text-emerald-700">
+                      ₺
+                      {(
+                        detail.stats.totalDeliveryFeesEarned + detail.stats.totalTipsEarned
+                      ).toFixed(2)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Modal Tabs */}
+                <div className="flex border-b border-gray-200 px-5">
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('history')}
+                    className={`px-4 py-3 text-sm font-semibold border-b-2 inline-flex items-center gap-1.5 ${
+                      detailTab === 'history'
+                        ? 'border-blue-600 text-blue-600'
+                        : 'border-transparent text-gray-500 hover:text-gray-800'
+                    }`}
+                  >
+                    <History className="w-4 h-4" />
+                    Delivery History ({detail.deliveries.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('logs')}
+                    className={`px-4 py-3 text-sm font-semibold border-b-2 inline-flex items-center gap-1.5 ${
+                      detailTab === 'logs'
+                        ? 'border-purple-600 text-purple-600'
+                        : 'border-transparent text-gray-500 hover:text-gray-800'
+                    }`}
+                  >
+                    <ScrollText className="w-4 h-4" />
+                    Activity &amp; Delivery Logs ({detail.activityLogs.length})
+                  </button>
+                </div>
+
+                <div className="p-5 overflow-y-auto flex-1 space-y-4">
+                  {detailTab === 'history' ? (
+                    <>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { id: 'all' as const, label: `All (${detail.deliveries.length})` },
+                          {
+                            id: 'IN_PROGRESS' as const,
+                            label: `In Progress (${detail.stats.activeCount})`,
+                          },
+                          {
+                            id: 'DELIVERED' as const,
+                            label: `Delivered (${detail.stats.deliveredCount})`,
+                          },
+                          {
+                            id: 'NOT_DELIVERED' as const,
+                            label: `Not Delivered (${detail.stats.notDeliveredCount})`,
+                          },
+                        ].map((pill) => (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setDeliveryFilter(pill.id)}
+                            className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                              deliveryFilter === pill.id
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {filteredDeliveries.length === 0 ? (
+                        <p className="text-center py-10 text-sm text-gray-500">
+                          No orders match this delivery outcome filter.
+                        </p>
+                      ) : (
+                        <div className="space-y-3">
+                          {filteredDeliveries.map((ord) => (
+                            <div
+                              key={ord.id}
+                              className={`p-4 rounded-xl border text-xs space-y-1.5 ${
+                                ord.outcome === 'DELIVERED'
+                                  ? 'bg-green-50/40 border-green-200'
+                                  : ord.outcome === 'NOT_DELIVERED'
+                                    ? 'bg-red-50/40 border-red-200'
+                                    : 'bg-indigo-50/40 border-indigo-200'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-bold text-gray-900">
+                                    #{ord.orderNumber}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      ord.outcome === 'DELIVERED'
+                                        ? 'bg-green-100 text-green-800'
+                                        : ord.outcome === 'NOT_DELIVERED'
+                                          ? 'bg-red-100 text-red-800'
+                                          : 'bg-indigo-100 text-indigo-800'
+                                    }`}
+                                  >
+                                    {ord.outcome === 'DELIVERED'
+                                      ? 'DELIVERED'
+                                      : ord.outcome === 'NOT_DELIVERED'
+                                        ? `NOT DELIVERED (${ord.status})`
+                                        : ord.status.replace(/_/g, ' ')}
+                                  </span>
+                                  <span className="text-gray-500">{ord.restaurant.city}</span>
+                                </div>
+                                <span className="font-bold text-gray-900">
+                                  ₺{ord.total.toFixed(2)} (Fee ₺{ord.deliveryFee.toFixed(0)}
+                                  {ord.tip > 0 ? ` + ₺${ord.tip.toFixed(0)} tip` : ''})
+                                </span>
+                              </div>
+                              <p className="font-semibold text-gray-800">
+                                {ord.restaurant.name} → {ord.customer.name}
+                                {ord.customer.phone ? ` (${ord.customer.phone})` : ''}
+                              </p>
+                              <p className="text-gray-500">
+                                Dropoff: {ord.deliveryAddress || ord.deliveryCity || '—'} · Items:{' '}
+                                {ord.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-3 text-[11px] text-gray-500">
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock className="w-3 h-3" />
+                                  Ordered: {new Date(ord.createdAt).toLocaleString()}
+                                </span>
+                                {ord.actualDeliveryTime && (
+                                  <span className="text-green-700 font-medium">
+                                    Delivered: {new Date(ord.actualDeliveryTime).toLocaleString()}
+                                  </span>
+                                )}
+                                {ord.cancelledAt && (
+                                  <span className="text-red-700 font-medium">
+                                    Cancelled: {new Date(ord.cancelledAt).toLocaleString()}
+                                  </span>
+                                )}
+                              </div>
+                              {ord.cancellationReason && (
+                                <p className="text-red-700 font-semibold pt-0.5">
+                                  Reason: {ord.cancellationReason}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  ) : detail.activityLogs.length === 0 ? (
+                    <p className="text-center py-10 text-sm text-gray-500">
+                      No activity logs recorded for this courier yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {detail.activityLogs.map((log) => (
+                        <div
+                          key={log.id}
+                          className="p-3.5 rounded-xl border border-gray-200 bg-white flex flex-wrap items-start justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <div
+                              className={`p-2 rounded-lg shrink-0 ${
+                                log.category === 'DELIVERY_EVENT'
+                                  ? 'bg-blue-50 text-blue-600'
+                                  : log.category === 'GPS_HEARTBEAT'
+                                    ? 'bg-green-50 text-green-600'
+                                    : 'bg-purple-50 text-purple-600'
+                              }`}
+                            >
+                              {log.category === 'DELIVERY_EVENT' ? (
+                                <Package className="w-4 h-4" />
+                              ) : log.category === 'GPS_HEARTBEAT' ? (
+                                <Navigation className="w-4 h-4" />
+                              ) : (
+                                <Shield className="w-4 h-4" />
+                              )}
+                            </div>
+                            <div>
+                              <p className="font-bold text-gray-900">{log.title}</p>
+                              <p className="text-gray-600 mt-0.5">{log.description}</p>
+                            </div>
+                          </div>
+                          <span className="text-[11px] text-gray-400 inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {new Date(log.timestamp).toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

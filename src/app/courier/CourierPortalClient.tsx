@@ -1,4 +1,4 @@
-// Courier Live Delivery Portal Client Component
+// Courier Live Delivery Portal & Delivery History Client Component
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -9,6 +9,7 @@ import {
   Navigation,
   Phone,
   CheckCircle2,
+  XCircle,
   Package,
   RefreshCw,
   Loader2,
@@ -18,6 +19,10 @@ import {
   AlertCircle,
   Banknote,
   ExternalLink,
+  History,
+  Clock,
+  ChevronDown,
+  X,
 } from 'lucide-react';
 
 interface CourierOrder {
@@ -52,7 +57,53 @@ interface CourierOrder {
   items: Array<{ id: string; name: string; quantity: number }>;
 }
 
+interface CourierHistoryOrder {
+  id: string;
+  orderNumber: string;
+  status: string;
+  outcome: 'DELIVERED' | 'NOT_DELIVERED';
+  total: number;
+  deliveryFee: number;
+  tip: number;
+  paymentMethod: string;
+  paymentStatus: string;
+  deliveryAddress: string | null;
+  deliveryApartment: string | null;
+  deliveryCity: string | null;
+  cancellationReason: string | null;
+  createdAt: string;
+  actualPickupTime: string | null;
+  actualDeliveryTime: string | null;
+  cancelledAt: string | null;
+  customerName: string;
+  customerPhone: string | null;
+  itemCount: number;
+  restaurant: {
+    id: string;
+    name: string;
+    city: string;
+    address: string;
+  };
+  items: Array<{ id: string; name: string; quantity: number }>;
+  statusHistory: Array<{
+    id: string;
+    status: string;
+    note: string | null;
+    createdAt: string;
+  }>;
+}
+
+interface HistorySummary {
+  totalHistory: number;
+  deliveredCount: number;
+  notDeliveredCount: number;
+  successRatePercent: number;
+  totalEarningsTry: number;
+  totalTipsTry: number;
+}
+
 interface CourierProfile {
+  city?: string | null;
   isAvailable: boolean;
   vehicleType: 'BICYCLE' | 'MOTORCYCLE' | 'CAR' | 'WALKING';
   totalDeliveries: number;
@@ -73,11 +124,39 @@ const VEHICLES: Array<{ value: CourierProfile['vehicleType']; label: string }> =
   { value: 'WALKING', label: '🚶 On Foot' },
 ];
 
+const UNDELIVERABLE_PRESETS = [
+  'Customer unreachable after multiple calls',
+  'Incorrect or incomplete delivery address',
+  'Customer refused order at door',
+  'Building access blocked / no answer',
+];
+
 export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
+  const [activeTab, setActiveTab] = useState<'live' | 'history'>('live');
   const [profile, setProfile] = useState<CourierProfile | null>(null);
+  const [cityDraft, setCityDraft] = useState('');
   const [activeOrders, setActiveOrders] = useState<CourierOrder[]>([]);
   const [availableOrders, setAvailableOrders] = useState<CourierOrder[]>([]);
   const [completedToday, setCompletedToday] = useState(0);
+
+  // Delivery history state
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'delivered' | 'not_delivered'>('all');
+  const [historyOrders, setHistoryOrders] = useState<CourierHistoryOrder[]>([]);
+  const [historySummary, setHistorySummary] = useState<HistorySummary>({
+    totalHistory: 0,
+    deliveredCount: 0,
+    notDeliveredCount: 0,
+    successRatePercent: 100,
+    totalEarningsTry: 0,
+    totalTipsTry: 0,
+  });
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+
+  // Not-delivered reason modal
+  const [failModalOrder, setFailModalOrder] = useState<CourierOrder | null>(null);
+  const [failReason, setFailReason] = useState('');
+
   const [isLoading, setIsLoading] = useState(true);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [isTrackingGps, setIsTrackingGps] = useState(false);
@@ -92,11 +171,12 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
   const fetchOrders = useCallback(async (silent = false) => {
     if (!silent) setIsLoading(true);
     try {
-      const res = await fetch('/api/courier/available-orders');
+      const res = await fetch('/api/courier/available-orders', { cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
       if (data.success) {
         setProfile(data.profile);
+        if (data.profile?.city) setCityDraft(data.profile.city);
         setActiveOrders(data.activeOrders || []);
         setAvailableOrders(data.availableOrders || []);
         setCompletedToday(data.completedToday || 0);
@@ -114,21 +194,56 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
     }
   }, []);
 
+  const fetchHistory = useCallback(
+    async (filterVal: 'all' | 'delivered' | 'not_delivered' = historyFilter) => {
+      setHistoryLoading(true);
+      try {
+        const res = await fetch(`/api/courier/history?filter=${encodeURIComponent(filterVal)}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.success) {
+          setHistoryOrders(data.orders || []);
+          if (data.summary) setHistorySummary(data.summary);
+        }
+      } catch {
+        // Non-fatal
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [historyFilter]
+  );
+
   useEffect(() => {
     let active = true;
-    fetch('/api/courier/available-orders')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active || !data?.success) return;
-        setProfile(data.profile);
-        setActiveOrders(data.activeOrders || []);
-        setAvailableOrders(data.availableOrders || []);
-        setCompletedToday(data.completedToday || 0);
-        if (data.profile?.currentLatitude && data.profile?.currentLongitude) {
-          setLastGpsCoords({
-            lat: data.profile.currentLatitude,
-            lng: data.profile.currentLongitude,
-          });
+    Promise.all([
+      fetch('/api/courier/available-orders', { cache: 'no-store' }).then((r) =>
+        r.ok ? r.json() : null
+      ),
+      fetch('/api/courier/history?filter=all', { cache: 'no-store' }).then((r) =>
+        r.ok ? r.json() : null
+      ),
+    ])
+      .then(([availData, histData]) => {
+        if (!active) return;
+        if (availData?.success) {
+          setProfile(availData.profile);
+          if (availData.profile?.city) setCityDraft(availData.profile.city);
+          setActiveOrders(availData.activeOrders || []);
+          setAvailableOrders(availData.availableOrders || []);
+          setCompletedToday(availData.completedToday || 0);
+          if (availData.profile?.currentLatitude && availData.profile?.currentLongitude) {
+            setLastGpsCoords({
+              lat: availData.profile.currentLatitude,
+              lng: availData.profile.currentLongitude,
+            });
+          }
+        }
+        if (histData?.success) {
+          setHistoryOrders(histData.orders || []);
+          if (histData.summary) setHistorySummary(histData.summary);
         }
       })
       .finally(() => {
@@ -142,7 +257,6 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
     };
   }, [fetchOrders]);
 
-  // Clean up GPS watcher on unmount
   useEffect(() => {
     return () => {
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -223,6 +337,23 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
     }).catch(() => {});
   };
 
+  const handleSaveCity = async () => {
+    const trimmed = cityDraft.trim();
+    if (!profile) return;
+    const res = await fetch('/api/courier/location', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ city: trimmed || null }),
+    });
+    if (res.ok) {
+      setProfile({ ...profile, city: trimmed || null });
+      setFeedback({
+        type: 'success',
+        text: trimmed ? `Operating city set to ${trimmed}.` : 'Operating city cleared.',
+      });
+    }
+  };
+
   const handleAcceptOrder = async (orderId: string) => {
     setBusyOrderId(orderId);
     setFeedback(null);
@@ -244,7 +375,8 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
 
   const handleAdvanceStatus = async (
     orderId: string,
-    nextStatus: 'PICKED_UP' | 'ON_THE_WAY' | 'DELIVERED'
+    nextStatus: 'PICKED_UP' | 'ON_THE_WAY' | 'DELIVERED' | 'CANCELLED',
+    note?: string
   ) => {
     setBusyOrderId(orderId);
     setFeedback(null);
@@ -252,7 +384,7 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
       const res = await fetch(`/api/courier/orders/${encodeURIComponent(orderId)}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify({ status: nextStatus, note }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -262,11 +394,15 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
           type: 'success',
           text:
             nextStatus === 'DELIVERED'
-              ? 'Delivery completed! Great job.'
-              : `Status updated to ${nextStatus.replace(/_/g, ' ').toLowerCase()}.`,
+              ? 'Delivery completed! Recorded in your Delivery History.'
+              : nextStatus === 'CANCELLED'
+                ? 'Order marked as Not Delivered and logged in Delivery History.'
+                : `Status updated to ${nextStatus.replace(/_/g, ' ').toLowerCase()}.`,
         });
+        setFailModalOrder(null);
+        setFailReason('');
       }
-      await fetchOrders(true);
+      await Promise.all([fetchOrders(true), fetchHistory(historyFilter)]);
     } finally {
       setBusyOrderId(null);
     }
@@ -290,14 +426,15 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
               <div className="inline-flex items-center gap-2 px-3 py-1 bg-white/15 rounded-full text-xs font-semibold mb-2">
                 <Bike className="w-3.5 h-3.5" />
                 RePlate Courier Fleet
+                {profile?.city && <span>· {profile.city}</span>}
               </div>
               <h1 className="text-2xl md:text-3xl font-bold">Welcome, {courierName}</h1>
               <p className="text-blue-100 text-sm mt-1">
-                Accept nearby deliveries and stream live GPS updates to customers.
+                Accept nearby deliveries, broadcast live GPS, and track delivered &amp; not-delivered history.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               {/* Online / Offline Toggle */}
               <button
                 type="button"
@@ -345,22 +482,54 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
                   </option>
                 ))}
               </select>
+
+              {/* Operating City */}
+              <div className="flex items-center bg-white/15 border border-white/25 rounded-xl overflow-hidden">
+                <MapPin className="w-4 h-4 ml-2.5 text-blue-100 shrink-0" />
+                <input
+                  value={cityDraft}
+                  onChange={(e) => setCityDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveCity();
+                    }
+                  }}
+                  placeholder="Operating city..."
+                  className="w-28 sm:w-32 px-2 py-2 bg-transparent text-white placeholder-blue-200 text-xs font-medium focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveCity}
+                  className="px-2.5 py-2 bg-white/20 hover:bg-white/30 text-xs font-semibold"
+                >
+                  Set
+                </button>
+              </div>
             </div>
           </div>
 
           {/* Stats Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-6">
             <div className="bg-white/15 backdrop-blur-sm rounded-xl p-3.5">
               <p className="text-xs text-blue-100">Active Deliveries</p>
               <p className="text-2xl font-extrabold">{activeOrders.length}</p>
             </div>
             <div className="bg-white/15 backdrop-blur-sm rounded-xl p-3.5">
-              <p className="text-xs text-blue-100">Completed Today</p>
+              <p className="text-xs text-blue-100">Delivered Today</p>
               <p className="text-2xl font-extrabold">{completedToday}</p>
             </div>
             <div className="bg-white/15 backdrop-blur-sm rounded-xl p-3.5">
-              <p className="text-xs text-blue-100">Total Deliveries</p>
-              <p className="text-2xl font-extrabold">{profile?.totalDeliveries ?? 0}</p>
+              <p className="text-xs text-blue-100">Delivered (History)</p>
+              <p className="text-2xl font-extrabold text-green-200">
+                {historySummary.deliveredCount}
+              </p>
+            </div>
+            <div className="bg-white/15 backdrop-blur-sm rounded-xl p-3.5">
+              <p className="text-xs text-blue-100">Not Delivered</p>
+              <p className="text-2xl font-extrabold text-red-200">
+                {historySummary.notDeliveredCount}
+              </p>
             </div>
             <div className="bg-white/15 backdrop-blur-sm rounded-xl p-3.5">
               <p className="text-xs text-blue-100">Courier Rating</p>
@@ -377,6 +546,39 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
               Last GPS broadcast: {lastGpsCoords.lat.toFixed(5)}, {lastGpsCoords.lng.toFixed(5)}
             </p>
           )}
+        </div>
+      </div>
+
+      {/* Portal Tabs */}
+      <div className="bg-white border-b border-gray-200 sticky top-16 z-30">
+        <div className="container mx-auto px-4 flex gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('live')}
+            className={`px-4 py-3.5 text-sm font-semibold border-b-2 inline-flex items-center gap-2 transition-colors ${
+              activeTab === 'live'
+                ? 'border-blue-600 text-blue-600'
+                : 'border-transparent text-gray-500 hover:text-gray-800'
+            }`}
+          >
+            <Package className="w-4 h-4" />
+            Live Queue &amp; Active ({activeOrders.length + availableOrders.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('history');
+              void fetchHistory(historyFilter);
+            }}
+            className={`px-4 py-3.5 text-sm font-semibold border-b-2 inline-flex items-center gap-2 transition-colors ${
+              activeTab === 'history'
+                ? 'border-blue-600 text-blue-600'
+                : 'border-transparent text-gray-500 hover:text-gray-800'
+            }`}
+          >
+            <History className="w-4 h-4" />
+            Delivery History ({historySummary.totalHistory})
+          </button>
         </div>
       </div>
 
@@ -398,280 +600,596 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
           </div>
         )}
 
-        {/* Section 1: My Active Deliveries */}
-        <section>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-              <Package className="w-5 h-5 text-blue-600" />
-              My Active Deliveries ({activeOrders.length})
-            </h2>
-            <button
-              type="button"
-              onClick={() => fetchOrders(false)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-600 bg-white border border-gray-200 rounded-xl hover:bg-gray-50"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Refresh
-            </button>
-          </div>
+        {activeTab === 'live' ? (
+          <>
+            {/* Section 1: My Active Deliveries */}
+            <section>
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+                  <Package className="w-5 h-5 text-blue-600" />
+                  My Active Deliveries ({activeOrders.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => fetchOrders(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-600 bg-white border border-gray-200 rounded-xl hover:bg-gray-50"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  Refresh
+                </button>
+              </div>
 
-          {activeOrders.length === 0 ? (
-            <div className="bg-white border border-gray-100 rounded-2xl p-8 text-center text-gray-500">
-              No active deliveries right now. Accept an order from the queue below!
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              {activeOrders.map((order) => {
-                const isBusy = busyOrderId === order.id;
-                const dropoffText = [
-                  order.deliveryAddress,
-                  order.deliveryApartment,
-                  order.deliveryCity,
-                ]
-                  .filter(Boolean)
-                  .join(', ');
+              {activeOrders.length === 0 ? (
+                <div className="bg-white border border-gray-100 rounded-2xl p-8 text-center text-gray-500">
+                  No active deliveries right now. Accept an order from the queue below!
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                  {activeOrders.map((order) => {
+                    const isBusy = busyOrderId === order.id;
+                    const dropoffText = [
+                      order.deliveryAddress,
+                      order.deliveryApartment,
+                      order.deliveryCity,
+                    ]
+                      .filter(Boolean)
+                      .join(', ');
 
-                const pickupMapUrl = `https://www.google.com/maps/search/?api=1&query=${order.restaurant.latitude},${order.restaurant.longitude}`;
-                const dropoffMapUrl =
-                  order.deliveryLatitude && order.deliveryLongitude
-                    ? `https://www.google.com/maps/search/?api=1&query=${order.deliveryLatitude},${order.deliveryLongitude}`
-                    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dropoffText)}`;
+                    const pickupMapUrl = `https://www.google.com/maps/search/?api=1&query=${order.restaurant.latitude},${order.restaurant.longitude}`;
+                    const dropoffMapUrl =
+                      order.deliveryLatitude && order.deliveryLongitude
+                        ? `https://www.google.com/maps/search/?api=1&query=${order.deliveryLatitude},${order.deliveryLongitude}`
+                        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dropoffText)}`;
 
-                return (
-                  <motion.div
-                    key={order.id}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="bg-white rounded-2xl shadow-sm border-2 border-blue-200 p-5 space-y-4"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full">
-                          #{order.orderNumber}
-                        </span>
-                        <span className="ml-2 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
-                          {order.status.replace(/_/g, ' ')}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-lg font-extrabold text-gray-900">
-                          ₺{order.total.toFixed(2)}
-                        </p>
-                        {order.paymentMethod === 'CASH' && order.paymentStatus !== 'COMPLETED' && (
-                          <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
-                            <Banknote className="w-3.5 h-3.5" />
-                            Collect Cash
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Pickup & Dropoff Stops */}
-                    <div className="space-y-3 text-sm">
-                      <div className="p-3 bg-orange-50/70 rounded-xl border border-orange-100">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="font-bold text-gray-900 flex items-center gap-1.5">
-                            <Store className="w-4 h-4 text-orange-600" />
-                            Pickup: {order.restaurant.name}
-                          </p>
-                          <div className="flex items-center gap-2">
-                            {order.restaurant.phone && (
-                              <a
-                                href={`tel:${order.restaurant.phone}`}
-                                className="p-1.5 bg-white rounded-lg border border-orange-200 text-orange-700 hover:bg-orange-100"
-                                title="Call restaurant"
-                              >
-                                <Phone className="w-3.5 h-3.5" />
-                              </a>
+                    return (
+                      <motion.div
+                        key={order.id}
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="bg-white rounded-2xl shadow-sm border-2 border-blue-200 p-5 space-y-4"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full">
+                              #{order.orderNumber}
+                            </span>
+                            <span className="ml-2 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
+                              {order.status.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-lg font-extrabold text-gray-900">
+                              ₺{order.total.toFixed(2)}
+                            </p>
+                            {order.paymentMethod === 'CASH' && order.paymentStatus !== 'COMPLETED' && (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
+                                <Banknote className="w-3.5 h-3.5" />
+                                Collect Cash
+                              </span>
                             )}
-                            <a
-                              href={pickupMapUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="p-1.5 bg-white rounded-lg border border-orange-200 text-orange-700 hover:bg-orange-100"
-                              title="Navigate to restaurant"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
                           </div>
                         </div>
-                        <p className="text-xs text-gray-600 mt-1">
-                          {order.restaurant.address}, {order.restaurant.city}
-                        </p>
-                      </div>
 
-                      <div className="p-3 bg-green-50/70 rounded-xl border border-green-100">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="font-bold text-gray-900 flex items-center gap-1.5">
-                            <MapPin className="w-4 h-4 text-green-600" />
-                            Dropoff: {order.customerName || 'Customer'}
-                          </p>
-                          <div className="flex items-center gap-2">
-                            {order.customerPhone && (
-                              <a
-                                href={`tel:${order.customerPhone}`}
-                                className="p-1.5 bg-white rounded-lg border border-green-200 text-green-700 hover:bg-green-100"
-                                title="Call customer"
-                              >
-                                <Phone className="w-3.5 h-3.5" />
-                              </a>
+                        {/* Pickup & Dropoff Stops */}
+                        <div className="space-y-3 text-sm">
+                          <div className="p-3 bg-orange-50/70 rounded-xl border border-orange-100">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="font-bold text-gray-900 flex items-center gap-1.5">
+                                <Store className="w-4 h-4 text-orange-600" />
+                                Pickup: {order.restaurant.name}
+                              </p>
+                              <div className="flex items-center gap-2">
+                                {order.restaurant.phone && (
+                                  <a
+                                    href={`tel:${order.restaurant.phone}`}
+                                    className="p-1.5 bg-white rounded-lg border border-orange-200 text-orange-700 hover:bg-orange-100"
+                                    title="Call restaurant"
+                                  >
+                                    <Phone className="w-3.5 h-3.5" />
+                                  </a>
+                                )}
+                                <a
+                                  href={pickupMapUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1.5 bg-white rounded-lg border border-orange-200 text-orange-700 hover:bg-orange-100"
+                                  title="Navigate to restaurant"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              </div>
+                            </div>
+                            <p className="text-xs text-gray-600 mt-1">
+                              {order.restaurant.address}, {order.restaurant.city}
+                            </p>
+                          </div>
+
+                          <div className="p-3 bg-green-50/70 rounded-xl border border-green-100">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="font-bold text-gray-900 flex items-center gap-1.5">
+                                <MapPin className="w-4 h-4 text-green-600" />
+                                Dropoff: {order.customerName || 'Customer'}
+                              </p>
+                              <div className="flex items-center gap-2">
+                                {order.customerPhone && (
+                                  <a
+                                    href={`tel:${order.customerPhone}`}
+                                    className="p-1.5 bg-white rounded-lg border border-green-200 text-green-700 hover:bg-green-100"
+                                    title="Call customer"
+                                  >
+                                    <Phone className="w-3.5 h-3.5" />
+                                  </a>
+                                )}
+                                <a
+                                  href={dropoffMapUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1.5 bg-white rounded-lg border border-green-200 text-green-700 hover:bg-green-100"
+                                  title="Navigate to customer"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              </div>
+                            </div>
+                            <p className="text-xs text-gray-600 mt-1">{dropoffText}</p>
+                            {order.deliveryInstructions && (
+                              <p className="text-xs text-green-800 mt-1 italic">
+                                Note: &ldquo;{order.deliveryInstructions}&rdquo;
+                              </p>
                             )}
-                            <a
-                              href={dropoffMapUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="p-1.5 bg-white rounded-lg border border-green-200 text-green-700 hover:bg-green-100"
-                              title="Navigate to customer"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
                           </div>
                         </div>
-                        <p className="text-xs text-gray-600 mt-1">{dropoffText}</p>
-                        {order.deliveryInstructions && (
-                          <p className="text-xs text-green-800 mt-1 italic">
-                            Note: &ldquo;{order.deliveryInstructions}&rdquo;
+
+                        <div className="text-xs text-gray-500">
+                          {order.items.map((i) => `${i.quantity}x ${i.name}`).join(' · ')}
+                        </div>
+
+                        {/* Progression + Not Delivered CTA */}
+                        <div className="pt-2 flex flex-wrap gap-2">
+                          {(order.status === 'CONFIRMED' ||
+                            order.status === 'PREPARING' ||
+                            order.status === 'READY_FOR_PICKUP') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleAdvanceStatus(order.id, 'PICKED_UP')}
+                              className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold text-sm hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                            >
+                              {isBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                              Confirm Pickup
+                            </button>
+                          )}
+                          {order.status === 'PICKED_UP' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleAdvanceStatus(order.id, 'ON_THE_WAY')}
+                              className="flex-1 py-3 bg-indigo-600 text-white rounded-xl font-bold text-sm hover:bg-indigo-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                            >
+                              {isBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                              On the Way
+                            </button>
+                          )}
+                          {(order.status === 'PICKED_UP' || order.status === 'ON_THE_WAY') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleAdvanceStatus(order.id, 'DELIVERED')}
+                              className="flex-1 py-3 bg-green-600 text-white rounded-xl font-bold text-sm hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-4 h-4" />
+                              )}
+                              Mark Delivered
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setFailModalOrder(order);
+                              setFailReason('');
+                            }}
+                            className="px-3.5 py-3 bg-red-50 text-red-700 border border-red-200 rounded-xl font-semibold text-xs hover:bg-red-100 disabled:opacity-50 inline-flex items-center gap-1.5"
+                          >
+                            <XCircle className="w-4 h-4" />
+                            Not Delivered
+                          </button>
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Section 2: Available Pickups Queue */}
+            <section>
+              <h2 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
+                <Navigation className="w-5 h-5 text-green-600" />
+                Available Delivery Requests ({availableOrders.length})
+              </h2>
+
+              {availableOrders.length === 0 ? (
+                <div className="bg-white border border-gray-100 rounded-2xl p-10 text-center text-gray-500">
+                  <Bike className="w-10 h-10 text-gray-300 mx-auto mb-3" />
+                  <p>No unassigned delivery orders right now. Checking every 15 seconds...</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {availableOrders.map((order) => {
+                    const isBusy = busyOrderId === order.id;
+                    return (
+                      <div
+                        key={order.id}
+                        className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 flex flex-col justify-between gap-4"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono text-xs font-bold text-gray-700">
+                              #{order.orderNumber}
+                            </span>
+                            <span
+                              className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+                                order.status === 'READY_FOR_PICKUP'
+                                  ? 'bg-green-100 text-green-700'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {order.status === 'READY_FOR_PICKUP' ? 'Ready Now' : order.status}
+                            </span>
+                          </div>
+
+                          <h3 className="font-bold text-gray-900">{order.restaurant.name}</h3>
+                          <p className="text-xs text-gray-500">
+                            {order.restaurant.address}, {order.restaurant.city}
                           </p>
-                        )}
-                      </div>
-                    </div>
 
-                    {/* Items summary */}
-                    <div className="text-xs text-gray-500">
-                      {order.items.map((i) => `${i.quantity}x ${i.name}`).join(' · ')}
-                    </div>
+                          <div className="pt-2 border-t border-gray-100 text-xs text-gray-600 space-y-1">
+                            <p className="flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-green-600 flex-shrink-0" />
+                              <span className="truncate">
+                                Dropoff: {order.deliveryAddress || order.deliveryCity}
+                              </span>
+                            </p>
+                            <div className="flex items-center justify-between pt-1">
+                              <span>
+                                {order.itemCount} item{order.itemCount > 1 ? 's' : ''}
+                                {order.distanceKm !== null
+                                  ? ` · ${order.distanceKm.toFixed(1)} km`
+                                  : ''}
+                              </span>
+                              <span className="font-bold text-green-700">
+                                Fee ₺{order.deliveryFee.toFixed(0)}
+                                {order.tip > 0 ? ` + ₺${order.tip.toFixed(0)} tip` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
 
-                    {/* Progression CTA */}
-                    <div className="pt-2 flex gap-2">
-                      {(order.status === 'CONFIRMED' ||
-                        order.status === 'PREPARING' ||
-                        order.status === 'READY_FOR_PICKUP') && (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleAdvanceStatus(order.id, 'PICKED_UP')}
-                          className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold text-sm hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2"
-                        >
-                          {isBusy && <Loader2 className="w-4 h-4 animate-spin" />}
-                          Confirm Pickup from Kitchen
-                        </button>
-                      )}
-                      {order.status === 'PICKED_UP' && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleAdvanceStatus(order.id, 'ON_THE_WAY')}
-                          className="flex-1 py-3 bg-indigo-600 text-white rounded-xl font-bold text-sm hover:bg-indigo-700 disabled:opacity-50 flex items-center justify-center gap-2"
-                        >
-                          {isBusy && <Loader2 className="w-4 h-4 animate-spin" />}
-                          Start Delivery (On the Way)
-                        </button>
-                      )}
-                      {(order.status === 'PICKED_UP' || order.status === 'ON_THE_WAY') && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleAdvanceStatus(order.id, 'DELIVERED')}
-                          className="flex-1 py-3 bg-green-600 text-white rounded-xl font-bold text-sm hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                          onClick={() => handleAcceptOrder(order.id)}
+                          className="w-full py-2.5 bg-green-600 text-white rounded-xl font-bold text-sm hover:bg-green-700 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
                         >
                           {isBusy ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
                           ) : (
-                            <CheckCircle2 className="w-4 h-4" />
+                            <Bike className="w-4 h-4" />
                           )}
-                          Mark Delivered
+                          Accept Delivery
                         </button>
-                      )}
-                    </div>
-                  </motion.div>
-                );
-              })}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </>
+        ) : (
+          /* Delivery History Tab (Delivered vs Not Delivered) */
+          <section className="space-y-6">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white rounded-2xl border border-green-200 p-4">
+                <p className="text-xs text-gray-500 font-medium">Delivered Orders</p>
+                <p className="text-2xl font-extrabold text-green-700 mt-1">
+                  {historySummary.deliveredCount}
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl border border-red-200 p-4">
+                <p className="text-xs text-gray-500 font-medium">Not Delivered / Cancelled</p>
+                <p className="text-2xl font-extrabold text-red-600 mt-1">
+                  {historySummary.notDeliveredCount}
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl border border-blue-200 p-4">
+                <p className="text-xs text-gray-500 font-medium">Completion Rate</p>
+                <p className="text-2xl font-extrabold text-blue-700 mt-1">
+                  {historySummary.successRatePercent}%
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl border border-emerald-200 p-4">
+                <p className="text-xs text-gray-500 font-medium">Delivery Earnings + Tips</p>
+                <p className="text-2xl font-extrabold text-emerald-700 mt-1">
+                  ₺{historySummary.totalEarningsTry.toFixed(2)}
+                </p>
+              </div>
             </div>
-          )}
-        </section>
 
-        {/* Section 2: Available Pickups Queue */}
-        <section>
-          <h2 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
-            <Navigation className="w-5 h-5 text-green-600" />
-            Available Delivery Requests ({availableOrders.length})
-          </h2>
-
-          {availableOrders.length === 0 ? (
-            <div className="bg-white border border-gray-100 rounded-2xl p-10 text-center text-gray-500">
-              <Bike className="w-10 h-10 text-gray-300 mx-auto mb-3" />
-              <p>No unassigned delivery orders right now. Checking every 15 seconds...</p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {availableOrders.map((order) => {
-                const isBusy = busyOrderId === order.id;
-                return (
-                  <div
-                    key={order.id}
-                    className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 flex flex-col justify-between gap-4"
+            {/* Filter Pills + Refresh */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 'all' as const, label: `All (${historySummary.totalHistory})` },
+                  { id: 'delivered' as const, label: `Delivered (${historySummary.deliveredCount})` },
+                  {
+                    id: 'not_delivered' as const,
+                    label: `Not Delivered (${historySummary.notDeliveredCount})`,
+                  },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setHistoryFilter(tab.id);
+                      void fetchHistory(tab.id);
+                    }}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+                      historyFilter === tab.id
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+                    }`}
                   >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs font-bold text-gray-700">
-                          #{order.orderNumber}
-                        </span>
-                        <span
-                          className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                            order.status === 'READY_FOR_PICKUP'
-                              ? 'bg-green-100 text-green-700'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {order.status === 'READY_FOR_PICKUP' ? 'Ready Now' : order.status}
-                        </span>
-                      </div>
-
-                      <h3 className="font-bold text-gray-900">{order.restaurant.name}</h3>
-                      <p className="text-xs text-gray-500">
-                        {order.restaurant.address}, {order.restaurant.city}
-                      </p>
-
-                      <div className="pt-2 border-t border-gray-100 text-xs text-gray-600 space-y-1">
-                        <p className="flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-green-600 flex-shrink-0" />
-                          <span className="truncate">
-                            Dropoff: {order.deliveryAddress || order.deliveryCity}
-                          </span>
-                        </p>
-                        <div className="flex items-center justify-between pt-1">
-                          <span>
-                            {order.itemCount} item{order.itemCount > 1 ? 's' : ''}
-                            {order.distanceKm !== null ? ` · ${order.distanceKm.toFixed(1)} km` : ''}
-                          </span>
-                          <span className="font-bold text-green-700">
-                            Fee ₺{order.deliveryFee.toFixed(0)}
-                            {order.tip > 0 ? ` + ₺${order.tip.toFixed(0)} tip` : ''}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleAcceptOrder(order.id)}
-                      className="w-full py-2.5 bg-green-600 text-white rounded-xl font-bold text-sm hover:bg-green-700 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Bike className="w-4 h-4" />
-                      )}
-                      Accept Delivery
-                    </button>
-                  </div>
-                );
-              })}
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => fetchHistory(historyFilter)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 bg-white border border-gray-200 rounded-xl hover:bg-gray-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh History
+              </button>
             </div>
-          )}
-        </section>
+
+            {historyLoading ? (
+              <div className="py-12 flex justify-center">
+                <Loader2 className="w-7 h-7 animate-spin text-blue-600" />
+              </div>
+            ) : historyOrders.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-500">
+                <History className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+                <p className="font-semibold text-gray-800">No orders in this history filter yet</p>
+                <p className="text-xs text-gray-400 mt-1">
+                  Completed deliveries and undelivered/cancelled orders will appear here with full timelines.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {historyOrders.map((order) => {
+                  const isDelivered = order.outcome === 'DELIVERED';
+                  const isExpanded = expandedHistoryId === order.id;
+                  return (
+                    <div
+                      key={order.id}
+                      className={`bg-white rounded-2xl border shadow-sm overflow-hidden ${
+                        isDelivered ? 'border-green-200' : 'border-red-200'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setExpandedHistoryId(isExpanded ? null : order.id)}
+                        className="w-full p-4 text-left hover:bg-gray-50/70 transition-colors flex flex-wrap items-center justify-between gap-4"
+                      >
+                        <div className="flex items-start gap-3">
+                          <div
+                            className={`p-2.5 rounded-xl shrink-0 ${
+                              isDelivered
+                                ? 'bg-green-100 text-green-700'
+                                : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {isDelivered ? (
+                              <CheckCircle2 className="w-5 h-5" />
+                            ) : (
+                              <XCircle className="w-5 h-5" />
+                            )}
+                          </div>
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-gray-900">
+                                #{order.orderNumber}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                  isDelivered
+                                    ? 'bg-green-100 text-green-800'
+                                    : 'bg-red-100 text-red-800'
+                                }`}
+                              >
+                                {isDelivered ? 'DELIVERED' : `NOT DELIVERED (${order.status})`}
+                              </span>
+                              <span className="text-xs text-gray-500">
+                                {order.restaurant.city}
+                              </span>
+                            </div>
+                            <p className="text-sm font-bold text-gray-900 mt-1">
+                              {order.restaurant.name} → {order.customerName}
+                            </p>
+                            <p className="text-xs text-gray-500 flex items-center gap-1 mt-0.5">
+                              <Clock className="w-3 h-3" />
+                              {new Date(
+                                order.actualDeliveryTime || order.cancelledAt || order.createdAt
+                              ).toLocaleString()}
+                            </p>
+                            {!isDelivered && order.cancellationReason && (
+                              <p className="text-xs text-red-700 font-medium mt-1">
+                                Reason: {order.cancellationReason}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4">
+                          <div className="text-right">
+                            <p className="text-sm font-bold text-gray-900">
+                              Order ₺{order.total.toFixed(2)}
+                            </p>
+                            {isDelivered ? (
+                              <p className="text-xs font-semibold text-green-700">
+                                Earned ₺{(order.deliveryFee + order.tip).toFixed(2)}
+                              </p>
+                            ) : (
+                              <p className="text-xs text-red-600 font-medium">Not completed</p>
+                            )}
+                          </div>
+                          <ChevronDown
+                            className={`w-4 h-4 text-gray-400 transition-transform ${
+                              isExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="px-5 pb-4 pt-3 border-t border-gray-100 bg-gray-50/60 space-y-3 text-xs">
+                          <div className="grid sm:grid-cols-2 gap-3">
+                            <div>
+                              <p className="font-bold text-gray-700 mb-0.5">Pickup Restaurant</p>
+                              <p className="text-gray-600">
+                                {order.restaurant.name} — {order.restaurant.address},{' '}
+                                {order.restaurant.city}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="font-bold text-gray-700 mb-0.5">Customer Dropoff</p>
+                              <p className="text-gray-600">
+                                {order.customerName}
+                                {order.customerPhone ? ` (${order.customerPhone})` : ''} —{' '}
+                                {[order.deliveryAddress, order.deliveryApartment, order.deliveryCity]
+                                  .filter(Boolean)
+                                  .join(', ')}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div>
+                            <p className="font-bold text-gray-700 mb-1">Items ({order.itemCount})</p>
+                            <p className="text-gray-600">
+                              {order.items.map((i) => `${i.quantity}x ${i.name}`).join(' · ')}
+                            </p>
+                          </div>
+
+                          {order.statusHistory.length > 0 && (
+                            <div>
+                              <p className="font-bold text-gray-700 mb-1.5">Delivery Timeline Log</p>
+                              <div className="space-y-1.5">
+                                {order.statusHistory.map((ev) => (
+                                  <div
+                                    key={ev.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-1.5 rounded-lg border border-gray-100"
+                                  >
+                                    <div>
+                                      <span className="font-bold text-gray-800">
+                                        {ev.status.replace(/_/g, ' ')}
+                                      </span>
+                                      {ev.note && (
+                                        <span className="text-gray-600 ml-2">— {ev.note}</span>
+                                      )}
+                                    </div>
+                                    <span className="text-[11px] text-gray-400">
+                                      {new Date(ev.createdAt).toLocaleString()}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
       </div>
+
+      {/* Report Undeliverable / Not Delivered Modal */}
+      {failModalOrder && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">Report Not Delivered</h3>
+                <p className="text-xs text-gray-500">Order #{failModalOrder.orderNumber}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFailModalOrder(null)}
+                className="p-1 hover:bg-gray-100 rounded-lg"
+              >
+                <X className="w-5 h-5 text-gray-400" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-sm">
+              <p className="text-xs text-gray-600">
+                Select or enter the reason why this order could not be delivered. This will be logged
+                in your Delivery History and visible to city administrators.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {UNDELIVERABLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setFailReason(preset)}
+                    className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
+                      failReason === preset
+                        ? 'bg-red-600 text-white border-red-600'
+                        : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={3}
+                value={failReason}
+                onChange={(e) => setFailReason(e.target.value)}
+                placeholder="Describe why the delivery could not be completed..."
+                className="w-full p-3 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-red-500 outline-none resize-none"
+              />
+            </div>
+            <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setFailModalOrder(null)}
+                className="px-4 py-2 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-xl"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={failReason.trim().length < 3 || busyOrderId === failModalOrder.id}
+                onClick={() =>
+                  handleAdvanceStatus(failModalOrder.id, 'CANCELLED', failReason.trim())
+                }
+                className="px-4 py-2 bg-red-600 text-white rounded-xl text-xs font-bold hover:bg-red-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                {busyOrderId === failModalOrder.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Confirm Not Delivered
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
