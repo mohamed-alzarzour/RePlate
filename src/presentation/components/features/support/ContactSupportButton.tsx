@@ -37,7 +37,9 @@ export function ContactSupportButton() {
   const [isOpen, setIsOpen] = useState(false);
   const [step, setStep] = useState<'select' | 'describe' | 'chat'>('select');
   const [selectedIssue, setSelectedIssue] = useState<IssueType | null>(null);
+  const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [ticketId, setTicketId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState('');
@@ -74,6 +76,8 @@ export function ContactSupportButton() {
 
   const handleSelectIssue = (type: IssueType) => {
     setSelectedIssue(type);
+    setSubject(ISSUE_OPTIONS.find((o) => o.type === type)?.label || '');
+    setSubmitError(null);
     setStep('describe');
   };
 
@@ -81,13 +85,15 @@ export function ContactSupportButton() {
     if (!selectedIssue || !description.trim()) return;
 
     setIsLoading(true);
+    setSubmitError(null);
     try {
       const response = await fetch('/api/support/conversations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           issueType: selectedIssue,
-          initialMessage: description,
+          subject: subject.trim() || undefined,
+          initialMessage: description.trim(),
         }),
       });
 
@@ -95,16 +101,18 @@ export function ContactSupportButton() {
       if (response.ok) {
         setTicketId(data.ticket.id);
         setStep('chat');
-        // Add initial message to the list
         setMessages([{
           id: 'initial',
-          content: description,
+          content: description.trim(),
           isFromAdmin: false,
           createdAt: new Date().toISOString(),
         }]);
+      } else {
+        setSubmitError(data.error || 'Could not create support ticket. Please try again.');
       }
     } catch (err) {
       console.error('Failed to create conversation:', err);
+      setSubmitError('Network error while starting support chat.');
     } finally {
       setIsLoading(false);
     }
@@ -151,7 +159,9 @@ export function ContactSupportButton() {
     setTimeout(() => {
       setStep('select');
       setSelectedIssue(null);
+      setSubject('');
       setDescription('');
+      setSubmitError(null);
       setTicketId(null);
       setMessages([]);
     }, 300);
@@ -240,7 +250,21 @@ export function ContactSupportButton() {
                     </div>
 
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                      <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                        Subject
+                      </label>
+                      <input
+                        type="text"
+                        value={subject}
+                        onChange={(e) => setSubject(e.target.value)}
+                        maxLength={200}
+                        placeholder="Short summary of your issue..."
+                        className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-green-500 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1.5">
                         Please describe your issue
                       </label>
                       <textarea
@@ -251,6 +275,12 @@ export function ContactSupportButton() {
                         className="w-full px-4 py-3 border border-gray-200 rounded-xl resize-none focus:outline-none focus:ring-2 focus:ring-green-500"
                       />
                     </div>
+
+                    {submitError && (
+                      <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs font-medium">
+                        {submitError}
+                      </div>
+                    )}
 
                     <div className="flex gap-3">
                       <button

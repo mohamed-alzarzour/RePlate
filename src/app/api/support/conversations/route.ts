@@ -9,9 +9,23 @@ import { andWhere } from '@/lib/admin-jurisdiction';
 
 const VALID_STATUSES = new Set<string>(Object.values(TicketStatus));
 
+const ISSUE_TYPE_LABELS: Record<'ACCOUNT' | 'ORDER' | 'PAYMENT' | 'COUPON' | 'OTHER', string> = {
+  ACCOUNT: 'Account Issue',
+  ORDER: 'Order Issue',
+  PAYMENT: 'Payment Issue',
+  COUPON: 'Coupon Issue',
+  OTHER: 'General Question',
+};
+
 const createConversationSchema = z.object({
-  issueType: z.enum(['ACCOUNT', 'ORDER', 'PAYMENT', 'COUPON', 'OTHER']),
-  subject: z.string().trim().min(1).max(200).optional(),
+  issueType: z.enum(['ACCOUNT', 'ORDER', 'PAYMENT', 'COUPON', 'OTHER']).default('OTHER'),
+  subject: z
+    .string()
+    .trim()
+    .max(200, 'Subject must be 200 characters or fewer')
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
   initialMessage: z.string().trim().min(1, 'Please describe your issue').max(2000),
   orderId: z.string().trim().optional(),
   userId: z.string().trim().optional(),
@@ -139,7 +153,7 @@ export async function POST(request: NextRequest) {
     const ticket = await prisma.supportTicket.create({
       data: {
         userId: ticketUserId,
-        subject: subject || `${issueType} Issue`,
+        subject: subject || ISSUE_TYPE_LABELS[issueType] || 'Support Request',
         status: 'OPEN',
         priority: 'MEDIUM',
         orderId: verifiedOrderId,

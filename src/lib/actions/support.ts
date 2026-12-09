@@ -8,13 +8,15 @@ import { TicketStatus, TicketPriority } from '@prisma/client';
 import { revalidatePath } from 'next/cache';
 
 const createTicketSchema = z.object({
-  subject: z.string().trim().min(3, 'Subject must be at least 3 characters').max(200),
-  message: z.string().trim().min(10, 'Message must be at least 10 characters').max(2000),
+  subject: z.string().trim().min(2, 'Subject must be at least 2 characters').max(200, 'Subject is too long (max 200 characters)'),
+  message: z.string().trim().min(3, 'Message must be at least 3 characters').max(2000, 'Message is too long (max 2000 characters)'),
+  issueType: z.enum(['ACCOUNT', 'ORDER', 'PAYMENT', 'COUPON', 'OTHER']).optional(),
   orderId: z.string().trim().optional().or(z.literal('')),
 });
 
 export type TicketFormState = {
   success: boolean;
+  ticketId?: string;
   error?: string;
   errors?: Record<string, string[]>;
 };
@@ -32,14 +34,17 @@ export async function createTicketAction(
 
     const subject = formData.get('subject');
     const message = formData.get('message');
+    const issueTypeRaw = formData.get('issueType');
+    const issueType = typeof issueTypeRaw === 'string' && issueTypeRaw.trim() ? issueTypeRaw.trim() : undefined;
     const orderIdRaw = formData.get('orderId');
     const orderId = orderIdRaw === 'none' || !orderIdRaw ? undefined : String(orderIdRaw);
 
-    const validated = createTicketSchema.safeParse({ subject, message, orderId });
+    const validated = createTicketSchema.safeParse({ subject, message, issueType, orderId });
     if (!validated.success) {
+      const firstIssue = validated.error.issues[0]?.message || 'Please check the ticket fields';
       return {
         success: false,
-        error: 'Please fix the errors below',
+        error: firstIssue,
         errors: validated.error.flatten().fieldErrors as Record<string, string[]>,
       };
     }
@@ -76,7 +81,7 @@ export async function createTicketAction(
       region = ownedRestaurant?.city || null;
     }
 
-    await prisma.supportTicket.create({
+    const created = await prisma.supportTicket.create({
       data: {
         userId: session.user.id,
         subject: validated.data.subject,
@@ -95,7 +100,7 @@ export async function createTicketAction(
     });
 
     revalidatePath('/profile/support');
-    return { success: true };
+    return { success: true, ticketId: created.id };
   } catch (error) {
     console.error('[Support] Create ticket error:', error instanceof Error ? error.message : 'Unknown');
     return { success: false, error: 'Failed to create support ticket' };

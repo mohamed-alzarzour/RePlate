@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, useActionState } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   MessageSquare,
@@ -12,7 +12,6 @@ import {
   Clock,
   ChevronLeft,
 } from 'lucide-react';
-import { createSupportTicket } from '@/lib/actions/support';
 
 interface Ticket {
   id: string;
@@ -53,58 +52,123 @@ interface ConversationApiItem {
 }
 
 // ─── Create Ticket Form ──────────────────────────────────
-function CreateTicketForm({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  const [state, formAction, pending] = useActionState(createSupportTicket, {
-    error: undefined,
-    success: false,
-  });
+function CreateTicketForm({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (createdTicketId?: string) => void;
+}) {
+  const [subject, setSubject] = useState('');
+  const [issueType, setIssueType] = useState<'ORDER' | 'PAYMENT' | 'ACCOUNT' | 'COUPON' | 'OTHER'>('ORDER');
+  const [messageText, setMessageText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (state.success) {
-      onCreated();
-      onClose();
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanSubject = subject.trim();
+    const cleanMessage = messageText.trim();
+
+    if (cleanSubject.length < 2) {
+      setError('Please enter a subject (at least 2 characters).');
+      return;
     }
-  }, [state.success, onClose, onCreated]);
+    if (cleanMessage.length < 3) {
+      setError('Please enter a message describing your issue (at least 3 characters).');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/support/conversations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issueType,
+          subject: cleanSubject,
+          initialMessage: cleanMessage,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to create support ticket. Please try again.');
+        return;
+      }
+      onCreated(data.ticket?.id);
+      onClose();
+    } catch {
+      setError('Network error while creating ticket. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
-    <form action={formAction} className="space-y-4">
+    <form onSubmit={handleSubmit} className="space-y-4">
       <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Subject</label>
+        <label htmlFor="ticket-subject" className="block text-sm font-medium text-gray-700 mb-1">
+          Subject *
+        </label>
         <input
+          id="ticket-subject"
           name="subject"
+          value={subject}
+          onChange={(e) => {
+            setSubject(e.target.value);
+            if (error) setError(null);
+          }}
           required
+          minLength={2}
           maxLength={200}
-          placeholder="Brief summary of your issue"
+          placeholder="Brief summary of your issue (e.g., Missing item in order)"
           className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
         />
       </div>
       <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Issue Type</label>
+        <label htmlFor="ticket-issue-type" className="block text-sm font-medium text-gray-700 mb-1">
+          Issue Type
+        </label>
         <select
+          id="ticket-issue-type"
           name="issueType"
-          className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
+          value={issueType}
+          onChange={(e) => setIssueType(e.target.value as typeof issueType)}
+          className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent bg-white"
         >
           <option value="ORDER">Order Issue</option>
           <option value="PAYMENT">Payment Problem</option>
           <option value="ACCOUNT">Account Help</option>
+          <option value="COUPON">Coupon / Discount Issue</option>
           <option value="OTHER">Other</option>
         </select>
       </div>
       <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Message</label>
+        <label htmlFor="ticket-message" className="block text-sm font-medium text-gray-700 mb-1">
+          Message *
+        </label>
         <textarea
+          id="ticket-message"
           name="message"
+          value={messageText}
+          onChange={(e) => {
+            setMessageText(e.target.value);
+            if (error) setError(null);
+          }}
           required
+          minLength={3}
+          maxLength={2000}
           rows={5}
           placeholder="Describe your issue in detail..."
           className="w-full px-4 py-2 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent resize-none"
         />
       </div>
 
-      {state.error && (
-        <div className="p-3 bg-red-50 text-red-600 text-sm rounded-lg flex items-center gap-2">
-          <AlertCircle className="w-4 h-4" />
-          {state.error}
+      {error && (
+        <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded-xl flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
         </div>
       )}
 
@@ -112,7 +176,7 @@ function CreateTicketForm({ onClose, onCreated }: { onClose: () => void; onCreat
         <button type="button" onClick={onClose} className="px-4 py-2 text-gray-600 hover:text-gray-800">
           Cancel
         </button>
-        <SubmitButton pending={pending} />
+        <SubmitButton pending={submitting} />
       </div>
     </form>
   );
@@ -304,7 +368,15 @@ export default function SupportPage() {
                     <X className="w-5 h-5" />
                   </button>
                 </div>
-                <CreateTicketForm onClose={() => setShowNewTicket(false)} onCreated={fetchTickets} />
+                <CreateTicketForm
+                  onClose={() => setShowNewTicket(false)}
+                  onCreated={(createdTicketId) => {
+                    void fetchTickets();
+                    if (createdTicketId) {
+                      void fetchTicketDetail(createdTicketId);
+                    }
+                  }}
+                />
               </div>
             </motion.div>
           </>
