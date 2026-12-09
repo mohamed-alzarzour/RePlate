@@ -27,22 +27,24 @@ export default function FavoritesPage() {
   const [removing, setRemoving] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchFavorites();
-  }, []);
-
-  const fetchFavorites = async () => {
-    try {
-      const response = await fetch('/api/favorites');
-      const data = await response.json();
-      if (response.ok) {
-        setFavorites(data.favorites);
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch('/api/favorites');
+        const data = await response.json();
+        if (!cancelled && response.ok) {
+          setFavorites(data.favorites || []);
+        }
+      } catch (error) {
+        console.error('Failed to fetch favorites:', error);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    } catch (error) {
-      console.error('Failed to fetch favorites:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const removeFavorite = async (restaurantId: string) => {
     setRemoving(restaurantId);

@@ -24,23 +24,26 @@ export function useNotificationPermission(): UseNotificationPermissionReturn {
   const [error, setError] = useState<string | null>(null);
   const [isSupported, setIsSupported] = useState(false);
 
-  // Check initial permission state
+  // Check initial permission state asynchronously to avoid cascading renders & hydration mismatches
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // Check if notifications are supported
-    if (!('Notification' in window)) {
-      setIsSupported(false);
-      setPermission('unsupported');
-      return;
-    }
+    const timer = window.setTimeout(() => {
+      if (!('Notification' in window)) {
+        setIsSupported(false);
+        setPermission('unsupported');
+        return;
+      }
+      setIsSupported(true);
+      setPermission(Notification.permission as PermissionStatus);
+    }, 0);
 
-    setIsSupported(true);
-    setPermission(Notification.permission as PermissionStatus);
+    if (!('Notification' in window)) {
+      return () => window.clearTimeout(timer);
+    }
 
     // Set up foreground message listener
     const unsubscribe = onForegroundMessage((payload) => {
-      // Show notification when app is in foreground
       const { title, body } = payload.notification || {};
       if (title) {
         showNotification(title, {
@@ -51,7 +54,10 @@ export function useNotificationPermission(): UseNotificationPermissionReturn {
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+    };
   }, []);
 
   // Request permission and save token

@@ -13,6 +13,8 @@ const eslintConfig = defineConfig([
     ".agent/**",
     "Internship_1/**",
     "Internship_2/**",
+    "playwright-report/**",
+    "test-results/**",
     "public/firebase-messaging-sw.js",
     "next-env.d.ts",
   ]),

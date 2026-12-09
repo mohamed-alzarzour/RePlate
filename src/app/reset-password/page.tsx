@@ -1,14 +1,13 @@
 'use client';
 
-import { Suspense } from 'react';
-import { useFormState, useFormStatus } from 'react-dom';
+import { Suspense, useActionState } from 'react';
 import { resetPasswordAction } from '@/lib/actions/password-reset';
 import { Loader2, Lock, ChevronLeft, CheckCircle } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 
 function ResetPasswordForm({ token }: { token: string }) {
-  const [state, action] = useFormState(resetPasswordAction, {
+  const [state, action, pending] = useActionState(resetPasswordAction, {
     success: false,
   });
 
@@ -79,7 +78,7 @@ function ResetPasswordForm({ token }: { token: string }) {
             </div>
           )}
 
-          <SubmitButton />
+          <SubmitButton pending={pending} />
 
           <div className="flex items-center justify-center">
             <Link
@@ -96,9 +95,7 @@ function ResetPasswordForm({ token }: { token: string }) {
   );
 }
 
-function SubmitButton() {
-  const { pending } = useFormStatus();
-
+function SubmitButton({ pending }: { pending: boolean }) {
   return (
     <button
       type="submit"

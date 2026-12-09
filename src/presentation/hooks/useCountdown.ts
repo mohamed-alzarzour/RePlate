@@ -1,9 +1,9 @@
-// Custom hook for countdown timer
+// Custom hooks for countdown timers (React 19 Compiler & SSR-hydration safe)
 'use client';
 
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 
-interface CountdownTime {
+export interface CountdownTime {
   hours: number;
   minutes: number;
   seconds: number;
@@ -13,126 +13,90 @@ interface CountdownTime {
   formattedShort: string;
 }
 
-export function useCountdown(endTime: string | Date): CountdownTime {
-  // Convert endTime to a stable string for dependency tracking
-  const endTimeString = typeof endTime === 'string' ? endTime : endTime?.toISOString();
-  
-  // Stabilize the endTime value to prevent infinite loops
-  const endTimeMs = useMemo(() => {
-    const end = typeof endTime === 'string' ? new Date(endTime) : endTime;
-    return end.getTime();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [endTimeString]);
-  
-  const endTimeRef = useRef(endTimeMs);
-  endTimeRef.current = endTimeMs;
-  
-  const calculateTimeLeft = useCallback((): CountdownTime => {
-    const now = new Date();
-    const totalMs = Math.max(0, endTimeRef.current - now.getTime());
-    
-    const hours = Math.floor(totalMs / (1000 * 60 * 60));
-    const minutes = Math.floor((totalMs % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((totalMs % (1000 * 60)) / 1000);
-    const isExpired = totalMs <= 0;
-    
-    // Format: "1h 20m 30s"
-    const parts: string[] = [];
-    if (hours > 0) parts.push(`${hours}h`);
-    if (minutes > 0 || hours > 0) parts.push(`${minutes}m`);
-    if (hours === 0) parts.push(`${seconds}s`);
-    const formatted = parts.join(' ') || '0s';
-    
-    // Short format: "1h 20m" or "20m 30s"
-    const formattedShort = hours > 0 
-      ? `${hours}h ${minutes}m`
-      : `${minutes}m ${seconds}s`;
-    
-    return {
-      hours,
-      minutes,
-      seconds,
-      totalMs,
-      isExpired,
-      formatted,
-      formattedShort,
-    };
-  }, []); // No dependencies - uses ref
-  
-  const [timeLeft, setTimeLeft] = useState<CountdownTime>(() => calculateTimeLeft());
-  
-  useEffect(() => {
-    // Update every second
-    const interval = setInterval(() => {
-      const newTime = calculateTimeLeft();
-      setTimeLeft(newTime);
-      
-      // Clear interval when expired
-      if (newTime.isExpired) {
-        clearInterval(interval);
-      }
-    }, 1000);
-    
-    return () => clearInterval(interval);
-  }, [calculateTimeLeft]);
-  
-  // Update when endTime changes
-  useEffect(() => {
-    setTimeLeft(calculateTimeLeft());
-  }, [endTimeMs, calculateTimeLeft]);
-  
-  return timeLeft;
+function computeCountdown(endTimeMs: number, nowMs: number): CountdownTime {
+  const totalMs = Math.max(0, endTimeMs - nowMs);
+  const hours = Math.floor(totalMs / (1000 * 60 * 60));
+  const minutes = Math.floor((totalMs % (1000 * 60 * 60)) / (1000 * 60));
+  const seconds = Math.floor((totalMs % (1000 * 60)) / 1000);
+  const isExpired = totalMs <= 0;
+
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0 || hours > 0) parts.push(`${minutes}m`);
+  if (hours === 0) parts.push(`${seconds}s`);
+  const formatted = parts.join(' ') || '0s';
+
+  const formattedShort = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m ${seconds}s`;
+
+  return {
+    hours,
+    minutes,
+    seconds,
+    totalMs,
+    isExpired,
+    formatted,
+    formattedShort,
+  };
 }
 
-// Hook for multiple countdowns (more efficient)
+export function useCountdown(endTime: string | Date): CountdownTime {
+  const endTimeMs = useMemo(() => {
+    const d = typeof endTime === 'string' ? new Date(endTime) : endTime;
+    return d instanceof Date && !Number.isNaN(d.getTime()) ? d.getTime() : 0;
+  }, [endTime]);
+
+  const [nowMs, setNowMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    const tick = () => setNowMs(Date.now());
+    const init = window.setTimeout(tick, 0);
+    const interval = window.setInterval(tick, 1000);
+    return () => {
+      window.clearTimeout(init);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  return useMemo(() => {
+    if (nowMs === null) {
+      return {
+        hours: 0,
+        minutes: 0,
+        seconds: 0,
+        totalMs: 0,
+        isExpired: false,
+        formatted: '--:--',
+        formattedShort: '--:--',
+      };
+    }
+    return computeCountdown(endTimeMs, nowMs);
+  }, [endTimeMs, nowMs]);
+}
+
+// Hook for multiple countdowns driven by a single shared 1-second timer
 export function useMultipleCountdowns(
   endTimes: Record<string, string | Date>
 ): Record<string, CountdownTime> {
-  const [times, setTimes] = useState<Record<string, CountdownTime>>({});
-  
+  const [nowMs, setNowMs] = useState<number | null>(null);
+
   useEffect(() => {
-    const calculateAll = () => {
-      const now = new Date();
-      const newTimes: Record<string, CountdownTime> = {};
-      
-      for (const [id, endTime] of Object.entries(endTimes)) {
-        const end = typeof endTime === 'string' ? new Date(endTime) : endTime;
-        const totalMs = Math.max(0, end.getTime() - now.getTime());
-        
-        const hours = Math.floor(totalMs / (1000 * 60 * 60));
-        const minutes = Math.floor((totalMs % (1000 * 60 * 60)) / (1000 * 60));
-        const seconds = Math.floor((totalMs % (1000 * 60)) / 1000);
-        const isExpired = totalMs <= 0;
-        
-        const parts: string[] = [];
-        if (hours > 0) parts.push(`${hours}h`);
-        if (minutes > 0 || hours > 0) parts.push(`${minutes}m`);
-        if (hours === 0) parts.push(`${seconds}s`);
-        
-        newTimes[id] = {
-          hours,
-          minutes,
-          seconds,
-          totalMs,
-          isExpired,
-          formatted: parts.join(' ') || '0s',
-          formattedShort: hours > 0 
-            ? `${hours}h ${minutes}m`
-            : `${minutes}m ${seconds}s`,
-        };
-      }
-      
-      return newTimes;
+    const tick = () => setNowMs(Date.now());
+    const init = window.setTimeout(tick, 0);
+    const interval = window.setInterval(tick, 1000);
+    return () => {
+      window.clearTimeout(init);
+      window.clearInterval(interval);
     };
-    
-    setTimes(calculateAll());
-    
-    const interval = setInterval(() => {
-      setTimes(calculateAll());
-    }, 1000);
-    
-    return () => clearInterval(interval);
-  }, [endTimes]);
-  
-  return times;
+  }, []);
+
+  return useMemo(() => {
+    if (nowMs === null) return {};
+    const result: Record<string, CountdownTime> = {};
+    for (const [id, rawEnd] of Object.entries(endTimes)) {
+      const end = typeof rawEnd === 'string' ? new Date(rawEnd) : rawEnd;
+      const endMs = end instanceof Date && !Number.isNaN(end.getTime()) ? end.getTime() : 0;
+      result[id] = computeCountdown(endMs, nowMs);
+    }
+    return result;
+  }, [endTimes, nowMs]);
 }

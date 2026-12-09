@@ -1,13 +1,11 @@
 'use client';
 
-import { useFormState, useFormStatus } from 'react-dom';
+import { useActionState } from 'react';
 import { forgotPasswordAction } from '@/lib/actions/password-reset';
 import { Loader2, Mail, ChevronLeft, CheckCircle } from 'lucide-react';
 import Link from 'next/link';
 
-function SubmitButton() {
-  const { pending } = useFormStatus();
-
+function SubmitButton({ pending }: { pending: boolean }) {
   return (
     <button
       type="submit"
@@ -27,7 +25,7 @@ function SubmitButton() {
 }
 
 export default function ForgotPasswordPage() {
-  const [state, action] = useFormState(forgotPasswordAction, {
+  const [state, action, pending] = useActionState(forgotPasswordAction, {
     success: false,
   });
 
@@ -38,7 +36,7 @@ export default function ForgotPasswordPage() {
           Forgot your password?
         </h2>
         <p className="mt-2 text-center text-sm text-gray-600">
-          Enter your email address and we'll send you a link to reset your password.
+          Enter your email address and we&apos;ll send you a link to reset your password.
         </p>
       </div>
 
@@ -86,7 +84,7 @@ export default function ForgotPasswordPage() {
                 </div>
               )}
 
-              <SubmitButton />
+              <SubmitButton pending={pending} />
 
               <div className="flex items-center justify-center">
                 <Link

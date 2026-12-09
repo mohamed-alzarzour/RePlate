@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { useFormState, useFormStatus } from 'react-dom';
+import { useState, useEffect, useRef, useCallback, useActionState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   MessageSquare,
@@ -43,9 +42,22 @@ interface TicketDetail {
   messages: Message[];
 }
 
+interface ConversationApiItem {
+  id: string;
+  subject: string;
+  status: string;
+  priority: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount?: number;
+}
+
 // ─── Create Ticket Form ──────────────────────────────────
 function CreateTicketForm({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  const [state, formAction] = useFormState(createSupportTicket, { error: undefined, success: false });
+  const [state, formAction, pending] = useActionState(createSupportTicket, {
+    error: undefined,
+    success: false,
+  });
 
   useEffect(() => {
     if (state.success) {
@@ -100,14 +112,13 @@ function CreateTicketForm({ onClose, onCreated }: { onClose: () => void; onCreat
         <button type="button" onClick={onClose} className="px-4 py-2 text-gray-600 hover:text-gray-800">
           Cancel
         </button>
-        <SubmitButton />
+        <SubmitButton pending={pending} />
       </div>
     </form>
   );
 }
 
-function SubmitButton() {
-  const { pending } = useFormStatus();
+function SubmitButton({ pending }: { pending: boolean }) {
   return (
     <button
       type="submit"
@@ -160,15 +171,17 @@ export default function SupportPage() {
       const res = await fetch('/api/support/conversations?status=ALL');
       const data = await res.json();
       if (res.ok && data.conversations) {
-        setTickets(data.conversations.map((c: any) => ({
-          id: c.id,
-          subject: c.subject,
-          status: c.status,
-          priority: c.priority,
-          createdAt: c.createdAt,
-          updatedAt: c.updatedAt,
-          _count: { messages: c.messageCount || 0 },
-        })));
+        setTickets(
+          (data.conversations as ConversationApiItem[]).map((c) => ({
+            id: c.id,
+            subject: c.subject,
+            status: c.status,
+            priority: c.priority,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+            _count: { messages: c.messageCount || 0 },
+          }))
+        );
       }
     } catch (e) {
       console.error('Failed to fetch tickets', e);
@@ -189,7 +202,35 @@ export default function SupportPage() {
     }
   }, []);
 
-  useEffect(() => { fetchTickets(); }, [fetchTickets]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/support/conversations?status=ALL');
+        const data = await res.json();
+        if (!cancelled && res.ok && data.conversations) {
+          setTickets(
+            (data.conversations as ConversationApiItem[]).map((c) => ({
+              id: c.id,
+              subject: c.subject,
+              status: c.status,
+              priority: c.priority,
+              createdAt: c.createdAt,
+              updatedAt: c.updatedAt,
+              _count: { messages: c.messageCount || 0 },
+            }))
+          );
+        }
+      } catch (e) {
+        console.error('Failed to fetch tickets', e);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Poll for new messages every 5s when a ticket is open
   useEffect(() => {

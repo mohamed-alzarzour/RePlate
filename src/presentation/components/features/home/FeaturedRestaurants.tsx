@@ -1,6 +1,22 @@
 import Link from 'next/link';
 
-export function FeaturedRestaurants({ popularRestaurants }: { popularRestaurants: any[] }) {
+export interface FeaturedRestaurantItem {
+  id: string;
+  slug: string;
+  name: string;
+  imageUrl?: string | null;
+  rating: number;
+  deliveryFee: number;
+  deliveryTimeMin: number;
+  deliveryTimeMax: number;
+  cuisineTypes?: string[];
+}
+
+export function FeaturedRestaurants({
+  popularRestaurants,
+}: {
+  popularRestaurants: FeaturedRestaurantItem[];
+}) {
   if (!popularRestaurants || popularRestaurants.length === 0) return null;
 
   return (

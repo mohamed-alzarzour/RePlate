@@ -59,12 +59,12 @@ export function StarRating({
         {Array.from({ length: maxRating }, (_, index) => {
           const value = index + 1;
           const isFilled = value <= displayRating;
-          const isHalf = value - 0.5 === displayRating;
 
           return (
             <motion.button
               key={index}
               type="button"
+              aria-label={`Rate ${value} out of ${maxRating} stars`}
               whileHover={interactive && !disabled ? { scale: 1.1 } : undefined}
               whileTap={interactive && !disabled ? { scale: 0.95 } : undefined}
               onClick={() => handleClick(value)}
@@ -74,7 +74,7 @@ export function StarRating({
               className={`
                 ${interactive && !disabled ? 'cursor-pointer' : 'cursor-default'}
                 ${disabled ? 'opacity-50' : ''}
-                focus:outline-none
+                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500 rounded
               `}
             >
               <Star

@@ -3,7 +3,7 @@
 
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Heart, Star, Clock, Truck, Leaf, MapPin, Trash2 } from 'lucide-react';
+import { Heart, Star, Clock, Leaf, MapPin, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 
 interface FavoriteRestaurant {
@@ -136,11 +136,12 @@ export function Favorites() {
     fetch('/api/favorites')
       .then(res => res.json())
       .then(data => {
-        if (data.success) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const parsed = data.favorites.map((f: any) => ({
+        if (data.success && Array.isArray(data.favorites)) {
+          const parsed = (
+            data.favorites as Array<Omit<FavoriteRestaurant, 'addedAt'> & { addedAt: string }>
+          ).map((f) => ({
             ...f,
-            addedAt: new Date(f.addedAt)
+            addedAt: new Date(f.addedAt),
           }));
           setFavorites(parsed);
         }
@@ -191,7 +192,19 @@ export function Favorites() {
       </div>
 
       {/* Favorites Grid */}
-      {favorites.length > 0 ? (
+      {isLoading ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="bg-white rounded-2xl overflow-hidden shadow-sm animate-pulse">
+              <div className="h-40 bg-gray-200" />
+              <div className="p-4 space-y-2">
+                <div className="h-4 bg-gray-200 rounded w-2/3" />
+                <div className="h-3 bg-gray-200 rounded w-1/2" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : favorites.length > 0 ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {sortedFavorites.map(restaurant => (
             <FavoriteCard 

@@ -14,7 +14,7 @@ export default function NotFound() {
         <div className="space-y-4">
           <h1 className="text-4xl font-bold text-gray-900">Oops! Empty Plate?</h1>
           <p className="text-lg text-gray-600">
-            Looks like you've wandered off the menu. Use the button below to find some delicious food.
+            Looks like you&apos;ve wandered off the menu. Use the button below to find some delicious food.
           </p>
         </div>
         

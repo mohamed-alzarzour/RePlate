@@ -13,7 +13,7 @@ export default function RestaurantNotFound() {
         
         <h1 className="text-3xl font-bold text-gray-900 mb-2">Restaurant Not Found</h1>
         <p className="text-gray-500 mb-8">
-          Sorry, we couldn't find the restaurant you're looking for. 
+          Sorry, we couldn&apos;t find the restaurant you&apos;re looking for. 
           It may have been removed or the link might be incorrect.
         </p>
 

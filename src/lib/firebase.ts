@@ -133,11 +133,21 @@ export async function requestNotificationPermission(): Promise<string | null> {
 // MESSAGE HANDLING
 // =============================================================================
 
+export interface ForegroundMessagePayload {
+  notification?: {
+    title?: string;
+    body?: string;
+  };
+  data?: Record<string, string>;
+}
+
 /**
  * Listen for foreground messages
  * @param callback Function to call when a message is received
  */
-export function onForegroundMessage(callback: (payload: any) => void): () => void {
+export function onForegroundMessage(
+  callback: (payload: ForegroundMessagePayload) => void
+): () => void {
   const messagingInstance = getFirebaseMessaging();
   
   if (!messagingInstance) {

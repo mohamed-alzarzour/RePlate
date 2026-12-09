@@ -9,7 +9,6 @@ import {
   Section,
   Text,
   Tailwind,
-  Link,
 } from '@react-email/components';
 
 interface ResetPasswordEmailProps {
@@ -58,7 +57,7 @@ export const ResetPasswordEmail = ({
             {/* Warning */}
             <Section className="mb-6">
               <Text className="text-gray-500 text-sm">
-                If you didn't request a password reset, you can safely ignore this email. Your password will not change.
+                If you didn&apos;t request a password reset, you can safely ignore this email. Your password will not change.
               </Text>
             </Section>
 
