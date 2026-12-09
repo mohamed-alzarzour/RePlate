@@ -1,46 +1,61 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import {
+  calculateDistanceKm,
+  isRestaurantOpenNow,
+  mapPriceRangeToLevel,
+} from '@/lib/search-params';
 
 export async function GET(request: NextRequest) {
   try {
+    const { searchParams } = new URL(request.url);
+    const latParam = searchParams.get('lat');
+    const lngParam = searchParams.get('lng');
+    const userLat = latParam !== null ? Number(latParam) : undefined;
+    const userLng = lngParam !== null ? Number(lngParam) : undefined;
+    const hasCoords =
+      userLat !== undefined &&
+      userLng !== undefined &&
+      Number.isFinite(userLat) &&
+      Number.isFinite(userLng) &&
+      (userLat !== 0 || userLng !== 0);
+
+    const now = new Date();
+
     const restaurants = await prisma.restaurant.findMany({
-      where: { 
+      where: {
         isActive: true,
-        isVerified: true,
-        isApproved: true
+        isApproved: true,
       },
       include: {
         nightlyRescueItems: {
-          where: { 
+          where: {
             status: 'ACTIVE',
-            quantityAvailable: { gt: 0 }
+            listingEndTime: { gt: now },
           },
-          select: { id: true }
+          select: { id: true, quantityAvailable: true, quantityClaimed: true },
         },
         operatingHours: true,
       },
-      orderBy: { rating: 'desc' }
+      orderBy: [{ rating: 'desc' }, { reviewCount: 'desc' }],
     });
 
-    const now = new Date();
-    const dayName = now.toLocaleDateString('en-US', { weekday: 'long' }).toUpperCase();
-    const currentTime = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-
-    const formattedRestaurants = restaurants.map(r => {
-      // Logic for isOpen
-      const todayHours = r.operatingHours.find((h: { dayOfWeek: string }) => h.dayOfWeek === dayName);
-      const isOpen = todayHours 
-        ? !todayHours.isClosed && currentTime >= todayHours.openTime && currentTime <= todayHours.closeTime
-        : true;
-
-      // Logic for hasRescueDeals
-      const hasRescueDeals = r.isRescueActive || r.nightlyRescueItems.length > 0;
+    const formattedRestaurants = restaurants.map((r) => {
+      const isOpen = isRestaurantOpenNow(r.operatingHours, now);
+      const activeRescueCount = r.nightlyRescueItems.filter(
+        (item) => item.quantityAvailable - item.quantityClaimed > 0
+      ).length;
+      const hasRescueDeals = r.isRescueActive || activeRescueCount > 0;
+      const distance = hasCoords
+        ? calculateDistanceKm(userLat!, userLng!, r.latitude, r.longitude)
+        : undefined;
 
       return {
         id: r.id,
         name: r.name,
         slug: r.slug,
         description: r.description,
+        city: r.city,
         imageUrl: r.imageUrl || '/images/placeholder-restaurant.svg',
         rating: r.rating,
         reviewCount: r.reviewCount,
@@ -48,18 +63,19 @@ export async function GET(request: NextRequest) {
         deliveryTimeMax: (r.estimatedPrepTime || 30) + 15,
         deliveryFee: r.deliveryFee || 0,
         minimumOrder: r.minimumOrderAmount || 0,
-        cuisineTypes: r.cuisineTypes as string[], // CuisineType enum array
-        priceLevel: 2,
-        distance: undefined,
+        deliveryRadius: r.deliveryRadius || 10,
+        cuisineTypes: r.cuisineTypes as string[],
+        priceRange: r.priceRange || '₺₺',
+        priceLevel: mapPriceRangeToLevel(r.priceRange),
+        distance,
         isOpen,
-        hasRescueDeals
+        hasRescueDeals,
       };
     });
 
     return NextResponse.json({ success: true, restaurants: formattedRestaurants });
-
   } catch (error) {
-    console.error('Fetch restaurants error:', error);
+    console.error('[Restaurants GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to fetch restaurants' }, { status: 500 });
   }
 }

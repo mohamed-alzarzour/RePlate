@@ -1,14 +1,16 @@
-
+// API Route: GET / PATCH / DELETE /api/user/profile
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/infrastructure/database/prisma/client';
+import { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
-import { hash } from 'bcryptjs';
+import { prisma } from '@/infrastructure/database/prisma/client';
+import { normalizeEmail } from '@/lib/security';
 
-// Calculate age helper
-function calculateAge(birthDate: Date | null | string) {
+function calculateAge(birthDate: Date | null | string): number | null {
   if (!birthDate) return null;
   const today = new Date();
   const birth = new Date(birthDate);
+  if (Number.isNaN(birth.getTime())) return null;
   let age = today.getFullYear() - birth.getFullYear();
   const m = today.getMonth() - birth.getMonth();
   if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
@@ -17,16 +19,11 @@ function calculateAge(birthDate: Date | null | string) {
   return age;
 }
 
-// GET /api/user/profile
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
     const session = await auth();
-
-    if (!session || !session.user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const user = await prisma.user.findUnique({
@@ -39,123 +36,124 @@ export async function GET(req: NextRequest) {
         avatar: true,
         birthDate: true,
         role: true,
+        emailVerified: true,
+        notificationPreferences: true,
         createdAt: true,
       },
     });
 
     if (!user) {
-      return NextResponse.json(
-        { error: 'User not found' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
-    // Calculate user stats
-    const [totalOrders, rescueOrders, savings] = await Promise.all([
-      // Total orders
+    const [totalOrders, rescueOrders, savings, favoritesCount, addressesCount] = await Promise.all([
       prisma.order.count({
-        where: { 
-          customerId: session.user.id,
-          status: 'DELIVERED', // Only count completed orders
-        },
+        where: { customerId: session.user.id, status: 'DELIVERED' },
       }),
-      // Rescue orders
       prisma.order.count({
-        where: { 
-          customerId: session.user.id,
-          status: 'DELIVERED',
-          isRescueOrder: true,
-        },
+        where: { customerId: session.user.id, status: 'DELIVERED', isRescueOrder: true },
       }),
-      // Total savings
       prisma.order.aggregate({
-        where: { 
-          customerId: session.user.id,
-          status: 'DELIVERED',
-        },
-        _sum: {
-          discount: true,
-        },
+        where: { customerId: session.user.id, status: 'DELIVERED' },
+        _sum: { discount: true },
       }),
+      prisma.favorite.count({ where: { userId: session.user.id } }),
+      prisma.address.count({ where: { userId: session.user.id, isActive: true } }),
     ]);
 
-    return NextResponse.json({ 
+    return NextResponse.json({
       user: {
         ...user,
         image: user.avatar,
         age: calculateAge(user.birthDate),
         stats: {
           totalOrders,
-          favorites: await prisma.favorite.count({ where: { userId: session.user.id } }),
-          addresses: await prisma.address.count({ where: { userId: session.user.id } }),
+          favorites: favoritesCount,
+          addresses: addressesCount,
           rescueOrders,
           savedAmount: savings._sum.discount || 0,
         },
       },
     });
-
   } catch (error) {
-    console.error('Profile fetch error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch profile' },
-      { status: 500 }
-    );
+    console.error('[Profile GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch profile' }, { status: 500 });
   }
 }
 
-// PATCH /api/user/profile
+const updateProfileSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100),
+  email: z.string().trim().email('Invalid email address'),
+  phone: z.string().trim().max(30).optional().nullable().or(z.literal('')),
+  birthDate: z.string().optional().nullable().or(z.literal('')),
+  image: z.string().url().optional().nullable().or(z.literal('')),
+  avatar: z.string().url().optional().nullable().or(z.literal('')),
+  notificationPreferences: z
+    .object({
+      orderUpdates: z.boolean().optional(),
+      rescueDeals: z.boolean().optional(),
+      promotions: z.boolean().optional(),
+      newsletter: z.boolean().optional(),
+    })
+    .optional(),
+});
+
 export async function PATCH(req: NextRequest) {
   try {
     const session = await auth();
-
-    if (!session || !session.user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await req.json();
-    const { name, email, phone, birthDate, currentPassword, newPassword } = body;
-
-    // Validation
-    if (!name || !email) {
+    const parsed = updateProfileSchema.safeParse(body);
+    if (!parsed.success) {
       return NextResponse.json(
-        { error: 'Name and email are required' },
+        { error: parsed.error.issues[0]?.message || 'Invalid profile data' },
         { status: 400 }
       );
     }
 
-    // Password update logic
-    let passwordHash;
-    if (newPassword) {
-      if (!currentPassword) {
-        return NextResponse.json(
-           { error: 'Current password is required to set a new password' },
-           { status: 400 }
-        );
+    const { name, phone, birthDate, image, avatar, notificationPreferences } = parsed.data;
+    const email = normalizeEmail(parsed.data.email);
+
+    let parsedBirthDate: Date | null | undefined = undefined;
+    if (birthDate !== undefined) {
+      if (!birthDate) {
+        parsedBirthDate = null;
+      } else {
+        const d = new Date(birthDate);
+        if (Number.isNaN(d.getTime()) || d > new Date()) {
+          return NextResponse.json({ error: 'Invalid birth date' }, { status: 400 });
+        }
+        parsedBirthDate = d;
       }
-
-      // Verify current password
-      // Note: In a real app we would query the user's password hash here
-      // For now we assume safety or would need to select password specifically
-      // const u = await prisma.user.findUnique(...) 
     }
 
-    const updateData: any = {
-      name,
-      email,
-      phone: phone || null,
-      birthDate: birthDate ? new Date(birthDate) : null,
-    };
-
-    if (passwordHash) {
-      updateData.password = passwordHash;
+    const currentUser = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: { email: true },
+    });
+    if (!currentUser) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
+
+    const emailChanged = currentUser.email !== email;
+    const avatarUrl = avatar !== undefined ? avatar || null : image !== undefined ? image || null : undefined;
 
     const updatedUser = await prisma.user.update({
       where: { id: session.user.id },
-      data: updateData,
+      data: {
+        name,
+        email,
+        phone: phone ? phone : null,
+        ...(parsedBirthDate !== undefined && { birthDate: parsedBirthDate }),
+        ...(avatarUrl !== undefined && { avatar: avatarUrl }),
+        ...(emailChanged && { emailVerified: false }),
+        ...(notificationPreferences !== undefined && {
+          notificationPreferences: notificationPreferences as Prisma.InputJsonValue,
+        }),
+      },
       select: {
         id: true,
         name: true,
@@ -164,44 +162,78 @@ export async function PATCH(req: NextRequest) {
         avatar: true,
         birthDate: true,
         role: true,
+        emailVerified: true,
+        notificationPreferences: true,
       },
     });
 
-    return NextResponse.json({ 
+    return NextResponse.json({
       success: true,
       user: {
         ...updatedUser,
+        image: updatedUser.avatar,
         age: calculateAge(updatedUser.birthDate),
+      },
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2025') {
+        return NextResponse.json(
+          { error: 'User account not found. Please sign in again.' },
+          { status: 404 }
+        );
       }
-    });
+      if (error.code === 'P2002') {
+        return NextResponse.json(
+          { error: 'This email address is already in use by another account.' },
+          { status: 409 }
+        );
+      }
+    }
+    console.error('[Profile PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to update profile' }, { status: 500 });
+  }
+}
 
-  } catch (error: any) {
-    console.error('Profile update error details:', {
-      message: error.message,
-      code: error.code,
-      meta: error.meta,
-    });
-
-    // Handle Prisma specific errors
-    if (error.code === 'P2025') {
-      return NextResponse.json(
-        { error: 'User account not found. Please sign out and sign in again.' },
-        { status: 404 }
-      );
+/**
+ * Soft-deactivate & anonymize account so historical orders/receipts remain intact
+ * without violating foreign key constraints, and immediately revoke all active JWTs.
+ */
+export async function DELETE() {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    if (error.code === 'P2002') {
-      // P2002: Unique constraint failed
-      const field = error.meta?.target?.[0] || 'field';
-      return NextResponse.json(
-        { error: `This ${field} is already in use by another account.` },
-        { status: 409 }
-      );
-    }
+    const anonymizedEmail = `deleted_${session.user.id}_${Date.now()}@deleted.replate.local`;
 
-    return NextResponse.json(
-      { error: `Failed to update profile: ${error.message}` },
-      { status: 500 }
-    );
+    await prisma.$transaction(async (tx) => {
+      await tx.address.updateMany({
+        where: { userId: session.user.id },
+        data: { isActive: false, isDefault: false },
+      });
+
+      await tx.user.update({
+        where: { id: session.user.id },
+        data: {
+          name: 'Deleted User',
+          email: anonymizedEmail,
+          phone: null,
+          avatar: null,
+          fcmToken: null,
+          isActive: false,
+          tokenVersion: { increment: 1 },
+        },
+      });
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: 'Your account has been deactivated and anonymized.',
+    });
+  } catch (error) {
+    console.error('[Profile DELETE] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to delete account' }, { status: 500 });
   }
 }

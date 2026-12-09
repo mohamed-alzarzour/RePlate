@@ -24,25 +24,49 @@ interface OrderItem {
   isRescue: boolean;
 }
 
+type OrderStatusKey =
+  | 'PENDING'
+  | 'CONFIRMED'
+  | 'PREPARING'
+  | 'READY_FOR_PICKUP'
+  | 'PICKED_UP'
+  | 'ON_THE_WAY'
+  | 'DELIVERED'
+  | 'CANCELLED'
+  | 'REFUNDED';
+
 interface Order {
   id: string;
+  orderNumber?: string;
+  restaurantId?: string;
   restaurantName: string;
   restaurantSlug: string;
   items: OrderItem[];
   total: number;
-  status: 'pending' | 'preparing' | 'ready' | 'delivered' | 'cancelled';
+  status: OrderStatusKey;
   date: Date;
   isRescueOrder: boolean;
 }
 
+const ACTIVE_STATUSES: OrderStatusKey[] = [
+  'PENDING',
+  'CONFIRMED',
+  'PREPARING',
+  'READY_FOR_PICKUP',
+  'PICKED_UP',
+  'ON_THE_WAY',
+];
 
-
-const STATUS_CONFIG: Record<Order['status'], { label: string; color: string; icon: React.ReactNode }> = {
-  pending: { label: 'Pending', color: 'bg-yellow-100 text-yellow-700', icon: <Clock className="w-4 h-4" /> },
-  preparing: { label: 'Preparing', color: 'bg-blue-100 text-blue-700', icon: <Package className="w-4 h-4" /> },
-  ready: { label: 'Ready', color: 'bg-purple-100 text-purple-700', icon: <CheckCircle className="w-4 h-4" /> },
-  delivered: { label: 'Delivered', color: 'bg-green-100 text-green-700', icon: <CheckCircle className="w-4 h-4" /> },
-  cancelled: { label: 'Cancelled', color: 'bg-red-100 text-red-700', icon: <XCircle className="w-4 h-4" /> },
+const STATUS_CONFIG: Record<OrderStatusKey, { label: string; color: string; icon: React.ReactNode }> = {
+  PENDING: { label: 'Pending', color: 'bg-yellow-100 text-yellow-700', icon: <Clock className="w-4 h-4" /> },
+  CONFIRMED: { label: 'Confirmed', color: 'bg-blue-100 text-blue-700', icon: <CheckCircle className="w-4 h-4" /> },
+  PREPARING: { label: 'Preparing', color: 'bg-indigo-100 text-indigo-700', icon: <Package className="w-4 h-4" /> },
+  READY_FOR_PICKUP: { label: 'Ready', color: 'bg-purple-100 text-purple-700', icon: <CheckCircle className="w-4 h-4" /> },
+  PICKED_UP: { label: 'Picked Up', color: 'bg-sky-100 text-sky-700', icon: <Package className="w-4 h-4" /> },
+  ON_THE_WAY: { label: 'On the Way', color: 'bg-emerald-100 text-emerald-700', icon: <Package className="w-4 h-4" /> },
+  DELIVERED: { label: 'Delivered', color: 'bg-green-100 text-green-700', icon: <CheckCircle className="w-4 h-4" /> },
+  CANCELLED: { label: 'Cancelled', color: 'bg-red-100 text-red-700', icon: <XCircle className="w-4 h-4" /> },
+  REFUNDED: { label: 'Refunded', color: 'bg-gray-100 text-gray-700', icon: <RefreshCcw className="w-4 h-4" /> },
 };
 
 interface OrderCardProps {
@@ -52,7 +76,7 @@ interface OrderCardProps {
 
 function OrderCard({ order, onReorder }: OrderCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
-  const statusConfig = STATUS_CONFIG[order.status];
+  const statusConfig = STATUS_CONFIG[order.status] ?? STATUS_CONFIG.PENDING;
 
   return (
     <motion.div
@@ -84,7 +108,7 @@ function OrderCard({ order, onReorder }: OrderCardProps) {
                 )}
               </div>
               <p className="text-sm text-gray-500">
-                {order.id} • {order.items.length} item{order.items.length > 1 ? 's' : ''}
+                {order.orderNumber || order.id} • {order.items.length} item{order.items.length > 1 ? 's' : ''}
               </p>
               <div className="flex items-center gap-2 mt-1 text-sm text-gray-500">
                 <Calendar className="w-4 h-4" />
@@ -147,7 +171,7 @@ function OrderCard({ order, onReorder }: OrderCardProps) {
             >
               View Restaurant
             </Link>
-            {order.status === 'delivered' && (
+            {order.status === 'DELIVERED' && (
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
@@ -158,9 +182,9 @@ function OrderCard({ order, onReorder }: OrderCardProps) {
                 Re-order
               </motion.button>
             )}
-            {(order.status === 'preparing' || order.status === 'ready') && (
+            {ACTIVE_STATUSES.includes(order.status) && (
               <Link
-                href={`/tracking?order=${order.id}`}
+                href={`/tracking/${order.id}`}
                 className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-blue-500 text-white rounded-xl font-medium hover:bg-blue-600 transition-colors"
               >
                 Track Order
@@ -196,9 +220,9 @@ export function OrderHistory() {
       .finally(() => setIsLoading(false));
   }, []);
 
-  const filteredOrders = orders.filter(order => {
-    if (filter === 'active') return ['pending', 'preparing', 'ready'].includes(order.status);
-    if (filter === 'completed') return ['delivered', 'cancelled'].includes(order.status);
+  const filteredOrders = orders.filter((order) => {
+    if (filter === 'active') return ACTIVE_STATUSES.includes(order.status);
+    if (filter === 'completed') return ['DELIVERED', 'CANCELLED', 'REFUNDED'].includes(order.status);
     return true;
   });
 
@@ -239,21 +263,31 @@ export function OrderHistory() {
 
       {/* Orders List */}
       <div className="space-y-4">
-        {filteredOrders.map(order => (
-          <OrderCard key={order.id} order={order} onReorder={handleReorder} />
-        ))}
-
-        {filteredOrders.length === 0 && (
-          <div className="text-center py-12 bg-gray-50 rounded-2xl">
-            <Package className="w-12 h-12 text-gray-300 mx-auto mb-4" />
-            <p className="text-gray-500">No orders found</p>
-            <Link
-              href="/search"
-              className="mt-4 inline-block text-green-600 font-medium hover:underline"
-            >
-              Browse restaurants
-            </Link>
+        {isLoading ? (
+          <div className="space-y-3">
+            {[1, 2, 3].map((n) => (
+              <div key={n} className="h-28 bg-gray-100 rounded-2xl animate-pulse" />
+            ))}
           </div>
+        ) : (
+          <>
+            {filteredOrders.map((order) => (
+              <OrderCard key={order.id} order={order} onReorder={handleReorder} />
+            ))}
+
+            {filteredOrders.length === 0 && (
+              <div className="text-center py-12 bg-gray-50 rounded-2xl">
+                <Package className="w-12 h-12 text-gray-300 mx-auto mb-4" />
+                <p className="text-gray-500">No orders found</p>
+                <Link
+                  href="/search"
+                  className="mt-4 inline-block text-green-600 font-medium hover:underline"
+                >
+                  Browse restaurants
+                </Link>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

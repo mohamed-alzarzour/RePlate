@@ -1,75 +1,83 @@
-// Restaurant API Route - Get/Update restaurant data
+// Restaurant Owner Portal API - Get, Create, Update owned restaurant(s)
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidateTag } from 'next/cache';
+import { CuisineType, DayOfWeek, type Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { z } from 'zod';
+import { normalizeCuisineType } from '@/lib/search-params';
 
-// GET - Fetch restaurant for logged-in user
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Find restaurant owned by this user
-    const restaurant = await prisma.restaurant.findFirst({
+    const restaurantId = request.nextUrl.searchParams.get('restaurantId');
+
+    const ownedRestaurants = await prisma.restaurant.findMany({
       where: { ownerId: session.user.id },
+      select: { id: true, name: true, city: true, isApproved: true, isActive: true },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const targetId =
+      restaurantId && ownedRestaurants.some((r) => r.id === restaurantId)
+        ? restaurantId
+        : ownedRestaurants[0]?.id;
+
+    if (!targetId) {
+      return NextResponse.json({
+        restaurant: null,
+        restaurants: [],
+        needsSetup: true,
+      });
+    }
+
+    const restaurant = await prisma.restaurant.findUnique({
+      where: { id: targetId },
       include: {
         menuItems: {
-           include: {
-               nightlyRescueItems: {
-                   where: { status: { in: ['ACTIVE', 'SCHEDULED'] } },
-                   orderBy: { createdAt: 'desc' },
-                   take: 1
-               }
-           }
+          include: {
+            itemOptions: { include: { choices: true } },
+            nightlyRescueItems: {
+              where: { status: { in: ['ACTIVE', 'SCHEDULED'] } },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+            },
+          },
+          orderBy: { createdAt: 'desc' },
         },
         operatingHours: true,
-        // Removed separate nightlyRescueItems fetch as it's now nested
-        // nightlyRescueItems: ...
       },
     });
 
     if (!restaurant) {
-      return NextResponse.json({ 
-        restaurant: null, 
-        needsSetup: true 
-      });
+      return NextResponse.json({ restaurant: null, restaurants: [], needsSetup: true });
     }
 
-    // Dynamic check: Rescue mode is active ONLY if there are rescue items
-    const hasActiveRescueItems = restaurant.menuItems.some((item: any) => item.nightlyRescueItems && item.nightlyRescueItems.length > 0);
-    
-    // Check for pending info updates
     const pendingRequest = await prisma.modificationRequest.findFirst({
       where: {
         restaurantId: restaurant.id,
         type: 'INFO_UPDATE',
-        status: { in: ['PENDING', 'CHANGES_REQUESTED'] }
+        status: { in: ['PENDING', 'CHANGES_REQUESTED'] },
       },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, status: true, adminNote: true, data: true }
-    });
-    
-    // Return restaurant with computed status
-    return NextResponse.json({ 
-      restaurant: {
-        ...restaurant,
-        isRescueActive: hasActiveRescueItems
-      },
-      pendingRequest
+      select: { id: true, status: true, adminNote: true, data: true },
     });
 
+    return NextResponse.json({
+      restaurant,
+      restaurants: ownedRestaurants,
+      pendingRequest,
+    });
   } catch (error) {
-    console.error('Get restaurant error details:', error);
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: 'Failed to fetch restaurant', details: errorMessage }, { status: 500 });
+    console.error('[Restaurant GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch restaurant' }, { status: 500 });
   }
 }
 
-// Update schema
 const operatingHoursSchema = z.object({
   day: z.string(),
   openTime: z.string(),
@@ -78,39 +86,55 @@ const operatingHoursSchema = z.object({
 });
 
 const updateRestaurantSchema = z.object({
-  name: z.string().min(2).optional(),
-  description: z.string().optional(),
-  phone: z.string().optional(),
+  restaurantId: z.string().optional(),
+  name: z.string().trim().min(2).max(120).optional(),
+  description: z.string().trim().max(1000).optional(),
+  phone: z.string().trim().max(30).optional(),
+  email: z.string().trim().email().optional().or(z.literal('')),
+  website: z.string().trim().url().optional().or(z.literal('')),
+  priceRange: z.string().trim().max(10).optional(),
+  paymentMethods: z.array(z.string()).optional(),
+  amenities: z.array(z.string()).optional(),
+  capacity: z.coerce.number().int().min(0).max(5000).optional().nullable(),
+  latitude: z.coerce.number().min(-90).max(90).optional(),
+  longitude: z.coerce.number().min(-180).max(180).optional(),
+  deliveryFee: z.coerce.number().min(0).max(500).optional(),
+  minimumOrderAmount: z.coerce.number().min(0).max(5000).optional(),
+  estimatedPrepTime: z.coerce.number().int().min(5).max(180).optional(),
+  deliveryRadius: z.coerce.number().min(1).max(100).optional(),
   isRescueActive: z.boolean().optional(),
   cuisineTypes: z.array(z.string()).optional(),
   enabledCategories: z.array(z.string()).optional(),
+  imageUrl: z.string().optional().nullable().or(z.literal('')),
   coverImage: z.string().optional().nullable().or(z.literal('')),
   themeColor: z.string().optional().nullable().or(z.literal('')),
   operatingHours: z.array(operatingHoursSchema).optional(),
-  address: z.object({
-    street: z.string(),
-    buildingNo: z.string().optional(),
-    floor: z.string().optional(),
-    suite: z.string().optional(),
-    city: z.string(),
-    state: z.string(),
-    zipCode: z.string(),
-    country: z.string(),
-  }).optional(),
+  address: z
+    .object({
+      street: z.string(),
+      buildingNo: z.string().optional(),
+      floor: z.string().optional(),
+      suite: z.string().optional(),
+      city: z.string(),
+      state: z.string().optional(),
+      zipCode: z.string().optional(),
+      country: z.string().optional(),
+    })
+    .optional(),
 });
 
-// PATCH - Update restaurant
 export async function PATCH(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (session.user.role !== 'RESTAURANT_OWNER' && session.user.role !== 'ADMIN') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     const body = await request.json();
     const validated = updateRestaurantSchema.safeParse(body);
-
     if (!validated.success) {
       return NextResponse.json(
         { error: validated.error.issues[0]?.message || 'Invalid input' },
@@ -118,197 +142,264 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    // Find restaurant owned by this user
+    const data = validated.data;
     const restaurant = await prisma.restaurant.findFirst({
-      where: { ownerId: session.user.id },
+      where: {
+        ownerId: session.user.id,
+        ...(data.restaurantId ? { id: data.restaurantId } : {}),
+      },
     });
 
     if (!restaurant) {
       return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 });
     }
 
-    // Intercept sensitive updates
-    // Address components are all considered sensitive
-    const sensitiveFields = ['name', 'phone', 'address', 'description', 'operatingHours'];
-    const hasSensitiveUpdates = Object.keys(validated.data).some(key => 
-      sensitiveFields.includes(key) && validated.data[key as keyof typeof validated.data] !== undefined
-    );
-
-    let pendingRequest = null;
-
-    if (hasSensitiveUpdates) {
-       // Extract sensitive data
-       const modificationData: any = {};
-       const originalData: any = {};
-       const directUpdateData: any = { ...validated.data };
-
-       if (validated.data.name) { 
-           modificationData.name = validated.data.name; 
-           originalData.name = restaurant.name;
-           delete directUpdateData.name; 
-       }
-       if (validated.data.phone) { 
-           modificationData.phone = validated.data.phone; 
-           originalData.phone = restaurant.phone;
-           delete directUpdateData.phone; 
-       }
-       if (validated.data.description) { 
-           modificationData.description = validated.data.description; 
-           originalData.description = restaurant.description;
-           delete directUpdateData.description; 
-       }
-       if (validated.data.address) { 
-           // Store granular address in modificationData flattened or as object?
-           // Frontend sends object { street, buildingNo... }
-           // Schema expects separate fields.
-           // We should probably flatten for the DB update later, but store as object in Request 'data' JSON.
-           modificationData.address = validated.data.address; // Store as object in JSON
-           
-           originalData.address = {
-               street: restaurant.address,
-               buildingNo: restaurant.buildingNo,
-               floor: restaurant.floor,
-               suite: restaurant.suite,
-               city: restaurant.city,
-               state: restaurant.state,
-               zipCode: restaurant.zipCode,
-               country: restaurant.country
-           };
-           delete directUpdateData.address; 
-       }
-       if (validated.data.operatingHours) { 
-           modificationData.operatingHours = validated.data.operatingHours; 
-           delete directUpdateData.operatingHours; 
-       }
-
-       // Check if there is an existing request with PENDING or CHANGES_REQUESTED to update
-       const existingRequest = await prisma.modificationRequest.findFirst({
-           where: { 
-               restaurantId: restaurant.id, 
-               type: 'INFO_UPDATE', 
-               status: { in: ['PENDING', 'CHANGES_REQUESTED'] } 
-           }
-       });
-
-       if (existingRequest) {
-           // Merge new data with existing data
-           const newData = { ...existingRequest.data as object, ...modificationData };
-           
-           pendingRequest = await prisma.modificationRequest.update({
-               where: { id: existingRequest.id },
-               data: {
-                   data: newData,
-                   status: 'PENDING', // Reset to PENDING if it was CHANGES_REQUESTED
-                   adminNote: existingRequest.status === 'CHANGES_REQUESTED' ? null : existingRequest.adminNote, // Clear note only if re-submitting
-               }
-           });
-       } else {
-            // Create Modification Request
-            pendingRequest = await prisma.modificationRequest.create({
-                data: {
-                restaurantId: restaurant.id,
-                type: 'INFO_UPDATE',
-                data: modificationData,
-                originalData: originalData,
-                targetCity: restaurant.city,
-                status: 'PENDING'
-                }
-            });
-       }
-       
-       // Update non-sensitive fields
-        await prisma.restaurant.update({
-            where: { id: restaurant.id },
-            data: {
-                ...(directUpdateData.isRescueActive !== undefined && { isRescueActive: directUpdateData.isRescueActive }),
-                ...(directUpdateData.enabledCategories && { enabledCategories: directUpdateData.enabledCategories }),
-                coverImage: directUpdateData.coverImage || undefined,
-                themeColor: directUpdateData.themeColor || undefined,
-            },
-        });
-        
-       return NextResponse.json({ 
-           success: true, 
-           pendingApproval: true, 
-           message: 'Changes submitted for Admin Approval',
-           modificationId: pendingRequest.id 
-       });
+    // Build safe direct-update fields (ONLY include fields explicitly provided so nothing is wiped!)
+    const directUpdate: Prisma.RestaurantUpdateInput = {};
+    if (data.isRescueActive !== undefined) directUpdate.isRescueActive = data.isRescueActive;
+    if (data.enabledCategories !== undefined) directUpdate.enabledCategories = data.enabledCategories;
+    if (data.email !== undefined) directUpdate.email = data.email || null;
+    if (data.website !== undefined) directUpdate.website = data.website || null;
+    if (data.priceRange !== undefined) directUpdate.priceRange = data.priceRange;
+    if (data.paymentMethods !== undefined) directUpdate.paymentMethods = data.paymentMethods;
+    if (data.amenities !== undefined) directUpdate.amenities = data.amenities;
+    if (data.capacity !== undefined) directUpdate.capacity = data.capacity;
+    if (data.latitude !== undefined) directUpdate.latitude = data.latitude;
+    if (data.longitude !== undefined) directUpdate.longitude = data.longitude;
+    if (data.deliveryFee !== undefined) directUpdate.deliveryFee = data.deliveryFee;
+    if (data.minimumOrderAmount !== undefined) {
+      directUpdate.minimumOrderAmount = data.minimumOrderAmount;
+    }
+    if (data.estimatedPrepTime !== undefined) {
+      directUpdate.estimatedPrepTime = data.estimatedPrepTime;
+    }
+    if (data.deliveryRadius !== undefined) directUpdate.deliveryRadius = data.deliveryRadius;
+    if (data.imageUrl !== undefined) directUpdate.imageUrl = data.imageUrl || null;
+    if (data.coverImage !== undefined) directUpdate.coverImage = data.coverImage || null;
+    if (data.themeColor !== undefined) directUpdate.themeColor = data.themeColor || null;
+    if (data.cuisineTypes !== undefined) {
+      const normalizedCuisines = data.cuisineTypes
+        .map((c) => normalizeCuisineType(c))
+        .filter((c): c is CuisineType => Boolean(c));
+      if (normalizedCuisines.length > 0) {
+        directUpdate.cuisineTypes = normalizedCuisines;
+      }
     }
 
-    // Standard update (no sensitive fields)
+    // Sensitive identity/location/schedule changes go through Admin Approval (ModificationRequest)
+    const sensitiveFields = ['name', 'phone', 'address', 'description', 'operatingHours'] as const;
+    const hasSensitiveUpdates = sensitiveFields.some((k) => data[k] !== undefined);
+
+    if (hasSensitiveUpdates) {
+      const modificationData: Record<string, unknown> = {};
+      const originalData: Record<string, unknown> = {};
+
+      if (data.name !== undefined) {
+        modificationData.name = data.name;
+        originalData.name = restaurant.name;
+      }
+      if (data.phone !== undefined) {
+        modificationData.phone = data.phone;
+        originalData.phone = restaurant.phone;
+      }
+      if (data.description !== undefined) {
+        modificationData.description = data.description;
+        originalData.description = restaurant.description;
+      }
+      if (data.address !== undefined) {
+        modificationData.address = data.address;
+        originalData.address = {
+          street: restaurant.address,
+          buildingNo: restaurant.buildingNo,
+          floor: restaurant.floor,
+          suite: restaurant.suite,
+          city: restaurant.city,
+          state: restaurant.state,
+          zipCode: restaurant.zipCode,
+          country: restaurant.country,
+        };
+      }
+      if (data.operatingHours !== undefined) {
+        modificationData.operatingHours = data.operatingHours;
+      }
+
+      const pendingRequest = await prisma.$transaction(async (tx) => {
+        if (Object.keys(directUpdate).length > 0) {
+          await tx.restaurant.update({
+            where: { id: restaurant.id },
+            data: directUpdate,
+          });
+        }
+
+        const existingRequest = await tx.modificationRequest.findFirst({
+          where: {
+            restaurantId: restaurant.id,
+            type: 'INFO_UPDATE',
+            status: { in: ['PENDING', 'CHANGES_REQUESTED'] },
+          },
+        });
+
+        if (existingRequest) {
+          const mergedData = {
+            ...((existingRequest.data as Record<string, unknown>) || {}),
+            ...modificationData,
+          };
+          return tx.modificationRequest.update({
+            where: { id: existingRequest.id },
+            data: {
+              data: mergedData as Prisma.InputJsonValue,
+              status: 'PENDING',
+              adminNote:
+                existingRequest.status === 'CHANGES_REQUESTED' ? null : existingRequest.adminNote,
+            },
+          });
+        }
+
+        return tx.modificationRequest.create({
+          data: {
+            restaurantId: restaurant.id,
+            type: 'INFO_UPDATE',
+            data: modificationData as Prisma.InputJsonValue,
+            originalData: originalData as Prisma.InputJsonValue,
+            targetCity: data.address?.city || restaurant.city,
+            status: 'PENDING',
+          },
+        });
+      });
+
+      return NextResponse.json({
+        success: true,
+        pendingApproval: true,
+        message: 'Changes submitted for Admin Approval',
+        modificationId: pendingRequest.id,
+      });
+    }
+
     const updatedRestaurant = await prisma.restaurant.update({
       where: { id: restaurant.id },
-      data: {
-        ...(validated.data.isRescueActive !== undefined && { isRescueActive: validated.data.isRescueActive }),
-        ...(validated.data.enabledCategories && { enabledCategories: validated.data.enabledCategories }),
-        coverImage: validated.data.coverImage || null,
-        themeColor: validated.data.themeColor || null,
-      },
-      include: {
-        menuItems: true,
-        operatingHours: true,
-      },
+      data: directUpdate,
+      include: { menuItems: true, operatingHours: true },
     });
 
-    return NextResponse.json({ restaurant: updatedRestaurant });
+    revalidateTag('homepage', 'default');
+    revalidateTag('restaurants', 'default');
+    revalidateTag('restaurant-menu', 'default');
 
+    return NextResponse.json({ success: true, restaurant: updatedRestaurant });
   } catch (error) {
-    console.error('Update restaurant error details:', error);
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: 'Failed to update restaurant', details: errorMessage }, { status: 500 });
+    console.error('[Restaurant PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to update restaurant' }, { status: 500 });
   }
 }
 
-// POST - Create new restaurant (for setup)
+const createRestaurantSchema = z.object({
+  name: z.string().trim().min(2, 'Restaurant name must be at least 2 characters').max(120),
+  description: z.string().trim().max(1000).default(''),
+  phone: z.string().trim().max(30).optional(),
+  address: z.string().trim().min(2).default('Merkez Mah. Ana Cadde'),
+  city: z.string().trim().min(2).default('Karabük'),
+  state: z.string().trim().default('Karabük'),
+  zipCode: z.string().trim().default('78000'),
+  country: z.string().trim().default('Turkey'),
+  latitude: z.coerce.number().min(-90).max(90).default(41.2061),
+  longitude: z.coerce.number().min(-180).max(180).default(32.6204),
+  cuisineTypes: z.array(z.string()).optional(),
+  deliveryFee: z.coerce.number().min(0).default(15),
+  minimumOrderAmount: z.coerce.number().min(0).default(80),
+  estimatedPrepTime: z.coerce.number().int().min(10).max(120).default(30),
+  imageUrl: z.string().optional().nullable(),
+  coverImage: z.string().optional().nullable(),
+});
+
+function slugify(name: string): string {
+  const base = name
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${base || 'restaurant'}-${Date.now().toString(36).slice(-5)}`;
+}
+
+const DEFAULT_DAYS: DayOfWeek[] = [
+  'MONDAY',
+  'TUESDAY',
+  'WEDNESDAY',
+  'THURSDAY',
+  'FRIDAY',
+  'SATURDAY',
+  'SUNDAY',
+];
+
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
-
-    // Check if user is a restaurant owner
     if (session.user.role !== 'RESTAURANT_OWNER' && session.user.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Not authorized to create restaurants' }, { status: 403 });
     }
 
-    // Check if user already has a restaurant
-    const existing = await prisma.restaurant.findFirst({
-      where: { ownerId: session.user.id },
-    });
-
-    if (existing) {
-      return NextResponse.json({ error: 'Restaurant already exists' }, { status: 409 });
+    const body = await request.json();
+    const parsed = createRestaurantSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid restaurant details' },
+        { status: 400 }
+      );
     }
 
-    const body = await request.json();
+    const d = parsed.data;
+    const cuisines = (d.cuisineTypes ?? ['TURKISH'])
+      .map((c) => normalizeCuisineType(c))
+      .filter((c): c is CuisineType => Boolean(c));
 
-    // Create restaurant
     const restaurant = await prisma.restaurant.create({
       data: {
-        name: body.name || 'My Restaurant',
-        slug: `restaurant-${session.user.id}`,
-        description: body.description || '',
         ownerId: session.user.id,
-        // Default location data (required by schema)
-        address: '123 Main St',
-        city: 'New York',
-        state: 'NY',
-        zipCode: '10001',
-        country: 'USA',
-        latitude: 40.7128,
-        longitude: -74.0060,
-        isRescueActive: false,
-        rating: 0,
-        reviewCount: 0,
+        name: d.name,
+        slug: slugify(d.name),
+        description: d.description,
+        phone: d.phone || null,
+        address: d.address,
+        city: d.city,
+        state: d.state || d.city,
+        zipCode: d.zipCode,
+        country: d.country,
+        latitude: d.latitude,
+        longitude: d.longitude,
+        cuisineTypes: cuisines.length > 0 ? cuisines : [CuisineType.TURKISH],
+        enabledCategories: ['Main Course', 'Starters', 'Drinks', 'Desserts'],
+        deliveryFee: d.deliveryFee,
+        minimumOrderAmount: d.minimumOrderAmount,
+        estimatedPrepTime: d.estimatedPrepTime,
+        imageUrl: d.imageUrl || null,
+        coverImage: d.coverImage || null,
+        isActive: true,
+        isApproved: false,
+        isVerified: false,
+        operatingHours: {
+          create: DEFAULT_DAYS.map((dayOfWeek) => ({
+            dayOfWeek,
+            openTime: '09:00',
+            closeTime: '23:00',
+            isClosed: false,
+            rescueStartTime: '21:00',
+            rescueEndTime: '02:00',
+          })),
+        },
       },
+      include: { operatingHours: true },
     });
 
-    return NextResponse.json({ restaurant }, { status: 201 });
-
+    return NextResponse.json({ success: true, restaurant }, { status: 201 });
   } catch (error) {
-    console.error('Create restaurant error:', error);
+    console.error('[Restaurant POST] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to create restaurant' }, { status: 500 });
   }
 }

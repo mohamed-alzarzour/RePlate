@@ -81,7 +81,7 @@ export function ReviewsSection({
   const checkCanReview = async () => {
     try {
       // Check if user has delivered orders from this restaurant
-      const res = await fetch(`/api/orders?restaurantId=${restaurantId}&status=DELIVERED`);
+      const res = await fetch(`/api/user/orders?restaurantId=${restaurantId}&status=DELIVERED`);
       const data = await res.json();
       setCanReview(data.orders?.length > 0);
     } catch (err) {

@@ -1,127 +1,212 @@
-// Search API with advanced filters
+// Search API with safe Zod parsing, geo distance, dietary/cuisine filters, and sorting
 import { NextRequest, NextResponse } from 'next/server';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { z } from 'zod';
-
-const searchParamsSchema = z.object({
-  q: z.string().optional(),
-  minPrice: z.coerce.number().min(0).optional(),
-  maxPrice: z.coerce.number().min(0).optional(),
-  priceLevel: z.coerce.number().min(1).max(3).optional(), // 1=$, 2=$$, 3=$$$
-  rating: z.coerce.number().min(0).max(5).optional(),
-  deliveryTime: z.coerce.number().min(0).optional(), // max minutes
-  cuisineType: z.string().optional(),
-  dietary: z.string().optional(), // comma-separated: Halal,Vegan,Gluten-Free
-  page: z.coerce.number().min(1).default(1),
-  limit: z.coerce.number().min(1).max(50).default(20),
-});
+import {
+  calculateDistanceKm,
+  isRestaurantOpenNow,
+  mapPriceRangeToLevel,
+  parseSearchQuery,
+} from '@/lib/search-params';
 
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    
-    // Parse and validate query params
-    const params = searchParamsSchema.safeParse({
-      q: searchParams.get('q'),
-      minPrice: searchParams.get('minPrice'),
-      maxPrice: searchParams.get('maxPrice'),
-      priceLevel: searchParams.get('priceLevel'),
-      rating: searchParams.get('rating'),
-      deliveryTime: searchParams.get('deliveryTime'),
-      cuisineType: searchParams.get('cuisineType'),
-      dietary: searchParams.get('dietary'),
-      page: searchParams.get('page'),
-      limit: searchParams.get('limit'),
-    });
+    const parsed = parseSearchQuery(searchParams);
 
-    if (!params.success) {
-      return NextResponse.json({ error: 'Invalid parameters' }, { status: 400 });
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Invalid search parameters', details: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
     }
 
-    const { q, minPrice, maxPrice, priceLevel, rating, deliveryTime, cuisineType, dietary, page, limit } = params.data;
-    const skip = (page - 1) * limit;
-    const dietaryList = dietary ? dietary.split(',').map(d => d.trim()) : [];
+    const {
+      q,
+      minPrice,
+      maxPrice,
+      priceLevel,
+      minRating,
+      maxDeliveryTime,
+      freeDelivery,
+      cuisineType,
+      dietary,
+      city,
+      lat,
+      lng,
+      radiusKm,
+      sortBy,
+      page,
+      limit,
+    } = parsed.data;
 
-    // Build restaurant WHERE clause
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const restaurantWhere: any = {
+    const restaurantWhere: Prisma.RestaurantWhereInput = {
       isActive: true,
       isApproved: true,
     };
 
-    // Text search on name/description
     if (q) {
       restaurantWhere.OR = [
         { name: { contains: q, mode: 'insensitive' } },
         { description: { contains: q, mode: 'insensitive' } },
+        {
+          menuItems: {
+            some: {
+              isAvailable: true,
+              isVisible: true,
+              approvalStatus: 'APPROVED',
+              OR: [
+                { name: { contains: q, mode: 'insensitive' } },
+                { description: { contains: q, mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
       ];
     }
 
-    // Rating filter
-    if (rating) {
-      restaurantWhere.rating = { gte: rating };
+    if (city) {
+      restaurantWhere.city = { equals: city, mode: 'insensitive' };
     }
 
-    // Delivery time filter
-    if (deliveryTime) {
-      restaurantWhere.estimatedPrepTime = { lte: deliveryTime };
+    if (minRating !== undefined) {
+      restaurantWhere.rating = { gte: minRating };
     }
 
-    // Cuisine type filter
+    if (maxDeliveryTime !== undefined) {
+      restaurantWhere.estimatedPrepTime = { lte: maxDeliveryTime };
+    }
+
+    if (freeDelivery) {
+      restaurantWhere.deliveryFee = { lte: 0 };
+    }
+
     if (cuisineType) {
       restaurantWhere.cuisineTypes = { has: cuisineType };
     }
 
-    // Price level filter (maps to minimum order threshold)
-    if (priceLevel) {
-      switch (priceLevel) {
-        case 1: // $ - Under 30
-          restaurantWhere.minimumOrderAmount = { lte: 30 };
-          break;
-        case 2: // $$ - 30-60
-          restaurantWhere.minimumOrderAmount = { gte: 30, lte: 60 };
-          break;
-        case 3: // $$$ - Over 60
-          restaurantWhere.minimumOrderAmount = { gte: 60 };
-          break;
-      }
-    }
-
-    // Dietary filters (searches cuisine types for now)
-    if (dietaryList.length > 0) {
-      restaurantWhere.cuisineTypes = {
-        hasSome: dietaryList.map(d => d.toUpperCase()),
+    if (dietary) {
+      restaurantWhere.menuItems = {
+        some: {
+          isAvailable: true,
+          isVisible: true,
+          approvalStatus: 'APPROVED',
+          dietaryTags: { has: dietary },
+        },
       };
     }
 
-    // Fetch restaurants
-    const [restaurants, totalRestaurants] = await Promise.all([
-      prisma.restaurant.findMany({
-        where: restaurantWhere,
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-          description: true,
-          imageUrl: true,
-          rating: true,
-          reviewCount: true,
-          cuisineTypes: true,
-          estimatedPrepTime: true,
-          deliveryFee: true,
-          minimumOrderAmount: true,
+    const now = new Date();
+    const rawRestaurants = await prisma.restaurant.findMany({
+      where: restaurantWhere,
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        description: true,
+        imageUrl: true,
+        city: true,
+        latitude: true,
+        longitude: true,
+        deliveryRadius: true,
+        priceRange: true,
+        rating: true,
+        reviewCount: true,
+        cuisineTypes: true,
+        estimatedPrepTime: true,
+        deliveryFee: true,
+        minimumOrderAmount: true,
+        isRescueActive: true,
+        operatingHours: {
+          select: { dayOfWeek: true, openTime: true, closeTime: true, isClosed: true },
         },
-        orderBy: { rating: 'desc' },
-        skip,
-        take: limit,
-      }),
-      prisma.restaurant.count({ where: restaurantWhere }),
-    ]);
+        nightlyRescueItems: {
+          where: {
+            status: 'ACTIVE',
+            listingEndTime: { gt: now },
+          },
+          select: { id: true, quantityAvailable: true, quantityClaimed: true },
+        },
+      },
+      orderBy: { rating: 'desc' },
+      take: 200,
+    });
 
-    // Build menu item WHERE clause for price filters
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const menuItemWhere: any = {
+    const hasUserCoords = lat !== undefined && lng !== undefined && (lat !== 0 || lng !== 0);
+
+    let enriched = rawRestaurants.map((r) => {
+      const level = mapPriceRangeToLevel(r.priceRange);
+      const distance = hasUserCoords
+        ? calculateDistanceKm(lat!, lng!, r.latitude, r.longitude)
+        : undefined;
+      const hasActiveRescue = r.nightlyRescueItems.some(
+        (item) => item.quantityAvailable - item.quantityClaimed > 0
+      );
+
+      return {
+        id: r.id,
+        name: r.name,
+        slug: r.slug,
+        description: r.description,
+        imageUrl: r.imageUrl || '/images/placeholder-restaurant.svg',
+        city: r.city,
+        rating: r.rating,
+        reviewCount: r.reviewCount,
+        deliveryTimeMin: r.estimatedPrepTime || 30,
+        deliveryTimeMax: (r.estimatedPrepTime || 30) + 15,
+        deliveryFee: r.deliveryFee || 0,
+        minimumOrder: r.minimumOrderAmount || 0,
+        minimumOrderAmount: r.minimumOrderAmount || 0,
+        estimatedPrepTime: r.estimatedPrepTime || 30,
+        cuisineTypes: r.cuisineTypes as string[],
+        priceRange: r.priceRange || '₺₺',
+        priceLevel: level,
+        distance,
+        deliveryRadius: r.deliveryRadius,
+        isOpen: isRestaurantOpenNow(r.operatingHours, now),
+        hasRescueDeals: r.isRescueActive || hasActiveRescue,
+      };
+    });
+
+    if (priceLevel !== undefined) {
+      enriched = enriched.filter((r) => r.priceLevel === priceLevel);
+    }
+
+    if (hasUserCoords) {
+      enriched = enriched.filter((r) => {
+        if (r.distance === undefined) return true;
+        const maxDist = radiusKm ?? r.deliveryRadius;
+        return r.distance <= maxDist;
+      });
+    }
+
+    // Sort results
+    enriched.sort((a, b) => {
+      switch (sortBy) {
+        case 'deliveryTime':
+          return a.deliveryTimeMin - b.deliveryTimeMin;
+        case 'deliveryFee':
+          return a.deliveryFee - b.deliveryFee;
+        case 'price':
+          return a.priceLevel - b.priceLevel;
+        case 'distance':
+          return (a.distance ?? 9999) - (b.distance ?? 9999);
+        case 'rating':
+        case 'recommended':
+        default:
+          return b.rating - a.rating || b.reviewCount - a.reviewCount;
+      }
+    });
+
+    const totalRestaurants = enriched.length;
+    const skip = (page - 1) * limit;
+    const pagedRestaurants = enriched.slice(skip, skip + limit);
+
+    // Search approved & visible menu items when query or price range is provided
+    const menuItemWhere: Prisma.MenuItemWhereInput = {
       isAvailable: true,
+      isVisible: true,
+      approvalStatus: 'APPROVED',
       restaurant: { isActive: true, isApproved: true },
     };
 
@@ -131,61 +216,62 @@ export async function GET(request: NextRequest) {
         { description: { contains: q, mode: 'insensitive' } },
       ];
     }
-
-    if (minPrice !== undefined) {
-      menuItemWhere.price = { ...menuItemWhere.price, gte: minPrice };
+    if (dietary) {
+      menuItemWhere.dietaryTags = { has: dietary };
+    }
+    if (minPrice !== undefined || maxPrice !== undefined) {
+      menuItemWhere.price = {
+        ...(minPrice !== undefined && { gte: minPrice }),
+        ...(maxPrice !== undefined && { lte: maxPrice }),
+      };
     }
 
-    if (maxPrice !== undefined) {
-      menuItemWhere.price = { ...menuItemWhere.price, lte: maxPrice };
-    }
-
-    // Fetch menu items (only if price filter or searching items)
-    const menuItems = (minPrice !== undefined || maxPrice !== undefined || q) 
-      ? await prisma.menuItem.findMany({
-          where: menuItemWhere,
-          select: {
-            id: true,
-            name: true,
-            description: true,
-            price: true,
-            imageUrl: true,
-            restaurant: {
-              select: {
-                id: true,
-                name: true,
-                slug: true,
+    const menuItems =
+      minPrice !== undefined || maxPrice !== undefined || q || dietary
+        ? await prisma.menuItem.findMany({
+            where: menuItemWhere,
+            select: {
+              id: true,
+              name: true,
+              description: true,
+              price: true,
+              imageUrl: true,
+              dietaryTags: true,
+              restaurant: {
+                select: { id: true, name: true, slug: true },
               },
             },
-          },
-          orderBy: { price: 'asc' },
-          take: 10,
-        })
-      : [];
+            orderBy: { price: 'asc' },
+            take: 10,
+          })
+        : [];
 
     return NextResponse.json({
-      restaurants,
+      success: true,
+      restaurants: pagedRestaurants,
       menuItems,
       pagination: {
         page,
         limit,
         total: totalRestaurants,
-        totalPages: Math.ceil(totalRestaurants / limit),
+        totalPages: Math.max(1, Math.ceil(totalRestaurants / limit)),
       },
       filters: {
         q,
         minPrice,
         maxPrice,
         priceLevel,
-        rating,
-        deliveryTime,
+        minRating,
+        maxDeliveryTime,
+        freeDelivery,
         cuisineType,
-        dietary: dietaryList,
+        dietary,
+        city,
+        sortBy,
       },
     });
-
   } catch (error) {
-    console.error('Search error:', error);
+    console.error('[Search GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Search failed' }, { status: 500 });
   }
 }

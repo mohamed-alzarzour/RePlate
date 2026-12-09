@@ -1,126 +1,98 @@
+import 'server-only';
 import { unstable_cache } from 'next/cache';
 import { prisma } from '@/infrastructure/database/prisma/client';
 
-// Cache tags
 export const CACHE_TAGS = {
-  HOMEPAGE: 'homepage-data',
+  HOMEPAGE: 'homepage',
+  RESTAURANTS: 'restaurants',
+  RESTAURANT_MENU: 'restaurant-menu',
   RESTAURANT: (slug: string) => `restaurant-${slug}`,
-  RESTAURANT_MENU: (slug: string) => `restaurant-menu-${slug}`,
 };
 
-// Cached Homepage Data
 export const getHomepageData = unstable_cache(
   async () => {
-    // Fetch popular restaurants (high rating + review count)
-    const popularRestaurants = await prisma.restaurant.findMany({
-      where: { isActive: true, isApproved: true, isVerified: true },
-      orderBy: [
-        { rating: 'desc' },
-        { reviewCount: 'desc' },
-      ],
-      take: 4,
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        imageUrl: true,
-        rating: true,
-        reviewCount: true,
-        cuisineTypes: true,
-        deliveryFee: true,
-        minimumOrderAmount: true,
-        estimatedPrepTime: true,
-        deliveryRadius: true,
-        isRescueActive: true,
-        operatingHours: true,
-        nightlyRescueItems: {
-          where: { 
-            status: 'ACTIVE',
-            quantityAvailable: { gt: 0 }
-          },
-          select: { id: true }
-        }
+    const now = new Date();
+    const baseSelect = {
+      id: true,
+      name: true,
+      slug: true,
+      city: true,
+      imageUrl: true,
+      priceRange: true,
+      rating: true,
+      reviewCount: true,
+      cuisineTypes: true,
+      deliveryFee: true,
+      minimumOrderAmount: true,
+      estimatedPrepTime: true,
+      deliveryRadius: true,
+      isRescueActive: true,
+      operatingHours: true,
+      nightlyRescueItems: {
+        where: {
+          status: 'ACTIVE' as const,
+          listingEndTime: { gt: now },
+        },
+        select: { id: true, quantityAvailable: true, quantityClaimed: true },
       },
-    });
+    };
 
-    // Fetch new restaurants
-    const newRestaurants = await prisma.restaurant.findMany({
-      where: { isActive: true, isApproved: true, isVerified: true },
-      orderBy: { createdAt: 'desc' },
-      take: 4,
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        imageUrl: true,
-        rating: true,
-        reviewCount: true,
-        cuisineTypes: true,
-        deliveryFee: true,
-        minimumOrderAmount: true,
-        estimatedPrepTime: true,
-        isRescueActive: true,
-        operatingHours: true,
-        nightlyRescueItems: {
-          where: { 
-            status: 'ACTIVE',
-            quantityAvailable: { gt: 0 }
-          },
-          select: { id: true }
-        }
-      },
-    });
+    const [popularRestaurants, newRestaurants] = await Promise.all([
+      prisma.restaurant.findMany({
+        where: { isActive: true, isApproved: true },
+        orderBy: [{ rating: 'desc' }, { reviewCount: 'desc' }],
+        take: 4,
+        select: baseSelect,
+      }),
+      prisma.restaurant.findMany({
+        where: { isActive: true, isApproved: true },
+        orderBy: { createdAt: 'desc' },
+        take: 4,
+        select: baseSelect,
+      }),
+    ]);
 
     return { popularRestaurants, newRestaurants };
   },
-  ['homepage-data'],
+  ['homepage-data-v2'],
   {
-    revalidate: 3600, // 1 hour
-    tags: [CACHE_TAGS.HOMEPAGE],
+    revalidate: 300, // 5 minutes (fresher rescue indicators)
+    tags: [CACHE_TAGS.HOMEPAGE, CACHE_TAGS.RESTAURANTS],
   }
 );
 
-// Helper: Group menu items by their category string field
-function groupMenuItemsByCategory(items: Array<{
-  id: string;
-  name: string;
-  description: string;
-  price: number;
-  imageUrl: string | null;
-  category: string;
-  isAvailable: boolean;
-  isPopular: boolean;
-  isFeatured: boolean;
-  allergens: string[];
-  dietaryTags: string[];
-  calories: number | null;
-}>) {
-  const grouped: Record<string, typeof items> = {};
+function groupMenuItemsByCategory<
+  T extends {
+    category: string;
+  },
+>(items: T[]) {
+  const grouped: Record<string, T[]> = {};
   for (const item of items) {
     const cat = item.category || 'Other';
     if (!grouped[cat]) grouped[cat] = [];
     grouped[cat].push(item);
   }
-  return Object.entries(grouped).map(([name, items]) => ({
+  return Object.entries(grouped).map(([name, groupItems]) => ({
     name,
-    items,
+    items: groupItems,
   }));
 }
 
-// Cached Restaurant Data (by slug or ID)
 export const getRestaurantBySlug = unstable_cache(
   async (slug: string) => {
+    const now = new Date();
     const restaurant = await prisma.restaurant.findFirst({
-      where: { 
-        OR: [
-          { slug: slug },
-          { id: slug }
-        ],
-        isActive: true 
+      where: {
+        OR: [{ slug }, { id: slug }],
+        isActive: true,
+        isApproved: true,
       },
       include: {
         menuItems: {
-          where: { isAvailable: true, isVisible: true },
+          where: {
+            isVisible: true,
+            approvalStatus: 'APPROVED',
+          },
           select: {
             id: true,
             name: true,
@@ -134,26 +106,35 @@ export const getRestaurantBySlug = unstable_cache(
             allergens: true,
             dietaryTags: true,
             calories: true,
+            prepTime: true,
+            maxDailyQuantity: true,
+            soldCount: true,
+            itemOptions: {
+              include: {
+                choices: true,
+              },
+            },
           },
-          orderBy: { isFeatured: 'desc' },
+          orderBy: [{ isPopular: 'desc' }, { isFeatured: 'desc' }],
         },
         reviews: {
+          where: { isVisible: true },
           take: 5,
           orderBy: { createdAt: 'desc' },
           include: {
-            user: {
-              select: { name: true, avatar: true },
-            },
+            user: { select: { name: true, avatar: true } },
+            response: true,
           },
         },
         nightlyRescueItems: {
           where: {
             status: 'ACTIVE',
-            quantityAvailable: { gt: 0 },
+            listingEndTime: { gt: now },
           },
           include: {
             menuItem: {
               select: {
+                id: true,
                 name: true,
                 description: true,
                 price: true,
@@ -162,23 +143,33 @@ export const getRestaurantBySlug = unstable_cache(
             },
           },
         },
+        offers: {
+          where: {
+            isActive: true,
+            startDate: { lte: now },
+            endDate: { gte: now },
+          },
+        },
         operatingHours: true,
       },
     });
 
     if (!restaurant) return null;
 
-    // Group menu items by category string for the UI
+    const availableRescueItems = restaurant.nightlyRescueItems.filter(
+      (item) => item.quantityAvailable - item.quantityClaimed > 0
+    );
     const categories = groupMenuItemsByCategory(restaurant.menuItems);
 
     return {
       ...restaurant,
+      nightlyRescueItems: availableRescueItems,
       categories,
     };
   },
-  ['restaurant-data'],
+  ['restaurant-data-v2'],
   {
-    revalidate: 600, // 10 minutes
-    tags: ['restaurant-menu'],
+    revalidate: 120, // 2 minutes
+    tags: [CACHE_TAGS.RESTAURANT_MENU, CACHE_TAGS.RESTAURANTS],
   }
 );

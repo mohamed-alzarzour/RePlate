@@ -1,82 +1,103 @@
-// API Route: Get restaurant by ID or slug
+// API Route: Get public approved restaurant by ID or slug
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/infrastructure/database/prisma/client';
 
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await params;
+    const now = new Date();
 
-    // Try to find by ID first, then by slug
-    let restaurant = await prisma.restaurant.findUnique({
-      where: { id },
-      include: {
+    const restaurant = await prisma.restaurant.findFirst({
+      where: {
+        OR: [{ id }, { slug: id }],
+        isActive: true,
+        isApproved: true,
+      },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        description: true,
+        address: true,
+        city: true,
+        state: true,
+        zipCode: true,
+        country: true,
+        latitude: true,
+        longitude: true,
+        cuisineTypes: true,
+        phone: true,
+        website: true,
+        priceRange: true,
+        paymentMethods: true,
+        amenities: true,
+        imageUrl: true,
+        bannerUrl: true,
+        coverImage: true,
+        themeColor: true,
+        rating: true,
+        reviewCount: true,
+        sustainabilityScore: true,
+        isRescueActive: true,
+        minimumOrderAmount: true,
+        deliveryFee: true,
+        estimatedPrepTime: true,
+        deliveryRadius: true,
         menuItems: {
-          where: { isAvailable: true },
-          orderBy: { category: 'asc' },
+          where: {
+            isAvailable: true,
+            isVisible: true,
+            approvalStatus: 'APPROVED',
+          },
+          include: {
+            itemOptions: {
+              include: { choices: true },
+            },
+          },
+          orderBy: [{ isPopular: 'desc' }, { category: 'asc' }],
         },
         nightlyRescueItems: {
           where: {
             status: 'ACTIVE',
-            quantityAvailable: { gt: 0 },
+            listingEndTime: { gt: now },
           },
           include: {
-            menuItem: true,
+            menuItem: {
+              select: { id: true, name: true, description: true, price: true, imageUrl: true },
+            },
+          },
+        },
+        offers: {
+          where: {
+            isActive: true,
+            startDate: { lte: now },
+            endDate: { gte: now },
           },
         },
         operatingHours: true,
-        owner: {
-          select: {
-            name: true,
-          },
-        },
+        owner: { select: { name: true } },
       },
     });
 
-    // If not found by ID, try by slug
     if (!restaurant) {
-      restaurant = await prisma.restaurant.findFirst({
-        where: { slug: id },
-        include: {
-          menuItems: {
-            where: { isAvailable: true },
-            orderBy: { category: 'asc' },
-          },
-          nightlyRescueItems: {
-            where: {
-              status: 'ACTIVE',
-              quantityAvailable: { gt: 0 },
-            },
-            include: {
-              menuItem: true,
-            },
-          },
-          operatingHours: true,
-          owner: {
-            select: {
-              name: true,
-            },
-          },
-        },
-      });
+      return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 });
     }
 
-    if (!restaurant) {
-      return NextResponse.json(
-        { error: 'Restaurant not found' },
-        { status: 404 }
-      );
-    }
-
-    return NextResponse.json({ restaurant });
-
-  } catch (error) {
-    console.error('Get restaurant by ID error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch restaurant' },
-      { status: 500 }
+    const availableRescueItems = restaurant.nightlyRescueItems.filter(
+      (item) => item.quantityAvailable - item.quantityClaimed > 0
     );
+
+    return NextResponse.json({
+      restaurant: {
+        ...restaurant,
+        nightlyRescueItems: availableRescueItems,
+      },
+    });
+  } catch (error) {
+    console.error('[RestaurantById GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch restaurant' }, { status: 500 });
   }
 }

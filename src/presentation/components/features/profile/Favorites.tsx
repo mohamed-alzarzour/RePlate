@@ -133,7 +133,7 @@ export function Favorites() {
   const [sortBy, setSortBy] = useState<'recent' | 'rating' | 'name'>('recent');
 
   useEffect(() => {
-    fetch('/api/user/favorites')
+    fetch('/api/favorites')
       .then(res => res.json())
       .then(data => {
         if (data.success) {
@@ -162,7 +162,7 @@ export function Favorites() {
 
   const handleRemove = async (id: string) => {
     try {
-      await fetch(`/api/user/favorites?restaurantId=${id}`, { method: 'DELETE' });
+      await fetch(`/api/favorites?restaurantId=${id}`, { method: 'DELETE' });
       setFavorites(prev => prev.filter(f => f.id !== id));
     } catch (error) {
       console.error('Failed to remove favorite', error);

@@ -1,69 +1,64 @@
-// API Route: Support Conversations - Create and manage support chats
-// Consolidated to use SupportTicket + TicketMessage (SupportConversation model removed)
+// API Route: Support Conversations (backed by SupportTicket + TicketMessage)
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma, TicketStatus } from '@prisma/client';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { z } from 'zod';
+import { requireAdmin, buildScopedTicketWhere } from '@/lib/admin-auth';
+import { andWhere } from '@/lib/admin-jurisdiction';
+
+const VALID_STATUSES = new Set<string>(Object.values(TicketStatus));
 
 const createConversationSchema = z.object({
   issueType: z.enum(['ACCOUNT', 'ORDER', 'PAYMENT', 'COUPON', 'OTHER']),
-  subject: z.string().min(1).max(200).optional(),
-  initialMessage: z.string().min(1, 'Please describe your issue').max(2000),
-  userId: z.string().optional(), // For admin starting chat with user
+  subject: z.string().trim().min(1).max(200).optional(),
+  initialMessage: z.string().trim().min(1, 'Please describe your issue').max(2000),
+  orderId: z.string().trim().optional(),
+  userId: z.string().trim().optional(),
 });
 
-// GET - List support tickets (replaces old conversation listing)
 export async function GET(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const { searchParams } = new URL(request.url);
-    const status = searchParams.get('status') || 'OPEN';
-    const isAdmin = session.user.role === 'ADMIN';
+    const rawStatus = searchParams.get('status') || 'OPEN';
+    const statusFilter: Prisma.SupportTicketWhereInput =
+      rawStatus !== 'ALL' && VALID_STATUSES.has(rawStatus)
+        ? { status: rawStatus as TicketStatus }
+        : {};
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const where: any = {};
-    
-    if (isAdmin) {
-      if (status !== 'ALL') {
-        where.status = status;
+    let where: Prisma.SupportTicketWhereInput = andWhere<Prisma.SupportTicketWhereInput>(
+      statusFilter,
+      { userId: session.user.id }
+    );
+
+    if (session.user.role === 'ADMIN') {
+      const authRes = await requireAdmin();
+      if (!authRes.ok) {
+        return NextResponse.json({ error: authRes.error }, { status: authRes.status });
       }
-    } else {
-      where.userId = session.user.id;
-      if (status !== 'ALL') {
-        where.status = status;
-      }
+      where = andWhere<Prisma.SupportTicketWhereInput>(
+        statusFilter,
+        buildScopedTicketWhere(authRes.ctx)
+      );
     }
 
     const tickets = await prisma.supportTicket.findMany({
       where,
       include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            avatar: true,
-          },
-        },
-        messages: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-        },
-        _count: {
-          select: { messages: true },
-        },
+        user: { select: { id: true, name: true, email: true, avatar: true } },
+        messages: { orderBy: { createdAt: 'desc' }, take: 1 },
+        _count: { select: { messages: true } },
       },
       orderBy: { updatedAt: 'desc' },
       take: 50,
     });
 
-    // Map to conversation-like format for backward compatibility
-    const conversations = tickets.map(t => ({
+    const conversations = tickets.map((t) => ({
       id: t.id,
       subject: t.subject,
       status: t.status,
@@ -76,28 +71,21 @@ export async function GET(request: NextRequest) {
     }));
 
     return NextResponse.json({ conversations });
-
   } catch (error) {
-    console.error('Fetch conversations error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch conversations' },
-      { status: 500 }
-    );
+    console.error('[SupportConversations GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch conversations' }, { status: 500 });
   }
 }
 
-// POST - Create new support ticket with initial message
 export async function POST(request: NextRequest) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await request.json();
     const validated = createConversationSchema.safeParse(body);
-
     if (!validated.success) {
       return NextResponse.json(
         { error: validated.error.issues[0]?.message || 'Invalid input' },
@@ -105,16 +93,37 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { issueType, subject, initialMessage, userId } = validated.data;
+    const { issueType, subject, initialMessage, orderId, userId } = validated.data;
     const isAdmin = session.user.role === 'ADMIN';
+    let ticketUserId = session.user.id;
 
-    // Determine the user for this ticket
-    const ticketUserId = isAdmin && userId ? userId : session.user.id;
+    if (isAdmin && userId) {
+      const targetUser = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true },
+      });
+      if (!targetUser) {
+        return NextResponse.json({ error: 'Target user not found' }, { status: 404 });
+      }
+      ticketUserId = targetUser.id;
+    }
 
-    // Determine region from user's address or related order
+    let verifiedOrderId: string | undefined;
+    if (orderId) {
+      const order = await prisma.order.findFirst({
+        where: { id: orderId, customerId: ticketUserId },
+        select: { id: true },
+      });
+      if (!order) {
+        return NextResponse.json({ error: 'Order not found on account' }, { status: 400 });
+      }
+      verifiedOrderId = order.id;
+    }
+
     let region: string | null = null;
     const userAddress = await prisma.address.findFirst({
-      where: { userId: ticketUserId },
+      where: { userId: ticketUserId, isActive: true },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
       select: { city: true },
     });
     if (userAddress) {
@@ -124,18 +133,16 @@ export async function POST(request: NextRequest) {
         where: { ownerId: ticketUserId },
         select: { city: true },
       });
-      if (userRestaurant) {
-        region = userRestaurant.city;
-      }
+      if (userRestaurant) region = userRestaurant.city;
     }
 
-    // Create support ticket with initial message
     const ticket = await prisma.supportTicket.create({
       data: {
         userId: ticketUserId,
         subject: subject || `${issueType} Issue`,
         status: 'OPEN',
         priority: 'MEDIUM',
+        orderId: verifiedOrderId,
         region,
         messages: {
           create: {
@@ -146,26 +153,13 @@ export async function POST(request: NextRequest) {
         },
       },
       include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
-        },
+        user: { select: { id: true, name: true, email: true } },
       },
     });
 
-    return NextResponse.json({ 
-      success: true, 
-      ticket,
-    }, { status: 201 });
-
+    return NextResponse.json({ success: true, ticket }, { status: 201 });
   } catch (error) {
-    console.error('Create conversation error:', error);
-    return NextResponse.json(
-      { error: 'Failed to create conversation' },
-      { status: 500 }
-    );
+    console.error('[SupportConversations POST] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to create conversation' }, { status: 500 });
   }
 }

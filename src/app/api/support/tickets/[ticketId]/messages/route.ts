@@ -1,21 +1,20 @@
 // API Route: Support Messages - Send and receive messages in a ticket
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { z } from 'zod';
+import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
 
 const sendMessageSchema = z.object({
-  content: z.string().min(1, 'Message cannot be empty').max(2000),
+  content: z.string().trim().min(1, 'Message cannot be empty').max(2000),
 });
 
-// GET - Get messages for a ticket
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ ticketId: string }> }
 ) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
@@ -23,31 +22,16 @@ export async function GET(
     const { ticketId } = await params;
     const isAdmin = session.user.role === 'ADMIN';
 
-    // Get ticket with messages
     const ticket = await prisma.supportTicket.findUnique({
       where: { id: ticketId },
       include: {
         messages: {
           orderBy: { createdAt: 'asc' },
           include: {
-            sender: {
-              select: {
-                id: true,
-                name: true,
-                avatar: true,
-                role: true,
-              }
-            }
-          }
-        },
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            avatar: true,
+            sender: { select: { id: true, name: true, avatar: true, role: true } },
           },
         },
+        user: { select: { id: true, name: true, email: true, avatar: true } },
       },
     });
 
@@ -55,9 +39,13 @@ export async function GET(
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
 
-    // Check access: only owner or admin can view
-    if (!isAdmin && ticket.userId !== session.user.id) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    if (isAdmin) {
+      const authRes = await requireAdmin();
+      if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    } else if (ticket.userId !== session.user.id) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     return NextResponse.json({
@@ -69,7 +57,7 @@ export async function GET(
         createdAt: ticket.createdAt,
         user: ticket.user,
       },
-      messages: ticket.messages.map((msg: any) => ({
+      messages: ticket.messages.map((msg) => ({
         id: msg.id,
         content: msg.content,
         isFromAdmin: msg.isFromAdmin,
@@ -77,24 +65,18 @@ export async function GET(
         sender: msg.sender,
       })),
     });
-
   } catch (error) {
-    console.error('Fetch messages error:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch messages' },
-      { status: 500 }
-    );
+    console.error('[SupportMessages GET] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to fetch messages' }, { status: 500 });
   }
 }
 
-// POST - Send a message
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ ticketId: string }> }
 ) {
   try {
     const session = await auth();
-    
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
@@ -104,7 +86,6 @@ export async function POST(
 
     const body = await request.json();
     const validated = sendMessageSchema.safeParse(body);
-
     if (!validated.success) {
       return NextResponse.json(
         { error: validated.error.issues[0]?.message || 'Invalid input' },
@@ -112,54 +93,70 @@ export async function POST(
       );
     }
 
-    // Get ticket to verify access
     const ticket = await prisma.supportTicket.findUnique({
       where: { id: ticketId },
+      select: { id: true, userId: true, region: true, status: true },
     });
 
     if (!ticket) {
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
 
-    // Check access
-    if (!isAdmin && ticket.userId !== session.user.id) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
+    if (isAdmin) {
+      const authRes = await requireAdmin();
+      if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    } else if (ticket.userId !== session.user.id) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    // Create message
-    const message = await prisma.ticketMessage.create({
-      data: {
-        ticketId,
-        senderId: session.user.id,
-        content: validated.data.content,
-        isFromAdmin: isAdmin,
-      },
+    if (ticket.status === 'CLOSED') {
+      return NextResponse.json(
+        { error: 'This ticket is closed and cannot receive new messages' },
+        { status: 400 }
+      );
+    }
+
+    const message = await prisma.$transaction(async (tx) => {
+      const created = await tx.ticketMessage.create({
+        data: {
+          ticketId,
+          senderId: session.user.id,
+          content: validated.data.content,
+          isFromAdmin: isAdmin,
+        },
+        include: {
+          sender: { select: { id: true, name: true, avatar: true, role: true } },
+        },
+      });
+
+      await tx.supportTicket.update({
+        where: { id: ticketId },
+        data: {
+          status: isAdmin ? 'WAITING_CUSTOMER' : 'IN_PROGRESS',
+          updatedAt: new Date(),
+        },
+      });
+
+      return created;
     });
 
-    // Update ticket status
-    await prisma.supportTicket.update({
-      where: { id: ticketId },
-      data: {
-        status: isAdmin ? 'WAITING_CUSTOMER' : 'IN_PROGRESS',
-        updatedAt: new Date(),
-      },
-    });
-
-    return NextResponse.json({
-      success: true,
-      message: {
-        id: message.id,
-        content: message.content,
-        isFromAdmin: message.isFromAdmin,
-        createdAt: message.createdAt.toISOString(),
-      },
-    }, { status: 201 });
-
-  } catch (error) {
-    console.error('Send message error:', error);
     return NextResponse.json(
-      { error: 'Failed to send message' },
-      { status: 500 }
+      {
+        success: true,
+        message: {
+          id: message.id,
+          content: message.content,
+          isFromAdmin: message.isFromAdmin,
+          createdAt: message.createdAt.toISOString(),
+          sender: message.sender,
+        },
+      },
+      { status: 201 }
     );
+  } catch (error) {
+    console.error('[SupportMessages POST] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
   }
 }
