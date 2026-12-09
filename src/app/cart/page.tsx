@@ -36,6 +36,7 @@ import {
   calculateRestaurantOrderTotals,
   validateMinimumOrder,
 } from '@/lib/checkout-calculator';
+import { areCitiesMatching } from '@/lib/city-match';
 
 interface AppliedCoupon {
   code: string;
@@ -200,8 +201,23 @@ function CartPageContent() {
 
     const hasMinOrderFailure = perRestaurant.some((e) => !e.minOrderCheck.valid);
 
-    return { perRestaurant, totals, hasMinOrderFailure };
-  }, [restaurantGroups, activeDiscountAmount, effectiveTip, deliveryType]);
+    const cityMismatchGroups =
+      deliveryType === 'DELIVERY' && selectedAddress?.city
+        ? perRestaurant
+            .map((e) => e.group)
+            .filter(
+              (g) => Boolean(g.restaurantCity) && !areCitiesMatching(selectedAddress.city, g.restaurantCity)
+            )
+        : [];
+
+    return {
+      perRestaurant,
+      totals,
+      hasMinOrderFailure,
+      cityMismatchGroups,
+      hasCityMismatch: cityMismatchGroups.length > 0,
+    };
+  }, [restaurantGroups, activeDiscountAmount, effectiveTip, deliveryType, selectedAddress]);
 
   const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -248,6 +264,14 @@ function CartPageContent() {
 
     if (pricingSummary.hasMinOrderFailure) {
       setCheckoutError('One or more restaurants are below their minimum order amount.');
+      return;
+    }
+
+    if (pricingSummary.hasCityMismatch) {
+      const bad = pricingSummary.cityMismatchGroups[0];
+      setCheckoutError(
+        `You can only order delivery from restaurants in the same city. ${bad.restaurantName} is in ${bad.restaurantCity}, while your delivery address is in ${selectedAddress?.city}.`
+      );
       return;
     }
 
@@ -527,7 +551,14 @@ function CartPageContent() {
                       <Store className="w-5 h-5 text-green-600" />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <h2 className="font-bold text-gray-900 truncate">{group.restaurantName}</h2>
+                      <h2 className="font-bold text-gray-900 truncate">
+                        {group.restaurantName}
+                        {group.restaurantCity && (
+                          <span className="ml-2 px-2 py-0.5 bg-white border border-gray-200 text-gray-600 text-[11px] font-medium rounded-full">
+                            {group.restaurantCity}
+                          </span>
+                        )}
+                      </h2>
                       <p className="text-xs text-gray-500">
                         {deliveryType === 'PICKUP'
                           ? 'Self Pickup (₺0 delivery fee)'
@@ -541,6 +572,37 @@ function CartPageContent() {
                       <p className="font-bold text-gray-900">₺{group.subtotal.toFixed(2)}</p>
                     </div>
                   </div>
+
+                  {/* Same-city delivery warning for mismatched restaurant city */}
+                  {deliveryType === 'DELIVERY' &&
+                    selectedAddress?.city &&
+                    group.restaurantCity &&
+                    !areCitiesMatching(selectedAddress.city, group.restaurantCity) && (
+                      <div className="px-4 py-3 bg-red-50 border-b border-red-200 text-xs text-red-800 flex flex-wrap items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 font-medium">
+                          <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                          Delivery unavailable: <strong>{group.restaurantName}</strong> only
+                          delivers within <strong>{group.restaurantCity}</strong> (your address is
+                          in <strong>{selectedAddress.city}</strong>).
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowAddressModal(true)}
+                            className="px-2.5 py-1 bg-white border border-red-200 rounded-lg font-semibold text-red-700 hover:bg-red-100"
+                          >
+                            Change Address
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeliveryType('PICKUP')}
+                            className="px-2.5 py-1 bg-red-600 text-white rounded-lg font-semibold hover:bg-red-700"
+                          >
+                            Switch to Pickup
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                   {/* Minimum Order Progress Bar (for regular delivery orders) */}
                   {deliveryType === 'DELIVERY' && !group.isRescueOnly && group.minimumOrder > 0 && (
@@ -1007,7 +1069,11 @@ function CartPageContent() {
                 whileHover={{ scale: 1.01 }}
                 whileTap={{ scale: 0.99 }}
                 onClick={handleCheckout}
-                disabled={isCheckingOut || pricingSummary.hasMinOrderFailure}
+                disabled={
+                  isCheckingOut ||
+                  pricingSummary.hasMinOrderFailure ||
+                  pricingSummary.hasCityMismatch
+                }
                 className="w-full flex items-center justify-center gap-2 px-6 py-4 bg-green-600 text-white rounded-xl font-bold text-base hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isCheckingOut ? (

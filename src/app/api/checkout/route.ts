@@ -16,6 +16,7 @@ import {
 import { paymentService, PaymentConfigurationError } from '@/lib/payment';
 import { releaseOrderInventory } from '@/lib/services/order-inventory';
 import { emitOrderEvent } from '@/lib/services/order-status';
+import { isDeliveryInRestaurantCity } from '@/lib/city-match';
 
 const checkoutItemSchema = z.object({
   menuItemId: z.string().min(1, 'Menu item ID is required'),
@@ -186,6 +187,22 @@ export async function POST(request: NextRequest) {
             `You cannot place an order from your own restaurant (${restaurant.name}).`,
             403
           );
+        }
+
+        // Enforce same-city delivery: customer can only order delivery from restaurants in their city
+        if (payload.deliveryType === 'DELIVERY') {
+          const inSameCity = isDeliveryInRestaurantCity({
+            deliveryCity: payload.deliveryCity,
+            deliveryAddress: payload.deliveryAddress,
+            restaurantCity: restaurant.city,
+          });
+          if (!inSameCity) {
+            const customerCityLabel = payload.deliveryCity?.trim() || 'your selected address';
+            throw new CheckoutBusinessError(
+              `You can only order delivery from restaurants in the same city. ${restaurant.name} is located in ${restaurant.city}, while your delivery address is in ${customerCityLabel}.`,
+              400
+            );
+          }
         }
 
         const activeOffers = await tx.offer.findMany({

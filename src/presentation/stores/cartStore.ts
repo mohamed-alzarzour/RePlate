@@ -16,6 +16,7 @@ export interface CartItemInput {
   menuItemId: string;
   restaurantId: string;
   restaurantName: string;
+  restaurantCity?: string;
   restaurantDeliveryFee?: number;
   restaurantMinOrder?: number;
   name: string;
@@ -36,6 +37,7 @@ export interface CartItem extends CartItemInput {
 export interface RestaurantGroup {
   restaurantId: string;
   restaurantName: string;
+  restaurantCity?: string;
   deliveryFee: number;
   minimumOrder: number;
   items: CartItem[];
@@ -186,6 +188,7 @@ export const useCartStore = create<CartState>()(
             groups[item.restaurantId] = {
               restaurantId: item.restaurantId,
               restaurantName: item.restaurantName,
+              restaurantCity: item.restaurantCity,
               deliveryFee: item.restaurantDeliveryFee ?? 0,
               minimumOrder: item.restaurantMinOrder ?? 0,
               items: [],
@@ -195,6 +198,9 @@ export const useCartStore = create<CartState>()(
           }
           const group = groups[item.restaurantId];
           group.items.push(item);
+          if (item.restaurantCity) {
+            group.restaurantCity = item.restaurantCity;
+          }
           if (item.restaurantDeliveryFee !== undefined) {
             group.deliveryFee = item.restaurantDeliveryFee;
           }
