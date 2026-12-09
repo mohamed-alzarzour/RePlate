@@ -1,86 +1,101 @@
-<div align="center">
-  <img src="public/favicon.ico" width="80" alt="RePlate Logo" />
-  <h1>RePlate</h1>
-  <p>A multi-restaurant food rescue and delivery platform designed to combat food waste.</p>
-</div>
+# RePlate — Food Delivery & Nightly Food Rescue Platform
+
+RePlate is a full-stack Turkish food delivery and sustainability marketplace (inspired by Yemeksepeti / Trendyol Go + Too Good To Go) built with **Next.js 16 (App Router + Turbopack)**, **React 19**, **TypeScript 5**, **PostgreSQL 16 + Prisma 7**, **Auth.js v5**, **Stripe Elements & Webhooks**, **Server-Sent Events (SSE)**, **Mapbox GL**, and **Tailwind CSS 4**.
 
 ---
 
-## 🌍 About RePlate
+## Core Capabilities
 
-RePlate connects restaurants with surplus food to consumers looking for affordable meals. Our mission is to reduce food waste by providing a seamless, real-time platform for food rescue and delivery.
-
-### 🚀 Key Technologies
-- **Framework:** Next.js 16 (App Router)
-- **Styling:** Tailwind CSS v4 & Framer Motion
-- **Database:** PostgreSQL with Prisma ORM
-- **Authentication:** NextAuth.js (v5)
-- **Real-time:** Socket.io (Live order tracking)
-- **Payments:** Stripe
-- **Mapping:** Mapbox GL
-- **Emails:** Resend & React Email
+- **4 Dedicated Role Portals:**
+  - **Customer Storefront (`/`, `/search`, `/restaurants/[id]`, `/rescue`, `/cart`, `/tracking/[orderId]`, `/profile`):** Geo-aware Haversine search & filters, customizable menu modifiers, multi-restaurant basket with Delivery/Pickup toggle, coupons & tipping, Stripe Card + Cash on Delivery checkout, live SSE delivery map & timeline, 1-click reorder, self-cancellation, photo reviews, and personal CO₂/food-waste impact metrics.
+  - **Nightly Food Rescue (`/rescue` + `/api/cron/rescue-lifecycle`):** Automated 15-minute Europe/Istanbul (`UTC+3`) lifecycle (`SCHEDULED → ACTIVE → EXPIRED / SOLD_OUT`), daily stock reset, favorite alerts, 6-char `RP-XXXXXX` Pickup PIN verification, and platform sustainability analytics.
+  - **Courier Portal (`/courier`):** Atomic race-safe order acceptance, online availability & vehicle selector, live `watchPosition` GPS broadcasting over SSE, and step-by-step pickup/delivery updates.
+  - **Restaurant Partner Portal (`/restaurant/dashboard`):** 4-step Restaurant Onboarding Wizard, Multi-Restaurant branch switcher, live SSE order desk with Web Audio chime alerts, Rescue Pickup PIN verifier, `zodResolver` Menu & Modifier Builder (`MENU_UPDATE` approval workflow), Promotional Offers CRUD, Partner Review Replies, Financial Analytics (Gross Sales, Platform Commission, True Net Payout + CSV export), and Turkish-default Settings.
+  - **Admin Command Center (`/admin/*`):** Server-enforced RBAC layout with Regional Jurisdiction Scope isolation, Recharts platform trends & regional breakdown, Restaurant approvals/suspension, Consolidated Change Requests side-by-side `DiffView`, searchable/paginated Users Directory (Ban/Unban + Role management), real Stripe Refunds, Marketing (Coupons + Offers), Regional Admins CRUD, Live Support Desk, and Immutable Audit Logs with CSV export.
 
 ---
 
-## 🛠️ Local Development Setup
+## Quick Start (Local Development)
 
-### 1. Prerequisites
-- [Node.js](https://nodejs.org/) (v18 or higher)
-- [Git](https://git-scm.com/)
-- PostgreSQL database (or use the provided Docker Compose file)
+### Prerequisites
+- **Node.js 22+** and `npm`
+- **PostgreSQL 16** (or Docker Desktop)
 
-### 2. Clone and Install
+### Setup
 ```bash
-# Clone the repository
-git clone https://github.com/your-username/replate.git
-cd replate
-
-# Install dependencies
+# 1. Install dependencies
 npm install
-```
 
-### 3. Environment Variables
-Copy the example environment file and fill in your details:
-```bash
+# 2. Configure environment variables
 cp .env.example .env
-```
-*Note: You will need keys for Stripe, Resend, and Firebase for full functionality.*
 
-### 4. Database Setup
-You can use Docker to quickly spin up a local PostgreSQL instance:
-```bash
-docker-compose up -d
-```
+# 3. Start local PostgreSQL + Redis (optional via Docker)
+docker compose up -d postgres redis
 
-Then, initialize the database schema and seed it with test data:
-```bash
-npx prisma db push
+# 4. Generate Prisma Client, apply migrations, and seed sample Turkish accounts & restaurants
+npx prisma generate
+npx prisma migrate deploy
 npm run db:seed
-```
 
-### 5. Start the Server
-```bash
+# 5. Start Next.js development server
 npm run dev
 ```
-Access the application at `http://localhost:3000`.
+
+Visit **http://localhost:3000** (health check at `GET /api/health`).
+
+### Seeded Demo Accounts (`prisma/seed.ts`)
+| Role | Email | Password | Portal |
+|---|---|---|---|
+| Customer | `customer@replate.tr` | `RePlate2026!` | `/`, `/search`, `/rescue`, `/profile` |
+| Partner | `partner@replate.tr` | `RePlate2026!` | `/restaurant/dashboard` |
+| Courier | `courier@replate.tr` | `RePlate2026!` | `/courier` |
+| Admin (Global) | `admin@replate.tr` | `RePlate2026!` | `/admin` |
 
 ---
 
-## 🏗️ Architecture Overview
+## Verification & Automated Testing
 
-The codebase follows Clean Architecture principles:
-- **`src/presentation`**: React components, hooks, and Zustand stores.
-- **`src/lib`**: Core business logic, validations, and Next.js Server Actions.
-- **`src/infrastructure`**: External integrations (Database, Socket.io, Firebase).
-- **`src/app`**: Next.js routing and API endpoints.
+```bash
+# TypeScript strict check
+npx tsc --noEmit
+
+# Zero-warning ESLint check across entire repository
+npm run lint -- --max-warnings=0
+
+# Unit & API Integration suite (Vitest — 21 files, 92+ tests)
+npm test
+
+# End-to-End browser suite (Playwright — Desktop & Mobile Chromium)
+npx playwright install chromium
+npm run test:e2e
+
+# Production standalone build
+npm run build
+```
 
 ---
 
-## 🚀 Deployment
+## Production Deployment
 
-The platform is optimized for deployment on Vercel (Frontend) and managed PostgreSQL providers like Supabase, Neon, or Railway.
+### Option A: Vercel + Neon/Supabase PostgreSQL + Upstash Redis (Recommended)
+1. Provision a PostgreSQL 16 database (Neon or Supabase) and run `npx prisma migrate deploy`.
+2. Import this repository into Vercel and set all required environment variables from [`.env.example`](.env.example).
+3. [`vercel.json`](vercel.json) automatically registers the 15-minute Cron Job hitting `/api/cron/rescue-lifecycle` (authenticated via `CRON_SECRET`).
+4. Point your Stripe webhook endpoint to `https://<your-domain>/api/webhooks/stripe` listening for `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, and `charge.refunded`.
 
-1. Set up your environment variables in your hosting provider.
-2. Run database migrations: `npx prisma migrate deploy`
-3. Build the application: `npm run build`
-4. Start the server: `npm start`
+### Option B: Self-Hosted Docker Compose
+```bash
+# Configure .env with a 32+ char AUTH_SECRET and PostgreSQL credentials
+docker compose up -d --build
+
+# Run Prisma migrations inside the stack
+docker compose exec app npx prisma migrate deploy
+```
+
+---
+
+## Documentation
+- [System Architecture](docs/ARCHITECTURE.md)
+- [REST & SSE API Reference](docs/API.md)
+- [Database Entity-Relationship Diagram](docs/ER_DIAGRAM.md)
+- [Project Roadmap & Delivery Status](docs/ROADMAP.md)
