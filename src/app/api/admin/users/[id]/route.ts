@@ -3,7 +3,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { UserRole } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin } from '@/lib/admin-auth';
+import {
+  requireAdmin,
+  requireOperationalAdmin,
+  isUserInAdminScope,
+} from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 
 export async function GET(
@@ -17,6 +21,16 @@ export async function GET(
     }
 
     const { id: userId } = await params;
+
+    if (!authRes.ctx.isGlobal) {
+      const inScope = await isUserInAdminScope(authRes.ctx, userId);
+      if (!inScope) {
+        return NextResponse.json(
+          { error: 'User is outside your administrative area' },
+          { status: 403 }
+        );
+      }
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -87,6 +101,7 @@ export async function GET(
 
     return NextResponse.json({
       callerIsGlobalAdmin: authRes.ctx.isGlobal,
+      isReadOnlyOversight: authRes.ctx.isGlobal,
       user: {
         ...user,
         stats: {
@@ -120,7 +135,21 @@ export async function PATCH(
     }
     const { ctx } = authRes;
 
+    const opGuard = requireOperationalAdmin(ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
+
     const { id: userId } = await params;
+
+    const inScope = await isUserInAdminScope(ctx, userId);
+    if (!inScope) {
+      return NextResponse.json(
+        { error: 'User is outside your administrative area' },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const parsed = patchUserSchema.safeParse(body);
     if (!parsed.success) {

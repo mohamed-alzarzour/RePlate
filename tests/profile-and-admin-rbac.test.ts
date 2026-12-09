@@ -6,6 +6,7 @@ const mockAuth = vi.fn();
 const mockPrisma = {
   user: {
     findUnique: vi.fn(),
+    findFirst: vi.fn(),
     findMany: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
@@ -244,6 +245,10 @@ describe('Strict Super Admin RBAC & Staff Profile Management', () => {
       return null;
     });
     mockPrisma.user.findMany.mockResolvedValue([{ adminJurisdiction: ['Karabük'] }]);
+    mockPrisma.user.findFirst.mockImplementation(async ({ where }: { where?: { AND?: Array<{ id?: string }> } }) => {
+      const targetId = where?.AND?.[0]?.id;
+      return targetId === 'cust_1' ? { id: 'cust_1' } : null;
+    });
     mockPrisma.user.update.mockResolvedValue({
       id: 'cust_1',
       name: 'Ali Yılmaz',

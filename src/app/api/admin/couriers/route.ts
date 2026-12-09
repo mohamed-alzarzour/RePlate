@@ -1,7 +1,12 @@
 // Admin Couriers Directory API - City-scoped delivering carriers, live status & delivery counts
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
+import {
+  requireAdmin,
+  canAdminAccessCity,
+  parseAdminScopeMode,
+  resolveCitiesForScope,
+} from '@/lib/admin-auth';
 import { areCitiesMatching } from '@/lib/city-match';
 
 const ACTIVE_ORDER_STATUSES = new Set([
@@ -22,6 +27,9 @@ export async function GET(request: NextRequest) {
 
     const q = (request.nextUrl.searchParams.get('q') || '').trim().toLowerCase();
     const statusFilter = (request.nextUrl.searchParams.get('status') || 'all').toLowerCase();
+    const scopeMode = parseAdminScopeMode(request.nextUrl.searchParams.get('scope'));
+    const cityFilter = (request.nextUrl.searchParams.get('city') || '').trim();
+    const scopedAllowedCities = resolveCitiesForScope(ctx, scopeMode);
 
     const couriers = await prisma.user.findMany({
       where: { role: 'COURIER' },
@@ -84,19 +92,24 @@ export async function GET(request: NextRequest) {
           )
         );
 
-        // City / Region scoping: Global sees all; Regional/City sees couriers operating in their cities
+        // City / Region scoping: Global sees all; Regional/City sees couriers operating in their scoped cities
         const inScope =
           ctx.isGlobal ||
-          (knownCities.length > 0 && knownCities.some((city) => canAdminAccessCity(ctx, city)));
+          (knownCities.length > 0 &&
+            knownCities.some((city) => canAdminAccessCity(ctx, city, scopeMode)));
 
         if (!inScope) return null;
+
+        if (cityFilter && !knownCities.some((c) => areCitiesMatching(c, cityFilter))) {
+          return null;
+        }
 
         const scopedDeliveries = ctx.isGlobal
           ? courier.courierDeliveries
           : courier.courierDeliveries.filter(
               (o) =>
-                canAdminAccessCity(ctx, o.restaurant.city) ||
-                (o.deliveryCity && canAdminAccessCity(ctx, o.deliveryCity))
+                canAdminAccessCity(ctx, o.restaurant.city, scopeMode) ||
+                (o.deliveryCity && canAdminAccessCity(ctx, o.deliveryCity, scopeMode))
             );
 
         const activeOrders = scopedDeliveries
@@ -120,7 +133,7 @@ export async function GET(request: NextRequest) {
         const primaryCity =
           courier.courierProfile?.city ||
           knownCities.find((c) =>
-            ctx.isGlobal ? true : ctx.adminJurisdiction.some((j) => areCitiesMatching(j, c))
+            ctx.isGlobal ? true : scopedAllowedCities.some((j) => areCitiesMatching(j, c))
           ) ||
           knownCities[0] ||
           null;
@@ -180,7 +193,12 @@ export async function GET(request: NextRequest) {
       summary,
       scope: {
         isGlobal: ctx.isGlobal,
+        isReadOnlyOversight: ctx.isGlobal,
+        adminTier: ctx.adminTier,
+        adminScopeRegion: ctx.adminScopeRegion,
         jurisdictions: ctx.adminJurisdiction,
+        effectiveCities: ctx.effectiveCities,
+        scopeMode,
       },
     });
   } catch (error) {

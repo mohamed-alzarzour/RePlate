@@ -3,7 +3,7 @@ import { revalidateTag } from 'next/cache';
 import { Allergen, DayOfWeek, DietaryTag, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
+import { requireAdmin, requireOperationalAdmin, canAdminAccessCity } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 
 const modRequestActionSchema = z.object({
@@ -172,6 +172,11 @@ export async function PATCH(
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
     const { ctx } = authRes;
+
+    const opGuard = requireOperationalAdmin(ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
 
     const body = await request.json();
     const parsed = modRequestActionSchema.safeParse(body);

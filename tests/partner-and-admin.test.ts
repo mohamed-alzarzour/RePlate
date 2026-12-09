@@ -59,6 +59,8 @@ vi.mock('@/infrastructure/database/prisma/client', () => ({
 }));
 vi.mock('@/lib/admin-auth', () => ({
   requireAdmin: () => mockRequireAdmin(),
+  requireOperationalAdmin: (ctx: { isGlobal?: boolean }) =>
+    ctx.isGlobal ? { ok: false, status: 403, error: 'Read-only oversight' } : { ok: true },
   canAdminAccessCity: (...args: unknown[]) => mockCanAdminAccessCity(...args),
   buildScopedRestaurantWhere: () => ({}),
   buildScopedOrderWhere: () => ({}),

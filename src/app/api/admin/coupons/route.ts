@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin } from '@/lib/admin-auth';
+import { requireAdmin, requireOperationalAdmin } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 
 const createCouponSchema = z.object({
@@ -60,6 +60,10 @@ export async function POST(request: NextRequest) {
     const authRes = await requireAdmin();
     if (!authRes.ok) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const opGuard = requireOperationalAdmin(authRes.ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
     }
 
     const body = await request.json();
@@ -136,6 +140,10 @@ export async function PATCH(request: NextRequest) {
     if (!authRes.ok) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
+    const opGuard = requireOperationalAdmin(authRes.ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
 
     const body = await request.json();
     const parsed = updateCouponSchema.safeParse(body);
@@ -197,6 +205,10 @@ export async function DELETE(request: NextRequest) {
     const authRes = await requireAdmin();
     if (!authRes.ok) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const opGuard = requireOperationalAdmin(authRes.ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
     }
 
     const couponId = new URL(request.url).searchParams.get('id');

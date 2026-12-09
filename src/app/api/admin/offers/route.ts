@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import {
   requireAdmin,
+  requireOperationalAdmin,
   canAdminAccessCity,
   buildScopedRestaurantWhere,
 } from '@/lib/admin-auth';
@@ -79,6 +80,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
     const { ctx } = authRes;
+    const opGuard = requireOperationalAdmin(ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
 
     const body = await request.json();
     const parsed = createAdminOfferSchema.safeParse(body);
@@ -168,6 +173,10 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
     const { ctx } = authRes;
+    const opGuard = requireOperationalAdmin(ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
 
     const body = await request.json();
     const parsed = patchAdminOfferSchema.safeParse(body);
@@ -249,6 +258,10 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
     const { ctx } = authRes;
+    const opGuard = requireOperationalAdmin(ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
 
     const offerId = new URL(request.url).searchParams.get('id');
     if (!offerId) {

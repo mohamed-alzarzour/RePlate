@@ -5,8 +5,8 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
-import { isGlobalAdmin } from '@/lib/admin-jurisdiction';
 import {
+  MAX_CITY_ADMIN_CITIES,
   getVisibleLogAdminIds,
   resolveAdminTier,
   type AdminHierarchyNode,
@@ -138,12 +138,12 @@ export async function GET() {
       return NextResponse.json({ error: authResult.error }, { status: authResult.status });
     }
 
-    const callerIsGlobal = isGlobalAdmin(authResult.user.adminJurisdiction);
     const callerTier = resolveAdminTier({
       adminTier: authResult.user.adminTier,
       adminJurisdiction: authResult.user.adminJurisdiction,
-      isGlobal: callerIsGlobal,
+      adminScopeRegion: authResult.user.adminScopeRegion,
     });
+    const callerIsGlobal = callerTier === 'GLOBAL';
 
     const allAdmins = await prisma.user.findMany({
       where: { role: 'ADMIN' },
@@ -193,7 +193,12 @@ export async function POST(request: NextRequest) {
     }
 
     // Strict RBAC: ONLY Super Administrators (Global) may create administrator accounts
-    if (!isGlobalAdmin(authResult.user.adminJurisdiction)) {
+    const callerTier = resolveAdminTier({
+      adminTier: authResult.user.adminTier,
+      adminJurisdiction: authResult.user.adminJurisdiction,
+      adminScopeRegion: authResult.user.adminScopeRegion,
+    });
+    if (callerTier !== 'GLOBAL') {
       return NextResponse.json(
         { error: 'Only Super Administrators (Global) can create administrator accounts' },
         { status: 403 }
@@ -234,11 +239,28 @@ export async function POST(request: NextRequest) {
     const finalScopeRegion = effectiveTier === 'GLOBAL' ? null : (adminScopeRegion ?? null);
     const finalSupervisorId = effectiveTier === 'GLOBAL' ? null : (supervisorId ?? null);
 
-    if (effectiveTier !== 'GLOBAL' && finalJurisdictions.length === 0) {
+    if (effectiveTier === 'REGION' && !finalScopeRegion) {
       return NextResponse.json(
-        { error: 'Please assign at least one city for a Normal Admin account' },
+        { error: 'Please specify a country or region for a Regional Admin account' },
         { status: 400 }
       );
+    }
+
+    if (effectiveTier === 'CITY') {
+      if (finalJurisdictions.length === 0) {
+        return NextResponse.json(
+          { error: 'Please assign at least one city for a City Admin account' },
+          { status: 400 }
+        );
+      }
+      if (finalJurisdictions.length > MAX_CITY_ADMIN_CITIES) {
+        return NextResponse.json(
+          {
+            error: `A city-level Normal Admin can be assigned at most ${MAX_CITY_ADMIN_CITIES} cities`,
+          },
+          { status: 400 }
+        );
+      }
     }
 
     const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
@@ -329,7 +351,12 @@ export async function PATCH(request: NextRequest) {
     if (!authResult.user) {
       return NextResponse.json({ error: authResult.error }, { status: authResult.status });
     }
-    if (!isGlobalAdmin(authResult.user.adminJurisdiction)) {
+    const callerTier = resolveAdminTier({
+      adminTier: authResult.user.adminTier,
+      adminJurisdiction: authResult.user.adminJurisdiction,
+      adminScopeRegion: authResult.user.adminScopeRegion,
+    });
+    if (callerTier !== 'GLOBAL') {
       return NextResponse.json(
         { error: 'Only Super Administrators (Global) can modify administrator accounts' },
         { status: 403 }
@@ -359,6 +386,7 @@ export async function PATCH(request: NextRequest) {
         surname: true,
         employeeNumber: true,
         adminTier: true,
+        adminScopeRegion: true,
         adminJurisdiction: true,
       },
     });
@@ -395,25 +423,61 @@ export async function PATCH(request: NextRequest) {
     if (input.jobTitle !== undefined) updateData.jobTitle = input.jobTitle;
     if (input.adminNotes !== undefined) updateData.adminNotes = input.adminNotes;
 
-    const nextTier =
-      input.adminTier ??
-      (input.adminJurisdiction !== undefined
-        ? input.adminJurisdiction.length === 0
-          ? 'GLOBAL'
-          : target.adminTier === 'REGION'
-            ? 'REGION'
-            : 'CITY'
-        : undefined);
+    const currentTier = resolveAdminTier({
+      adminTier: target.adminTier,
+      adminJurisdiction: target.adminJurisdiction,
+      adminScopeRegion: target.adminScopeRegion,
+    });
+    const nextTier = input.adminTier ?? currentTier;
 
     if (nextTier === 'GLOBAL') {
       updateData.adminTier = 'GLOBAL';
       updateData.adminJurisdiction = [];
       updateData.adminScopeRegion = null;
       updateData.supervisor = { disconnect: true };
-    } else {
-      if (nextTier) updateData.adminTier = nextTier;
+    } else if (nextTier === 'REGION') {
+      const nextRegion =
+        input.adminScopeRegion !== undefined ? input.adminScopeRegion : target.adminScopeRegion;
+      if (!nextRegion) {
+        return NextResponse.json(
+          { error: 'Please specify a country or region for a Regional Admin account' },
+          { status: 400 }
+        );
+      }
+      updateData.adminTier = 'REGION';
+      updateData.adminScopeRegion = nextRegion;
       if (input.adminJurisdiction !== undefined) {
         updateData.adminJurisdiction = normalizeJurisdictionCities(input.adminJurisdiction);
+      }
+      if (input.supervisorId !== undefined) {
+        if (input.supervisorId && input.supervisorId !== input.id) {
+          updateData.supervisor = { connect: { id: input.supervisorId } };
+        } else {
+          updateData.supervisor = { disconnect: true };
+        }
+      }
+    } else {
+      const nextCities =
+        input.adminJurisdiction !== undefined
+          ? normalizeJurisdictionCities(input.adminJurisdiction)
+          : target.adminJurisdiction;
+      if (nextCities.length === 0) {
+        return NextResponse.json(
+          { error: 'Please assign at least one city for a City Admin account' },
+          { status: 400 }
+        );
+      }
+      if (nextCities.length > MAX_CITY_ADMIN_CITIES) {
+        return NextResponse.json(
+          {
+            error: `A city-level Normal Admin can be assigned at most ${MAX_CITY_ADMIN_CITIES} cities`,
+          },
+          { status: 400 }
+        );
+      }
+      updateData.adminTier = 'CITY';
+      if (input.adminJurisdiction !== undefined) {
+        updateData.adminJurisdiction = nextCities;
       }
       if (input.adminScopeRegion !== undefined) {
         updateData.adminScopeRegion = input.adminScopeRegion;
@@ -472,7 +536,12 @@ export async function DELETE(request: NextRequest) {
     if (!authResult.user) {
       return NextResponse.json({ error: authResult.error }, { status: authResult.status });
     }
-    if (!isGlobalAdmin(authResult.user.adminJurisdiction)) {
+    const callerTier = resolveAdminTier({
+      adminTier: authResult.user.adminTier,
+      adminJurisdiction: authResult.user.adminJurisdiction,
+      adminScopeRegion: authResult.user.adminScopeRegion,
+    });
+    if (callerTier !== 'GLOBAL') {
       return NextResponse.json(
         { error: 'Only Super Administrators (Global) can revoke admin privileges' },
         { status: 403 }

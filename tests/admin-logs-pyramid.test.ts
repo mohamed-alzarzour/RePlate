@@ -82,7 +82,7 @@ describe('GET /api/admin/logs — Pyramid Log Access Control', () => {
         adminScopeRegion: 'Turkey',
         supervisorId: 'adm_reg_tr',
         adminJurisdiction: ['Karabük'],
-        allCoveredRegions: ['Karabük', 'Bolu', 'Berlin'],
+        effectiveCities: ['Karabük'],
       },
     });
 
@@ -121,7 +121,7 @@ describe('GET /api/admin/logs — Pyramid Log Access Control', () => {
         adminScopeRegion: 'Turkey',
         supervisorId: 'adm_super',
         adminJurisdiction: ['Karabük', 'Bolu'],
-        allCoveredRegions: ['Karabük', 'Bolu', 'Berlin'],
+        effectiveCities: ['Karabük', 'Bolu'],
       },
     });
 
@@ -169,7 +169,7 @@ describe('GET /api/admin/logs — Pyramid Log Access Control', () => {
         adminScopeRegion: null,
         supervisorId: null,
         adminJurisdiction: [],
-        allCoveredRegions: [],
+        effectiveCities: [],
       },
     });
 

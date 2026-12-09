@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import {
   requireAdmin,
+  buildScopedUserWhere,
   buildScopedRestaurantWhere,
   buildScopedOrderWhere,
 } from '@/lib/admin-auth';
@@ -26,18 +27,22 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const userScope = buildScopedUserWhere(ctx);
     const restaurantScope = buildScopedRestaurantWhere(ctx);
     const orderScope = buildScopedOrderWhere(ctx);
 
     const [users, restaurants, orders] = await Promise.all([
       prisma.user.findMany({
-        where: {
-          OR: [
-            { name: { contains: query, mode: 'insensitive' } },
-            { email: { contains: query, mode: 'insensitive' } },
-            { id: query },
-          ],
-        },
+        where: andWhere(
+          {
+            OR: [
+              { name: { contains: query, mode: 'insensitive' } },
+              { email: { contains: query, mode: 'insensitive' } },
+              { id: query },
+            ],
+          },
+          userScope
+        ),
         select: {
           id: true,
           name: true,

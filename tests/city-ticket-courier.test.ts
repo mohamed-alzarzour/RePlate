@@ -333,7 +333,7 @@ describe('City-Scoped Admin Courier Monitoring, History & Logs', () => {
         adminScopeRegion: 'Turkey',
         supervisorId: null,
         adminJurisdiction: ['Karabük'],
-        allCoveredRegions: ['Karabük', 'Kastamonu'],
+        effectiveCities: ['Karabük'],
       },
     });
     mockPrisma.user.findUnique.mockResolvedValue({
@@ -384,7 +384,7 @@ describe('City-Scoped Admin Courier Monitoring, History & Logs', () => {
         adminScopeRegion: 'Turkey',
         supervisorId: null,
         adminJurisdiction: ['Karabük'],
-        allCoveredRegions: ['Karabük', 'Kastamonu'],
+        effectiveCities: ['Karabük'],
       },
     });
     const now = new Date();

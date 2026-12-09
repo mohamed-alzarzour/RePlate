@@ -7,10 +7,17 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import {
   requireAdmin,
+  requireOperationalAdmin,
   canAdminAccessCity,
+  parseAdminScopeMode,
+  expandCityMatchers,
   buildScopedRestaurantWhere,
   buildScopedOrderWhere,
+  buildScopedUserWhere,
+  buildScopedModRequestWhere,
+  buildScopedCustomerTicketWhere,
 } from '@/lib/admin-auth';
+import { resolveAdminTier } from '@/lib/admin-hierarchy';
 import { andWhere } from '@/lib/admin-jurisdiction';
 import { paymentService } from '@/lib/payment';
 import { releaseOrderInventory } from '@/lib/services/order-inventory';
@@ -23,11 +30,57 @@ export async function GET(request: NextRequest) {
     }
     const { ctx } = authRes;
 
-    const restaurantScope = buildScopedRestaurantWhere(ctx);
-    const orderScope = buildScopedOrderWhere(ctx);
-
     const { searchParams } = new URL(request.url);
     const tab = searchParams.get('tab') || 'pending';
+    const scopeMode = parseAdminScopeMode(searchParams.get('scope'));
+    const cityParam = searchParams.get('city')?.trim() || '';
+
+    const cityFilterClause: Prisma.RestaurantWhereInput =
+      cityParam && canAdminAccessCity(ctx, cityParam, scopeMode)
+        ? {
+            OR: expandCityMatchers([cityParam]).map((c) => ({
+              city: { equals: c, mode: 'insensitive' as const },
+            })),
+          }
+        : {};
+
+    const restaurantScope = andWhere(
+      buildScopedRestaurantWhere(ctx, scopeMode),
+      cityFilterClause
+    ) as Prisma.RestaurantWhereInput;
+    const orderScope: Prisma.OrderWhereInput =
+      Object.keys(cityFilterClause).length > 0
+        ? { restaurant: restaurantScope }
+        : buildScopedOrderWhere(ctx, scopeMode);
+    const baseUserScope = buildScopedUserWhere(ctx, scopeMode);
+    const userCityFilterClause: Prisma.UserWhereInput =
+      cityParam && canAdminAccessCity(ctx, cityParam, scopeMode)
+        ? (() => {
+            const matchers = expandCityMatchers([cityParam]).map((c) => ({
+              city: { equals: c, mode: 'insensitive' as const },
+            }));
+            return {
+              OR: [
+                { addresses: { some: { isActive: true, OR: matchers } } },
+                { ownedRestaurants: { some: { OR: matchers } } },
+                { courierProfile: { is: { OR: matchers } } },
+                { orders: { some: { restaurant: { OR: matchers } } } },
+                { courierDeliveries: { some: { restaurant: { OR: matchers } } } },
+              ],
+            };
+          })()
+        : {};
+    const userScope = andWhere(baseUserScope, userCityFilterClause) as Prisma.UserWhereInput;
+
+    const meta = {
+      isReadOnlyOversight: ctx.isGlobal,
+      callerIsGlobalAdmin: ctx.isGlobal,
+      adminTier: ctx.adminTier,
+      adminScopeRegion: ctx.adminScopeRegion,
+      directCities: ctx.adminJurisdiction,
+      effectiveCities: ctx.effectiveCities,
+      scopeMode,
+    };
 
     switch (tab) {
       case 'pending': {
@@ -39,7 +92,7 @@ export async function GET(request: NextRequest) {
           },
           orderBy: { createdAt: 'desc' },
         });
-        return NextResponse.json({ pendingRestaurants });
+        return NextResponse.json({ pendingRestaurants, ...meta });
       }
 
       case 'restaurants': {
@@ -50,9 +103,9 @@ export async function GET(request: NextRequest) {
             _count: { select: { menuItems: true, orders: true } },
           },
           orderBy: { createdAt: 'desc' },
-          take: 100,
+          take: 150,
         });
-        return NextResponse.json({ restaurants });
+        return NextResponse.json({ restaurants, ...meta });
       }
 
       case 'orders': {
@@ -64,9 +117,9 @@ export async function GET(request: NextRequest) {
             items: { select: { name: true, quantity: true, totalPrice: true } },
           },
           orderBy: { createdAt: 'desc' },
-          take: 100,
+          take: 150,
         });
-        return NextResponse.json({ orders });
+        return NextResponse.json({ orders, ...meta });
       }
 
       case 'users': {
@@ -78,9 +131,9 @@ export async function GET(request: NextRequest) {
         const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
         const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 25;
 
-        const where: Prisma.UserWhereInput = {};
+        const filterWhere: Prisma.UserWhereInput = {};
         if (q) {
-          where.OR = [
+          filterWhere.OR = [
             { name: { contains: q, mode: 'insensitive' } },
             { surname: { contains: q, mode: 'insensitive' } },
             { email: { contains: q, mode: 'insensitive' } },
@@ -90,10 +143,15 @@ export async function GET(request: NextRequest) {
         }
         const validRoles = new Set<string>(Object.values(UserRole));
         if (roleParam && validRoles.has(roleParam)) {
-          where.role = roleParam as UserRole;
+          // Non-global admins never manage ADMIN rows in Users Directory
+          if (ctx.isGlobal || roleParam !== 'ADMIN') {
+            filterWhere.role = roleParam as UserRole;
+          }
         }
-        if (statusParam === 'active') where.isActive = true;
-        if (statusParam === 'banned') where.isActive = false;
+        if (statusParam === 'active') filterWhere.isActive = true;
+        if (statusParam === 'banned') filterWhere.isActive = false;
+
+        const where = andWhere(userScope, filterWhere) as Prisma.UserWhereInput;
 
         const [users, total] = await Promise.all([
           prisma.user.findMany({
@@ -113,6 +171,19 @@ export async function GET(request: NextRequest) {
               emailVerified: true,
               createdAt: true,
               lastLoginAt: true,
+              addresses: {
+                where: { isActive: true },
+                orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+                take: 1,
+                select: { city: true },
+              },
+              ownedRestaurants: {
+                take: 1,
+                select: { city: true },
+              },
+              courierProfile: {
+                select: { city: true },
+              },
               _count: { select: { orders: true } },
             },
             orderBy: { createdAt: 'desc' },
@@ -123,8 +194,15 @@ export async function GET(request: NextRequest) {
         ]);
 
         return NextResponse.json({
-          users,
-          callerIsGlobalAdmin: ctx.isGlobal,
+          users: users.map((u) => ({
+            ...u,
+            primaryCity:
+              u.courierProfile?.city ||
+              u.ownedRestaurants?.[0]?.city ||
+              u.addresses?.[0]?.city ||
+              (u.adminJurisdiction?.[0] ?? null),
+          })),
+          ...meta,
           pagination: {
             page,
             limit,
@@ -137,6 +215,7 @@ export async function GET(request: NextRequest) {
       case 'contacts': {
         const [users, restaurants] = await Promise.all([
           prisma.user.findMany({
+            where: userScope,
             select: {
               id: true,
               name: true,
@@ -161,7 +240,7 @@ export async function GET(request: NextRequest) {
             orderBy: { createdAt: 'desc' },
           }),
         ]);
-        return NextResponse.json({ users, restaurants });
+        return NextResponse.json({ users, restaurants, ...meta });
       }
 
       case 'stats': {
@@ -169,18 +248,17 @@ export async function GET(request: NextRequest) {
         fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
         fourteenDaysAgo.setHours(0, 0, 0, 0);
 
-        const allCities = await prisma.restaurant.findMany({
-          where: { isActive: true },
-          select: { city: true },
-          distinct: ['city'],
-        });
-        const activeRegions = allCities.map((r) => r.city).filter(Boolean);
-        const coveredLower = new Set(
-          ctx.allCoveredRegions.map((r) => r.trim().toLocaleLowerCase('tr-TR'))
-        );
-        const uncoveredRegions = ctx.isGlobal
-          ? []
-          : activeRegions.filter((region) => !coveredLower.has(region.trim().toLocaleLowerCase('tr-TR')));
+        const modRequestScope = buildScopedModRequestWhere(ctx, scopeMode);
+        const ticketCountWhere: Prisma.SupportTicketWhereInput = ctx.isGlobal
+          ? {
+              channel: 'ADMIN_INTERNAL',
+              targetAdminId: ctx.adminId,
+              status: { in: ['OPEN', 'IN_PROGRESS'] },
+            }
+          : (andWhere(
+              buildScopedCustomerTicketWhere(ctx, scopeMode),
+              { status: { in: ['OPEN', 'IN_PROGRESS'] } }
+            ) as Prisma.SupportTicketWhereInput);
 
         const [
           totalUsers,
@@ -193,8 +271,10 @@ export async function GET(request: NextRequest) {
           activeRescueListings,
           openTickets,
           pendingModRequests,
+          pendingInternalInbox,
+          adminRoster,
         ] = await Promise.all([
-          prisma.user.count(),
+          prisma.user.count({ where: userScope }),
           prisma.restaurant.count({ where: restaurantScope }),
           prisma.restaurant.count({
             where: andWhere({ isApproved: false, isActive: true }, restaurantScope),
@@ -222,13 +302,39 @@ export async function GET(request: NextRequest) {
           prisma.nightlyRescueItem.count({
             where: { status: 'ACTIVE', restaurant: restaurantScope },
           }),
-          prisma.supportTicket.count({
-            where: { status: { in: ['OPEN', 'IN_PROGRESS'] } },
-          }),
+          prisma.supportTicket.count({ where: ticketCountWhere }),
           prisma.modificationRequest.count({
-            where: { status: { in: ['PENDING', 'CHANGES_REQUESTED'] } },
+            where: andWhere(
+              { status: { in: ['PENDING', 'CHANGES_REQUESTED'] } },
+              modRequestScope
+            ),
           }),
+          ctx.adminTier === 'GLOBAL' || ctx.adminTier === 'REGION'
+            ? prisma.supportTicket.count({
+                where: {
+                  channel: 'ADMIN_INTERNAL',
+                  targetAdminId: ctx.adminId,
+                  status: { in: ['OPEN', 'IN_PROGRESS'] },
+                },
+              })
+            : Promise.resolve(0),
+          ctx.isGlobal
+            ? prisma.user.findMany({
+                where: { role: 'ADMIN', isActive: true },
+                select: { adminTier: true, adminJurisdiction: true, adminScopeRegion: true },
+              })
+            : Promise.resolve([]),
         ]);
+
+        let superAdminCount = 0;
+        let regionAdminCount = 0;
+        let cityAdminCount = 0;
+        for (const a of adminRoster) {
+          const t = resolveAdminTier(a);
+          if (t === 'GLOBAL') superAdminCount += 1;
+          else if (t === 'REGION') regionAdminCount += 1;
+          else cityAdminCount += 1;
+        }
 
         // 14-day daily trend map
         const trendMap = new Map<string, { date: string; revenue: number; orders: number }>();
@@ -262,9 +368,23 @@ export async function GET(request: NextRequest) {
             totalOrders,
             totalRevenue: totalRevenue._sum.total || 0,
             adminJurisdiction: ctx.adminJurisdiction,
-            uncoveredRegions,
+            effectiveCities: ctx.effectiveCities,
+            adminTier: ctx.adminTier,
+            adminScopeRegion: ctx.adminScopeRegion,
+            isReadOnlyOversight: ctx.isGlobal,
+            scopeMode,
+            uncoveredRegions: [],
             openTickets,
+            pendingInternalInbox,
             pendingModRequests,
+            adminSummary: ctx.isGlobal
+              ? {
+                  totalAdmins: adminRoster.length,
+                  superAdminCount,
+                  regionAdminCount,
+                  cityAdminCount,
+                }
+              : undefined,
             rescueSummary: {
               totalRescueOrders: rescueOrderCount,
               activeListings: activeRescueListings,
@@ -275,6 +395,7 @@ export async function GET(request: NextRequest) {
               .sort((a, b) => b.revenue - a.revenue)
               .slice(0, 6),
           },
+          ...meta,
         });
       }
 
@@ -310,6 +431,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
     const { ctx } = authRes;
+
+    const opGuard = requireOperationalAdmin(ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
 
     const body = await request.json();
     const parsed = adminActionSchema.safeParse(body);

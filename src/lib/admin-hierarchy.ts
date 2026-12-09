@@ -1,54 +1,84 @@
 import { isGlobalAdmin } from '@/lib/admin-jurisdiction';
 import { WORLD_CITY_REGIONS } from '@/lib/world-cities';
+import { normalizeCityName } from '@/lib/city-match';
 
 export type AdminTier = 'GLOBAL' | 'REGION' | 'CITY';
+export type AdminScopeMode = 'region' | 'direct';
+
+export const MAX_CITY_ADMIN_CITIES = 3;
 
 export interface AdminHierarchyNode {
   id: string;
   name: string;
+  surname?: string | null;
   email: string;
   employeeNumber?: string | null;
+  department?: string | null;
+  jobTitle?: string | null;
   adminTier?: string | null;
   adminScopeRegion?: string | null;
   supervisorId?: string | null;
   adminJurisdiction?: string[] | null;
+  isActive?: boolean;
 }
 
 function norm(value: string | null | undefined): string {
-  return (value || '').trim().toLocaleLowerCase('tr-TR');
+  return normalizeCityName(value);
+}
+
+function dedupeCities(cities: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of cities) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) continue;
+    const key = normalizeCityName(trimmed);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 /**
  * Determine effective pyramid tier for an admin account:
- * - GLOBAL: Super Admin (top of pyramid; empty jurisdiction OR adminTier === 'GLOBAL')
- * - REGION: Normal Admin with Country / Region supervision access
- * - CITY:   Normal Admin with City-only access (base of pyramid)
+ * - REGION: Normal Admin with Country / Region supervision access (even if 0 direct cities are assigned)
+ * - CITY:   Normal Admin with City-only access (base of pyramid, 1-3 cities)
+ * - GLOBAL: Super Admin (top of pyramid; explicit GLOBAL or legacy empty jurisdiction with no tier)
  */
 export function resolveAdminTier(node: {
   adminTier?: string | null;
   adminJurisdiction?: string[] | null;
+  adminScopeRegion?: string | null;
   isGlobal?: boolean;
 }): AdminTier {
-  if (node.isGlobal || node.adminTier === 'GLOBAL' || isGlobalAdmin(node.adminJurisdiction)) {
-    return 'GLOBAL';
-  }
   if (node.adminTier === 'REGION') {
     return 'REGION';
+  }
+  if (node.adminTier === 'CITY') {
+    return 'CITY';
+  }
+  if (node.isGlobal || node.adminTier === 'GLOBAL' || isGlobalAdmin(node.adminJurisdiction)) {
+    return 'GLOBAL';
   }
   return 'CITY';
 }
 
 /**
- * Returns preset cities belonging to a named world region (e.g. "Turkey", "Europe").
+ * Returns preset cities (canonical casing) belonging to a named world region (e.g. "Turkey", "Europe").
  */
-function getCitiesForPresetRegion(regionName: string | null | undefined): Set<string> {
+export function getPresetCitiesForRegion(regionName: string | null | undefined): string[] {
   const target = norm(regionName);
-  if (!target) return new Set();
+  if (!target) return [];
   const match = WORLD_CITY_REGIONS.find(
     (r) => norm(r.label) === target || norm(r.id) === target
   );
-  if (!match) return new Set();
-  return new Set(match.cities.map((c) => norm(c)));
+  if (!match) return [];
+  return [...match.cities];
+}
+
+function getCitiesSetForPresetRegion(regionName: string | null | undefined): Set<string> {
+  return new Set(getPresetCitiesForRegion(regionName).map((c) => norm(c)));
 }
 
 /**
@@ -81,9 +111,112 @@ export function isSubordinateCityAdmin(
   const mgrCities = new Set(
     (regionAdmin.adminJurisdiction || []).map((c) => norm(c)).filter(Boolean)
   );
-  const presetRegionCities = getCitiesForPresetRegion(regionAdmin.adminScopeRegion);
+  const presetRegionCities = getCitiesSetForPresetRegion(regionAdmin.adminScopeRegion);
 
   return subCities.every((city) => mgrCities.has(city) || presetRegionCities.has(city));
+}
+
+/**
+ * Compute effective cities an admin is responsible for:
+ * - GLOBAL: [] (global oversight across all platform cities; never tied to specific cities)
+ * - CITY:   strictly their directly assigned cities (1-3)
+ * - REGION:
+ *   - scopeMode === 'direct': only their directly assigned cities (`adminJurisdiction`)
+ *   - scopeMode === 'region' (default): union of direct cities, preset cities in `adminScopeRegion`,
+ *     and all cities of subordinate CITY admins
+ */
+export function getEffectiveAdminCities(
+  admin: AdminHierarchyNode,
+  allAdmins: AdminHierarchyNode[],
+  scopeMode: AdminScopeMode = 'region'
+): string[] {
+  const tier = resolveAdminTier(admin);
+  if (tier === 'GLOBAL') {
+    return [];
+  }
+  const directCities = dedupeCities(admin.adminJurisdiction || []);
+  if (tier === 'CITY' || scopeMode === 'direct') {
+    return directCities;
+  }
+
+  const presetCities = getPresetCitiesForRegion(admin.adminScopeRegion);
+  const subordinateCities: string[] = [];
+  for (const candidate of allAdmins) {
+    if (isSubordinateCityAdmin(admin, candidate)) {
+      subordinateCities.push(...(candidate.adminJurisdiction || []));
+    }
+  }
+
+  return dedupeCities([...directCities, ...presetCities, ...subordinateCities]);
+}
+
+/**
+ * Compute which higher-tier admins an admin can explicitly address for internal support:
+ * - CITY admin:   eligible Regional Admins supervising their area + all active Super Admins
+ * - REGION admin: all active Super Admins only
+ * - GLOBAL admin: none (top of pyramid)
+ */
+export function getEligibleSupportRecipients<T extends AdminHierarchyNode>(
+  caller: AdminHierarchyNode,
+  allAdmins: T[]
+): {
+  regionalAdmins: Array<T & { isDirectSupervisor: boolean }>;
+  superAdmins: T[];
+} {
+  const callerTier = resolveAdminTier(caller);
+  if (callerTier === 'GLOBAL') {
+    return { regionalAdmins: [], superAdmins: [] };
+  }
+
+  const activeOthers = allAdmins.filter(
+    (a) => a.id !== caller.id && a.isActive !== false
+  );
+
+  const superAdmins = activeOthers
+    .filter((a) => resolveAdminTier(a) === 'GLOBAL')
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  if (callerTier === 'REGION') {
+    return { regionalAdmins: [], superAdmins };
+  }
+
+  // CITY caller: find Regional Admins overseeing this city admin
+  const allRegionAdmins = activeOthers.filter((a) => resolveAdminTier(a) === 'REGION');
+  const matchingRegionAdmins = allRegionAdmins.filter(
+    (reg) => caller.supervisorId === reg.id || isSubordinateCityAdmin(reg, caller)
+  );
+
+  // If no Regional Admin matches geographically yet, fall back to all active Regional Admins
+  const pool = matchingRegionAdmins.length > 0 ? matchingRegionAdmins : allRegionAdmins;
+
+  const regionalAdmins = pool
+    .map((reg) => ({
+      ...reg,
+      isDirectSupervisor: caller.supervisorId === reg.id,
+    }))
+    .sort((a, b) => {
+      if (a.isDirectSupervisor && !b.isDirectSupervisor) return -1;
+      if (!a.isDirectSupervisor && b.isDirectSupervisor) return 1;
+      return a.name.localeCompare(b.name);
+    });
+
+  return { regionalAdmins, superAdmins };
+}
+
+/**
+ * Returns true iff `caller` is permitted to open a direct ADMIN_INTERNAL ticket addressed to `target`.
+ */
+export function canAdminTargetRecipient(
+  caller: AdminHierarchyNode,
+  target: AdminHierarchyNode,
+  allAdmins: AdminHierarchyNode[]
+): boolean {
+  if (!target || target.id === caller.id || target.isActive === false) return false;
+  const { regionalAdmins, superAdmins } = getEligibleSupportRecipients(caller, allAdmins);
+  return (
+    regionalAdmins.some((r) => r.id === target.id) ||
+    superAdmins.some((s) => s.id === target.id)
+  );
 }
 
 /**

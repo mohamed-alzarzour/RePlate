@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin, buildScopedModRequestWhere } from '@/lib/admin-auth';
+import {
+  requireAdmin,
+  parseAdminScopeMode,
+  buildScopedModRequestWhere,
+} from '@/lib/admin-auth';
 import { andWhere } from '@/lib/admin-jurisdiction';
 
 function buildStatusFilter(rawStatus: string | null): Prisma.ModificationRequestWhereInput {
@@ -33,8 +37,9 @@ export async function GET(request?: NextRequest) {
     const { ctx } = authRes;
 
     const statusParam = request?.nextUrl?.searchParams.get('status') ?? 'pending';
+    const scopeMode = parseAdminScopeMode(request?.nextUrl?.searchParams.get('scope'));
     const statusFilter = buildStatusFilter(statusParam);
-    const regionFilter = buildScopedModRequestWhere(ctx);
+    const regionFilter = buildScopedModRequestWhere(ctx, scopeMode);
     const assignmentFilter = ctx.isGlobal
       ? {}
       : {

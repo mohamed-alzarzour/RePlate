@@ -1,8 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
+  MAX_CITY_ADMIN_CITIES,
   resolveAdminTier,
   getVisibleLogAdminIds,
   canViewAdminLogs,
+  getEffectiveAdminCities,
+  getEligibleSupportRecipients,
+  canAdminTargetRecipient,
   type AdminHierarchyNode,
 } from '@/lib/admin-hierarchy';
 
@@ -14,6 +18,29 @@ const superAdmin: AdminHierarchyNode = {
   adminScopeRegion: null,
   supervisorId: null,
   adminJurisdiction: [],
+  isActive: true,
+};
+
+const superAdmin2: AdminHierarchyNode = {
+  id: 'adm_super_2',
+  name: 'Selim Demir',
+  email: 'superadmin2@replate.com',
+  adminTier: 'GLOBAL',
+  adminScopeRegion: null,
+  supervisorId: null,
+  adminJurisdiction: [],
+  isActive: true,
+};
+
+const inactiveSuperAdmin: AdminHierarchyNode = {
+  id: 'adm_super_inactive',
+  name: 'Inactive Global',
+  email: 'inactive@replate.com',
+  adminTier: 'GLOBAL',
+  adminScopeRegion: null,
+  supervisorId: null,
+  adminJurisdiction: [],
+  isActive: false,
 };
 
 const regionTurkey: AdminHierarchyNode = {
@@ -68,6 +95,8 @@ const cityBerlin: AdminHierarchyNode = {
 
 const allAdmins = [
   superAdmin,
+  superAdmin2,
+  inactiveSuperAdmin,
   regionTurkey,
   regionEurope,
   cityKarabuk,
@@ -115,5 +144,92 @@ describe('Admin Management Pyramid Hierarchy & Audit Log Scoping', () => {
     expect(canViewAdminLogs(cityKarabuk, 'adm_city_kst', allAdmins)).toBe(false);
     expect(canViewAdminLogs(cityKarabuk, 'adm_reg_tr', allAdmins)).toBe(false);
     expect(canViewAdminLogs(cityKarabuk, 'adm_super', allAdmins)).toBe(false);
+  });
+
+  it('keeps REGION tier as REGION even when 0 direct cities are assigned and enforces MAX_CITY_ADMIN_CITIES = 3', () => {
+    expect(MAX_CITY_ADMIN_CITIES).toBe(3);
+    expect(
+      resolveAdminTier({
+        adminTier: 'REGION',
+        adminScopeRegion: 'Turkey',
+        adminJurisdiction: [],
+      })
+    ).toBe('REGION');
+    expect(
+      resolveAdminTier({
+        adminTier: 'CITY',
+        adminJurisdiction: [],
+      })
+    ).toBe('CITY');
+  });
+
+  it('computes effective cities for CITY, REGION (region vs direct), and GLOBAL accurately', () => {
+    // CITY admin: strictly own cities
+    expect(getEffectiveAdminCities(cityKarabuk, allAdmins)).toEqual(['Karabük']);
+
+    // REGION admin in direct mode: strictly direct assigned cities
+    expect(getEffectiveAdminCities(regionTurkey, allAdmins, 'direct')).toEqual(['Karabük', 'Bolu']);
+
+    // REGION admin in region mode: direct + Turkey preset + subordinate City Admin custom cities
+    const customSubCity: AdminHierarchyNode = {
+      id: 'adm_city_custom',
+      name: 'Custom Town Admin',
+      email: 'custom@replate.com',
+      adminTier: 'CITY',
+      adminScopeRegion: 'Turkey',
+      supervisorId: 'adm_reg_tr',
+      adminJurisdiction: ['Eflani'],
+    };
+    const regionCities = getEffectiveAdminCities(regionTurkey, [...allAdmins, customSubCity], 'region');
+    expect(regionCities).toContain('Karabük');
+    expect(regionCities).toContain('Bolu');
+    expect(regionCities).toContain('Istanbul');
+    expect(regionCities).toContain('Kastamonu');
+    expect(regionCities).toContain('Eflani');
+    expect(regionCities).not.toContain('Berlin');
+
+    // Country-only REGION admin with 0 direct cities
+    const turkeyOnlyRegion: AdminHierarchyNode = {
+      id: 'adm_reg_tr_only',
+      name: 'Turkey Oversight',
+      email: 'tr-only@replate.com',
+      adminTier: 'REGION',
+      adminScopeRegion: 'Turkey',
+      supervisorId: 'adm_super',
+      adminJurisdiction: [],
+    };
+    expect(getEffectiveAdminCities(turkeyOnlyRegion, allAdmins, 'direct')).toEqual([]);
+    expect(getEffectiveAdminCities(turkeyOnlyRegion, allAdmins, 'region')).toContain('Ankara');
+
+    // GLOBAL admin returns []
+    expect(getEffectiveAdminCities(superAdmin, allAdmins)).toEqual([]);
+  });
+
+  it('computes targeted internal support recipients strictly per pyramid tier and excludes inactive admins', () => {
+    // City admin in Turkey -> Turkey Regional Admin + active Super Admins ONLY
+    const cityRecipients = getEligibleSupportRecipients(cityKarabuk, allAdmins);
+    expect(cityRecipients.regionalAdmins.map((a) => a.id)).toEqual(['adm_reg_tr']);
+    expect(cityRecipients.superAdmins.map((a) => a.id).sort()).toEqual(['adm_super', 'adm_super_2']);
+
+    expect(canAdminTargetRecipient(cityKarabuk, regionTurkey, allAdmins)).toBe(true);
+    expect(canAdminTargetRecipient(cityKarabuk, superAdmin, allAdmins)).toBe(true);
+    expect(canAdminTargetRecipient(cityKarabuk, superAdmin2, allAdmins)).toBe(true);
+    expect(canAdminTargetRecipient(cityKarabuk, inactiveSuperAdmin, allAdmins)).toBe(false);
+    expect(canAdminTargetRecipient(cityKarabuk, regionEurope, allAdmins)).toBe(false);
+    expect(canAdminTargetRecipient(cityKarabuk, cityKastamonuImplicit, allAdmins)).toBe(false);
+    expect(canAdminTargetRecipient(cityKarabuk, cityKarabuk, allAdmins)).toBe(false);
+
+    // Region admin -> active Super Admins ONLY
+    const regionRecipients = getEligibleSupportRecipients(regionTurkey, allAdmins);
+    expect(regionRecipients.regionalAdmins).toEqual([]);
+    expect(regionRecipients.superAdmins.map((a) => a.id).sort()).toEqual(['adm_super', 'adm_super_2']);
+    expect(canAdminTargetRecipient(regionTurkey, superAdmin2, allAdmins)).toBe(true);
+    expect(canAdminTargetRecipient(regionTurkey, regionEurope, allAdmins)).toBe(false);
+    expect(canAdminTargetRecipient(regionTurkey, cityKarabuk, allAdmins)).toBe(false);
+
+    // Super admin -> no higher escalation target
+    const superRecipients = getEligibleSupportRecipients(superAdmin, allAdmins);
+    expect(superRecipients.regionalAdmins).toEqual([]);
+    expect(superRecipients.superAdmins).toEqual([]);
   });
 });
