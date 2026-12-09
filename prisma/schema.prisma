@@ -4,9 +4,8 @@
 // =============================================================================
 
 generator client {
-  provider        = "prisma-client-js"
-  previewFeatures = ["driverAdapters"]
-  engineType      = "library"
+  provider   = "prisma-client-js"
+  engineType = "library"
 }
 
 datasource db {
@@ -28,9 +27,11 @@ model User {
   role              UserRole  @default(CUSTOMER)
   emailVerified     Boolean   @default(false)
   phoneVerified     Boolean   @default(false)
-  isActive          Boolean   @default(true)
-  lastLoginAt       DateTime?
-  fcmToken          String?   // Firebase Cloud Messaging token for push notifications
+  isActive                Boolean   @default(true)
+  tokenVersion            Int       @default(0) // Incremented on ban or password change to revoke JWTs
+  lastLoginAt             DateTime?
+  fcmToken                String?   // Firebase Cloud Messaging token for push notifications
+  notificationPreferences Json?     // { orderUpdates, rescueDeals, promotions, newsletter }
   
   // Admin fields
   adminJurisdiction String[]  @default([]) // Array of cities/regions this admin is responsible for
@@ -41,6 +42,8 @@ model User {
   // Relations
   ownedRestaurants  Restaurant[]
   orders            Order[]            @relation("CustomerOrders")
+  courierDeliveries Order[]            @relation("CourierDeliveries")
+  courierProfile    CourierProfile?
   orderGroups       OrderGroup[]       @relation("CustomerOrderGroups")
   addresses         Address[]
   reviews           Review[]
@@ -50,6 +53,7 @@ model User {
   supportTickets    SupportTicket[]
   ticketMessages    TicketMessage[]
   auditLogs         AuditLog[]         @relation("AuditLogs")
+  couponUsages      CouponUsage[]
 
 
 
@@ -71,7 +75,35 @@ model VerificationToken {
 enum UserRole {
   CUSTOMER
   RESTAURANT_OWNER
+  COURIER
   ADMIN
+}
+
+model CourierProfile {
+  id               String      @id @default(cuid())
+  userId           String      @unique
+  vehicleType      VehicleType @default(MOTORCYCLE)
+  licensePlate     String?
+  isAvailable      Boolean     @default(false)
+  currentLatitude  Float?
+  currentLongitude Float?
+  lastLocationAt   DateTime?
+  totalDeliveries  Int         @default(0)
+  rating           Float       @default(5.0)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([isAvailable])
+  @@map("courier_profiles")
+}
+
+enum VehicleType {
+  WALKING
+  BICYCLE
+  MOTORCYCLE
+  CAR
 }
 
 
@@ -94,7 +126,7 @@ model Restaurant {
   city                String
   state               String
   zipCode             String
-  country             String   @default("USA")
+  country             String   @default("Turkey")
   latitude            Float
   longitude           Float
   
@@ -128,7 +160,8 @@ model Restaurant {
   
   // Settings
   minimumOrderAmount  Float    @default(0)
-  deliveryFee         Float    @default(2.99)
+  deliveryFee         Float    @default(15)
+  commissionRate      Float    @default(0.15) // Platform commission rate (15% default)
   estimatedPrepTime   Int      @default(30)  // Minutes
   deliveryRadius      Float    @default(10)  // Kilometers
   enabledCategories   String[] @default([]) // Selected categories from master list. Force sync.
@@ -335,6 +368,9 @@ model MenuItemOption {
   id         String  @id @default(cuid())
   menuItemId String
   name       String  // e.g., "Size", "Spice Level"
+  isRequired Boolean @default(false)
+  minSelect  Int     @default(0)
+  maxSelect  Int     @default(1)
   choices    MenuItemOptionChoice[]
 
   menuItem MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
@@ -406,9 +442,13 @@ model Order {
   customerId            String
   orderGroupId          String?
   restaurantId          String
+  courierId             String?
   
   // Status
   status                OrderStatus @default(PENDING)
+  cancellationReason    String?
+  cancelledAt           DateTime?
+  cancelledBy           String?
   
   // Pricing
   subtotal              Float
@@ -417,6 +457,8 @@ model Order {
   tax                   Float
   tip                   Float       @default(0)
   discount              Float       @default(0)
+  couponId              String?
+  couponCode            String?
   total                 Float
   
   // Delivery Details
@@ -450,14 +492,17 @@ model Order {
 
   // Relations
   customer              User        @relation("CustomerOrders", fields: [customerId], references: [id])
+  courier               User?       @relation("CourierDeliveries", fields: [courierId], references: [id])
   orderGroup            OrderGroup? @relation(fields: [orderGroupId], references: [id])
   restaurant            Restaurant  @relation(fields: [restaurantId], references: [id])
+  coupon                Coupon?     @relation(fields: [couponId], references: [id])
   items                 OrderItem[]
   statusHistory         OrderStatusHistory[]
   payments              Payment[]
   supportTickets        SupportTicket[]
 
   @@index([customerId])
+  @@index([courierId])
   @@index([orderGroupId])
   @@index([restaurantId])
   @@index([status])
@@ -631,6 +676,8 @@ model NightlyRescueClaim {
   id                 String      @id @default(cuid())
   rescueItemId       String
   userId             String
+  orderId            String?
+  pickupCode         String?     @unique // 6-char pickup verification PIN
   quantity           Int
   totalPrice         Float
   status             ClaimStatus @default(PENDING)
@@ -644,6 +691,7 @@ model NightlyRescueClaim {
 
   @@index([rescueItemId])
   @@index([userId])
+  @@index([orderId])
   @@map("nightly_rescue_claims")
 }
 
@@ -744,7 +792,7 @@ model Address {
   city      String
   state     String
   zipCode   String
-  country   String   @default("USA")
+  country   String   @default("Turkey")
   latitude  Float
   longitude Float
   
@@ -947,22 +995,55 @@ model AuditLog {
 // =============================================================================
 
 model Coupon {
-  id             String       @id @default(cuid())
-  code           String       @unique
+  id             String        @id @default(cuid())
+  code           String        @unique
   discountType   DiscountType
-  value          Float        // Percentage (0-100) or fixed amount
+  value          Float         // Percentage (0-100) or fixed amount
   expirationDate DateTime
-  usageLimit     Int?         // Max number of uses (null = unlimited)
-  usedCount      Int          @default(0)
-  minOrderAmount Float?       // Minimum order amount to use coupon
-  isActive       Boolean      @default(true)
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  usageLimit     Int?          // Max number of uses (null = unlimited)
+  maxUsesPerUser Int           @default(1)
+  usedCount      Int           @default(0)
+  minOrderAmount Float?        // Minimum order amount to use coupon
+  isActive       Boolean       @default(true)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  orders         Order[]
+  usages         CouponUsage[]
 
   @@index([code])
   @@index([isActive])
   @@index([expirationDate])
   @@map("coupons")
+}
+
+model CouponUsage {
+  id       String   @id @default(cuid())
+  couponId String
+  userId   String
+  orderId  String?
+  usedAt   DateTime @default(now())
+
+  coupon Coupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([couponId, userId])
+  @@map("coupon_usages")
+}
+
+// =============================================================================
+// WEBHOOK IDEMPOTENCY LOG
+// =============================================================================
+
+model WebhookEvent {
+  id          String   @id @default(cuid())
+  provider    String   @default("STRIPE")
+  eventId     String   @unique
+  eventType   String
+  processedAt DateTime @default(now())
+
+  @@index([provider, eventType])
+  @@map("webhook_events")
 }
 
 enum DiscountType {

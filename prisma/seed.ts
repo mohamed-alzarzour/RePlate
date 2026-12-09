@@ -1,87 +1,286 @@
 import 'dotenv/config';
-import { PrismaClient } from '@prisma/client';
+import {
+  Allergen,
+  CuisineType,
+  DayOfWeek,
+  DietaryTag,
+  PrismaClient,
+  type Restaurant,
+  type User,
+} from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { hash } from 'bcryptjs';
+
+if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PROD_SEED !== 'true') {
+  console.error('❌ Refusing to run destructive seed script in production!');
+  process.exit(1);
+}
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
-// =============================================================================
-// REGIONAL RESTAURANT DATA
-// =============================================================================
-const REGIONS = {
+interface SeedRestaurantDef {
+  name: string;
+  slug: string;
+  cuisine: CuisineType;
+  priceRange: string;
+  deliveryFee: number;
+  minimumOrderAmount: number;
+  desc: string;
+  rating: number;
+  reviewCount: number;
+}
+
+const REGIONS: Record<
+  'Karabük' | 'Kastamonu' | 'Bolu',
+  { restaurants: SeedRestaurantDef[]; coords: { lat: number; lng: number }; zip: string }
+> = {
   Karabük: {
     restaurants: [
-      { name: 'Safranbolu Sofrası', slug: 'safranbolu-sofrasi', cuisine: 'TURKISH', desc: 'Authentic Safranbolu cuisine with traditional recipes passed down for generations.' },
-      { name: 'Karabük Kebap Evi', slug: 'karabuk-kebap', cuisine: 'MEDITERRANEAN', desc: 'Premium kebabs grilled to perfection with locally sourced ingredients.' },
-      { name: 'Yeşil Vadi Cafe', slug: 'yesil-vadi', cuisine: 'BAKERY', desc: 'Artisan pastries, fresh-baked breads, and specialty Turkish coffee.' },
+      {
+        name: 'Safranbolu Sofrası',
+        slug: 'safranbolu-sofrasi',
+        cuisine: 'TURKISH',
+        priceRange: '₺₺',
+        deliveryFee: 15,
+        minimumOrderAmount: 100,
+        desc: 'Authentic Safranbolu cuisine with traditional recipes passed down for generations.',
+        rating: 4.8,
+        reviewCount: 42,
+      },
+      {
+        name: 'Karabük Kebap Evi',
+        slug: 'karabuk-kebap',
+        cuisine: 'MEDITERRANEAN',
+        priceRange: '₺₺',
+        deliveryFee: 12,
+        minimumOrderAmount: 90,
+        desc: 'Premium charcoal-grilled kebabs prepared fresh with locally sourced ingredients.',
+        rating: 4.6,
+        reviewCount: 31,
+      },
+      {
+        name: 'Yeşil Vadi Cafe',
+        slug: 'yesil-vadi',
+        cuisine: 'BAKERY',
+        priceRange: '₺',
+        deliveryFee: 0,
+        minimumOrderAmount: 60,
+        desc: 'Artisan pastries, fresh-baked sourdough breads, and specialty Turkish coffee.',
+        rating: 4.7,
+        reviewCount: 28,
+      },
     ],
     coords: { lat: 41.2061, lng: 32.6204 },
     zip: '78000',
   },
   Kastamonu: {
     restaurants: [
-      { name: 'Kastamonu Mantı House', slug: 'kastamonu-manti', cuisine: 'TURKISH', desc: 'Famous Kastamonu mantı and traditional Black Sea dishes.' },
-      { name: 'İnebolu Balık', slug: 'inebolu-balik', cuisine: 'SEAFOOD', desc: 'Fresh Black Sea fish delivered daily from İnebolu harbor.' },
-      { name: 'Ilgaz Mountain Grill', slug: 'ilgaz-grill', cuisine: 'BBQ', desc: 'Wood-fired grills with panoramic mountain views.' },
+      {
+        name: 'Kastamonu Mantı House',
+        slug: 'kastamonu-manti',
+        cuisine: 'TURKISH',
+        priceRange: '₺₺',
+        deliveryFee: 15,
+        minimumOrderAmount: 85,
+        desc: 'Handmade Kastamonu mantı, etli ekmek, and traditional Black Sea dishes.',
+        rating: 4.9,
+        reviewCount: 54,
+      },
+      {
+        name: 'İnebolu Balık',
+        slug: 'inebolu-balik',
+        cuisine: 'SEAFOOD',
+        priceRange: '₺₺₺',
+        deliveryFee: 20,
+        minimumOrderAmount: 150,
+        desc: 'Fresh Black Sea fish delivered daily straight from İnebolu harbor.',
+        rating: 4.5,
+        reviewCount: 19,
+      },
+      {
+        name: 'Ilgaz Mountain Grill',
+        slug: 'ilgaz-grill',
+        cuisine: 'BBQ',
+        priceRange: '₺₺',
+        deliveryFee: 18,
+        minimumOrderAmount: 120,
+        desc: 'Wood-fired meats and mountain-style appetizers.',
+        rating: 4.4,
+        reviewCount: 23,
+      },
     ],
     coords: { lat: 41.3887, lng: 33.7827 },
     zip: '37000',
   },
   Bolu: {
     restaurants: [
-      { name: 'Abant Gölü Restaurant', slug: 'abant-golu', cuisine: 'TURKISH', desc: 'Lakeside dining with Bolu\'s renowned culinary traditions.' },
+      {
+        name: 'Abant Gölü Restaurant',
+        slug: 'abant-golu',
+        cuisine: 'TURKISH',
+        priceRange: '₺₺₺',
+        deliveryFee: 20,
+        minimumOrderAmount: 130,
+        desc: "Lakeside dining showcasing Bolu's renowned culinary heritage.",
+        rating: 4.7,
+        reviewCount: 37,
+      },
     ],
     coords: { lat: 40.7356, lng: 31.6061 },
     zip: '14000',
   },
 };
 
-const MENU_ITEMS = [
-  { name: 'Signature Main Course', desc: 'Our chef\'s finest creation.', price: 180, category: 'Main Course' },
-  { name: 'House Appetizer', desc: 'Traditional starter plate.', price: 75, category: 'Appetizers' },
-  { name: 'Fresh Salad', desc: 'Seasonal greens with house dressing.', price: 55, category: 'Salads' },
-  { name: 'House Drink', desc: 'Refreshing beverage.', price: 35, category: 'Beverages' },
-  { name: 'Chef\'s Dessert', desc: 'Sweet ending to your meal.', price: 65, category: 'Desserts' },
+const ALL_DAYS: DayOfWeek[] = [
+  'MONDAY',
+  'TUESDAY',
+  'WEDNESDAY',
+  'THURSDAY',
+  'FRIDAY',
+  'SATURDAY',
+  'SUNDAY',
 ];
 
-// =============================================================================
-// MAIN SEED FUNCTION
-// =============================================================================
-async function main() {
-  console.log('🗑️  Clearing database...');
+interface SeedMenuDef {
+  name: string;
+  desc: string;
+  price: number;
+  category: string;
+  calories: number;
+  prepTime: number;
+  isPopular: boolean;
+  allergens: Allergen[];
+  dietaryTags: DietaryTag[];
+  withOptions?: boolean;
+}
+
+const MENU_ITEMS: SeedMenuDef[] = [
+  {
+    name: 'Signature Main Course',
+    desc: "Our chef's finest slow-cooked Anatolian house special served with warm flatbread.",
+    price: 180,
+    category: 'Main Course',
+    calories: 680,
+    prepTime: 25,
+    isPopular: true,
+    allergens: ['GLUTEN'],
+    dietaryTags: ['HALAL', 'HIGH_PROTEIN'],
+    withOptions: true,
+  },
+  {
+    name: 'House Mezze Platter',
+    desc: 'Assorted traditional starters with olive oil, yogurt dips, and roasted peppers.',
+    price: 85,
+    category: 'Starters',
+    calories: 320,
+    prepTime: 10,
+    isPopular: true,
+    allergens: ['MILK', 'SESAME'],
+    dietaryTags: ['VEGETARIAN', 'HALAL'],
+  },
+  {
+    name: 'Fresh Garden Salad',
+    desc: 'Crisp seasonal greens, cherry tomatoes, pomegranate dressing, and toasted walnuts.',
+    price: 65,
+    category: 'Salads',
+    calories: 210,
+    prepTime: 8,
+    isPopular: false,
+    allergens: ['TREE_NUTS'],
+    dietaryTags: ['VEGAN', 'VEGETARIAN', 'GLUTEN_FREE'],
+  },
+  {
+    name: 'Traditional Ayran',
+    desc: 'Chilled, frothy house-made yogurt drink.',
+    price: 35,
+    category: 'Drinks',
+    calories: 95,
+    prepTime: 2,
+    isPopular: false,
+    allergens: ['MILK'],
+    dietaryTags: ['VEGETARIAN', 'GLUTEN_FREE', 'HALAL'],
+  },
+  {
+    name: 'Pistachio Baklava (3 pcs)',
+    desc: 'Hand-rolled flaky pastry filled with Gaziantep pistachios and light syrup.',
+    price: 95,
+    category: 'Desserts',
+    calories: 440,
+    prepTime: 5,
+    isPopular: true,
+    allergens: ['GLUTEN', 'TREE_NUTS', 'MILK'],
+    dietaryTags: ['VEGETARIAN', 'HALAL'],
+  },
+];
+
+async function clearDatabase() {
+  // Delete in strict reverse-dependency order so FK RESTRICT constraints never fail
+  await prisma.webhookEvent.deleteMany();
+  await prisma.couponUsage.deleteMany();
   await prisma.auditLog.deleteMany();
   await prisma.notification.deleteMany();
   await prisma.ticketMessage.deleteMany();
   await prisma.supportTicket.deleteMany();
   await prisma.modificationRequest.deleteMany();
+  await prisma.reviewResponse.deleteMany();
+  await prisma.review.deleteMany();
+  await prisma.favorite.deleteMany();
+  await prisma.offer.deleteMany();
+  await prisma.nightlyRescueClaim.deleteMany();
+  await prisma.payment.deleteMany();
   await prisma.orderItem.deleteMany();
   await prisma.orderStatusHistory.deleteMany();
   await prisma.order.deleteMany();
+  await prisma.orderGroup.deleteMany();
+  await prisma.coupon.deleteMany();
+  await prisma.nightlyRescueItem.deleteMany();
+  await prisma.menuItemOptionChoice.deleteMany();
+  await prisma.menuItemOption.deleteMany();
   await prisma.menuItem.deleteMany();
+  await prisma.restaurantTask.deleteMany();
   await prisma.operatingHours.deleteMany();
   await prisma.address.deleteMany();
+  await prisma.courierProfile.deleteMany();
+  await prisma.verificationToken.deleteMany();
   await prisma.restaurant.deleteMany();
   await prisma.user.deleteMany();
+}
+
+async function main() {
+  console.log('🗑️  Clearing database...');
+  await clearDatabase();
   console.log('  ✓ Database cleared\n');
 
   const passwordHash = await hash('password123', 12);
 
   // =====================================================
-  // ADMINS
+  // ADMINS (Global + Regional)
   // =====================================================
   console.log('👑 Creating admins...');
 
+  const globalAdmin = await prisma.user.create({
+    data: {
+      name: 'Super Admin',
+      email: 'admin@replate.com',
+      passwordHash,
+      role: 'ADMIN',
+      emailVerified: true,
+      adminJurisdiction: [],
+    },
+  });
+
   const adminKarabuk1 = await prisma.user.create({
     data: {
-      name: 'Admin Kemal (Karabük)',
+      name: 'Admin Kemal (Karabük & Bolu)',
       email: 'admin.karabuk@replate.com',
       passwordHash,
       role: 'ADMIN',
-      adminJurisdiction: ['Karabük', 'Bolu'], // Covers both regions
-    }
+      emailVerified: true,
+      adminJurisdiction: ['Karabük', 'Bolu'],
+    },
   });
 
   const adminKarabuk2 = await prisma.user.create({
@@ -90,8 +289,9 @@ async function main() {
       email: 'admin.elif@replate.com',
       passwordHash,
       role: 'ADMIN',
+      emailVerified: true,
       adminJurisdiction: ['Karabük'],
-    }
+    },
   });
 
   const adminKastamonu = await prisma.user.create({
@@ -100,464 +300,719 @@ async function main() {
       email: 'admin.kastamonu@replate.com',
       passwordHash,
       role: 'ADMIN',
+      emailVerified: true,
       adminJurisdiction: ['Kastamonu'],
-    }
+    },
   });
 
-  console.log(`  ✓ ${adminKarabuk1.name} — regions: Karabük, Bolu`);
-  console.log(`  ✓ ${adminKarabuk2.name} — regions: Karabük`);
-  console.log(`  ✓ ${adminKastamonu.name} — regions: Kastamonu\n`);
+  console.log(`  ✓ ${globalAdmin.email} (Global)`);
+  console.log(`  ✓ ${adminKarabuk1.email} (Karabük, Bolu)`);
+  console.log(`  ✓ ${adminKarabuk2.email} (Karabük)`);
+  console.log(`  ✓ ${adminKastamonu.email} (Kastamonu)\n`);
+
+  // =====================================================
+  // COURIERS
+  // =====================================================
+  console.log('🛵 Creating couriers...');
+
+  const courier1 = await prisma.user.create({
+    data: {
+      name: 'Burak Yıldız (Courier)',
+      email: 'courier1@replate.com',
+      phone: '+905551112233',
+      passwordHash,
+      role: 'COURIER',
+      emailVerified: true,
+      courierProfile: {
+        create: {
+          vehicleType: 'MOTORCYCLE',
+          licensePlate: '78 REP 01',
+          isAvailable: true,
+          currentLatitude: 41.2075,
+          currentLongitude: 32.622,
+          lastLocationAt: new Date(),
+          totalDeliveries: 124,
+          rating: 4.9,
+        },
+      },
+    },
+  });
+
+  const courier2 = await prisma.user.create({
+    data: {
+      name: 'Deniz Şahin (Courier)',
+      email: 'courier2@replate.com',
+      phone: '+905554445566',
+      passwordHash,
+      role: 'COURIER',
+      emailVerified: true,
+      courierProfile: {
+        create: {
+          vehicleType: 'BICYCLE',
+          isAvailable: true,
+          currentLatitude: 41.3895,
+          currentLongitude: 33.784,
+          lastLocationAt: new Date(),
+          totalDeliveries: 68,
+          rating: 4.8,
+        },
+      },
+    },
+  });
+
+  console.log(`  ✓ ${courier1.email} (Karabük)`);
+  console.log(`  ✓ ${courier2.email} (Kastamonu)\n`);
 
   // =====================================================
   // CUSTOMERS PER REGION
   // =====================================================
   console.log('👤 Creating customers...');
-  const customers: Record<string, any[]> = { Karabük: [], Kastamonu: [], Bolu: [] };
+  const customers: Record<'Karabük' | 'Kastamonu' | 'Bolu', User[]> = {
+    Karabük: [],
+    Kastamonu: [],
+    Bolu: [],
+  };
 
-  // Karabük customers
   for (const c of [
     { name: 'Ali Yılmaz', email: 'ali@customer.com' },
     { name: 'Fatma Demir', email: 'fatma@customer.com' },
     { name: 'Hasan Kaya', email: 'hasan@customer.com' },
   ]) {
     const user = await prisma.user.create({
-      data: { name: c.name, email: c.email, passwordHash, role: 'CUSTOMER' }
+      data: { name: c.name, email: c.email, passwordHash, role: 'CUSTOMER', emailVerified: true },
     });
     await prisma.address.create({
       data: {
-        userId: user.id, label: 'Home', street: 'Cumhuriyet Cad. No:12',
-        city: 'Karabük', state: 'TR', zipCode: '78000', country: 'Turkey',
-        latitude: 41.2061, longitude: 32.6204, isDefault: true,
-      }
+        userId: user.id,
+        label: 'Home',
+        street: 'Cumhuriyet Cad. No:12',
+        apartment: 'Floor 3, Apt 6',
+        city: 'Karabük',
+        state: 'Karabük',
+        zipCode: '78000',
+        country: 'Turkey',
+        latitude: 41.2061,
+        longitude: 32.6204,
+        isDefault: true,
+      },
     });
-    customers['Karabük'].push(user);
-    console.log(`  ✓ ${c.name} (Karabük)`);
+    customers.Karabük.push(user);
   }
 
-  // Kastamonu customers
   for (const c of [
     { name: 'Zeynep Çelik', email: 'zeynep@customer.com' },
     { name: 'Emre Arslan', email: 'emre@customer.com' },
     { name: 'Selin Koç', email: 'selin@customer.com' },
   ]) {
     const user = await prisma.user.create({
-      data: { name: c.name, email: c.email, passwordHash, role: 'CUSTOMER' }
+      data: { name: c.name, email: c.email, passwordHash, role: 'CUSTOMER', emailVerified: true },
     });
     await prisma.address.create({
       data: {
-        userId: user.id, label: 'Home', street: 'İstiklal Cad. No:8',
-        city: 'Kastamonu', state: 'TR', zipCode: '37000', country: 'Turkey',
-        latitude: 41.3887, longitude: 33.7827, isDefault: true,
-      }
+        userId: user.id,
+        label: 'Home',
+        street: 'İstiklal Cad. No:8',
+        apartment: 'Floor 2, Apt 4',
+        city: 'Kastamonu',
+        state: 'Kastamonu',
+        zipCode: '37000',
+        country: 'Turkey',
+        latitude: 41.3887,
+        longitude: 33.7827,
+        isDefault: true,
+      },
     });
-    customers['Kastamonu'].push(user);
-    console.log(`  ✓ ${c.name} (Kastamonu)`);
+    customers.Kastamonu.push(user);
   }
 
-  // Bolu customer
   const boluCustomer = await prisma.user.create({
-    data: { name: 'Murat Özkan', email: 'murat@customer.com', passwordHash, role: 'CUSTOMER' }
+    data: { name: 'Murat Özkan', email: 'murat@customer.com', passwordHash, role: 'CUSTOMER', emailVerified: true },
   });
   await prisma.address.create({
     data: {
-      userId: boluCustomer.id, label: 'Home', street: 'Abant Yolu No:3',
-      city: 'Bolu', state: 'TR', zipCode: '14000', country: 'Turkey',
-      latitude: 40.7356, longitude: 31.6061, isDefault: true,
-    }
+      userId: boluCustomer.id,
+      label: 'Home',
+      street: 'Abant Yolu No:3',
+      city: 'Bolu',
+      state: 'Bolu',
+      zipCode: '14000',
+      country: 'Turkey',
+      latitude: 40.7356,
+      longitude: 31.6061,
+      isDefault: true,
+    },
   });
-  customers['Bolu'].push(boluCustomer);
-  console.log(`  ✓ Murat Özkan (Bolu)\n`);
+  customers.Bolu.push(boluCustomer);
+  console.log('  ✓ Created 7 customers with default Turkish addresses\n');
 
   // =====================================================
-  // PARTNERS & RESTAURANTS PER REGION
+  // PARTNERS, RESTAURANTS, MENUS & MODIFIERS
   // =====================================================
-  console.log('🍽️  Creating partners & restaurants...');
-  const allRestaurants: Record<string, any[]> = { Karabük: [], Kastamonu: [], Bolu: [] };
+  console.log('🍽️  Creating partners, restaurants, menus & options...');
+  const allRestaurants: Record<'Karabük' | 'Kastamonu' | 'Bolu', Restaurant[]> = {
+    Karabük: [],
+    Kastamonu: [],
+    Bolu: [],
+  };
   let partnerIndex = 1;
+  const now = new Date();
+  const rescueStart = new Date(now.getTime() - 30 * 60 * 1000); // Active right now
+  const rescueEnd = new Date(now.getTime() + 4 * 60 * 60 * 1000); // Ends in 4 hours
 
-  for (const [regionName, regionData] of Object.entries(REGIONS)) {
+  for (const [regionName, regionData] of Object.entries(REGIONS) as Array<
+    ['Karabük' | 'Kastamonu' | 'Bolu', (typeof REGIONS)['Karabük']]
+  >) {
     for (let i = 0; i < regionData.restaurants.length; i++) {
       const rData = regionData.restaurants[i];
 
-      // Create partner
       const partner = await prisma.user.create({
         data: {
           name: `Partner ${partnerIndex} (${regionName})`,
           email: `partner${partnerIndex}@replate.com`,
           passwordHash,
           role: 'RESTAURANT_OWNER',
-        }
+          emailVerified: true,
+        },
       });
 
-      // Create restaurant
       const restaurant = await prisma.restaurant.create({
         data: {
           ownerId: partner.id,
           name: rData.name,
           slug: rData.slug,
           description: rData.desc,
-          cuisineTypes: [rData.cuisine as any],
-          enabledCategories: [rData.cuisine.toLowerCase()],
+          cuisineTypes: [rData.cuisine],
+          enabledCategories: ['Main Course', 'Starters', 'Salads', 'Drinks', 'Desserts'],
+          priceRange: rData.priceRange,
+          paymentMethods: ['CREDIT_CARD', 'CASH'],
+          amenities: ['WIFI', 'PARKING'],
+          deliveryFee: rData.deliveryFee,
+          minimumOrderAmount: rData.minimumOrderAmount,
+          commissionRate: 0.15,
           city: regionName,
-          state: 'TR',
+          state: regionName,
           zipCode: regionData.zip,
           country: 'Turkey',
           address: `${100 + i} Ana Cadde`,
-          latitude: regionData.coords.lat + (i * 0.005),
-          longitude: regionData.coords.lng + (i * 0.005),
+          latitude: regionData.coords.lat + i * 0.004,
+          longitude: regionData.coords.lng + i * 0.004,
           isActive: true,
           isApproved: true,
           isVerified: true,
-          rating: 4.0 + Math.random() * 0.9,
-          reviewCount: Math.floor(Math.random() * 50) + 10,
+          acceptsRescue: true,
+          isRescueActive: i < 2,
+          rating: rData.rating,
+          reviewCount: rData.reviewCount,
+          sustainabilityScore: 4.6,
           operatingHours: {
-            create: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'].map((day) => ({
-              dayOfWeek: day as any,
+            create: ALL_DAYS.map((day) => ({
+              dayOfWeek: day,
               openTime: '09:00',
-              closeTime: '22:00',
-              isClosed: day === 'SUNDAY',
-            }))
-          }
-        }
+              closeTime: '23:30',
+              isClosed: false,
+              rescueStartTime: '21:00',
+              rescueEndTime: '02:00',
+            })),
+          },
+        },
       });
 
-      // Create menu items
       for (const item of MENU_ITEMS) {
-        await prisma.menuItem.create({
+        const createdItem = await prisma.menuItem.create({
           data: {
             restaurantId: restaurant.id,
             name: item.name,
             description: item.desc,
-            price: item.price + (partnerIndex * 5),
+            price: item.price + partnerIndex * 5,
             category: item.category,
+            calories: item.calories,
+            prepTime: item.prepTime,
+            isPopular: item.isPopular,
+            allergens: item.allergens,
+            dietaryTags: item.dietaryTags,
+            maxDailyQuantity: 40,
             isVisible: true,
             isAvailable: true,
             approvalStatus: 'APPROVED',
-          }
+            ...(item.withOptions
+              ? {
+                  itemOptions: {
+                    create: [
+                      {
+                        name: 'Portion Size',
+                        isRequired: true,
+                        minSelect: 1,
+                        maxSelect: 1,
+                        choices: {
+                          create: [
+                            { name: 'Regular', priceAdd: 0 },
+                            { name: 'Large (+35%)', priceAdd: 45 },
+                          ],
+                        },
+                      },
+                      {
+                        name: 'Extras',
+                        isRequired: false,
+                        minSelect: 0,
+                        maxSelect: 3,
+                        choices: {
+                          create: [
+                            { name: 'Extra Garlic Sauce', priceAdd: 12 },
+                            { name: 'Grilled Peppers', priceAdd: 15 },
+                            { name: 'Extra Warm Lavash', priceAdd: 10 },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                }
+              : {}),
+          },
         });
+
+        // Seed ACTIVE Nightly Rescue deals for first 2 restaurants per region on main & dessert items
+        if (i < 2 && (item.category === 'Main Course' || item.category === 'Desserts')) {
+          const originalPrice = createdItem.price;
+          const discountPercent = 50;
+          const rescuePrice = Math.round(originalPrice * (1 - discountPercent / 100));
+
+          await prisma.nightlyRescueItem.create({
+            data: {
+              restaurantId: restaurant.id,
+              menuItemId: createdItem.id,
+              originalPrice,
+              rescuePrice,
+              discountPercent,
+              quantityAvailable: 6,
+              quantityClaimed: 1,
+              listingDate: now,
+              listingStartTime: rescueStart,
+              listingEndTime: rescueEnd,
+              pickupWindowStart: rescueStart,
+              pickupWindowEnd: rescueEnd,
+              status: 'ACTIVE',
+              reason: 'END_OF_DAY',
+              conditionNotes: 'Freshly prepared today, packed warm for evening pickup.',
+              estimatedCO2Saved: 1.4,
+              estimatedWasteSaved: 0.55,
+            },
+          });
+        }
       }
 
       allRestaurants[regionName].push(restaurant);
-      console.log(`  ✓ ${rData.name} — partner${partnerIndex}@replate.com (${regionName})`);
       partnerIndex++;
     }
   }
 
-  // One unapproved restaurant for testing pending approvals
+  // One pending restaurant awaiting admin approval
   const pendingPartner = await prisma.user.create({
-    data: { name: 'Pending Partner', email: 'pending@replate.com', passwordHash, role: 'RESTAURANT_OWNER' }
+    data: {
+      name: 'Pending Partner',
+      email: 'pending@replate.com',
+      passwordHash,
+      role: 'RESTAURANT_OWNER',
+      emailVerified: true,
+    },
   });
   await prisma.restaurant.create({
     data: {
       ownerId: pendingPartner.id,
       name: 'Yeni Lezzet (Pending)',
       slug: 'yeni-lezzet-pending',
-      description: 'A new restaurant awaiting admin approval.',
-      cuisineTypes: ['TURKISH' as any],
-      enabledCategories: ['turkish'],
+      description: 'A new Karabük neighborhood kitchen awaiting admin approval.',
+      cuisineTypes: ['TURKISH'],
+      enabledCategories: ['Main Course', 'Starters'],
       city: 'Karabük',
-      state: 'TR', zipCode: '78000', country: 'Turkey',
+      state: 'Karabük',
+      zipCode: '78000',
+      country: 'Turkey',
       address: '200 Yeni Cadde',
-      latitude: 41.2100, longitude: 32.6250,
-      isActive: true, isApproved: false, isVerified: false,
-    }
+      latitude: 41.21,
+      longitude: 32.625,
+      isActive: true,
+      isApproved: false,
+      isVerified: false,
+    },
   });
-  console.log(`  ✓ Yeni Lezzet (Pending) — pending@replate.com (Karabük, unapproved)\n`);
+  console.log('  ✓ Created 7 approved restaurants + 1 pending + active Nightly Rescue deals\n');
 
   // =====================================================
-  // ORDERS
+  // COUPONS & OFFERS
   // =====================================================
-  console.log('📦 Creating orders...');
+  console.log('🎟️  Creating coupons & special offers...');
 
-  // Karabük orders
-  const kMenu1 = await prisma.menuItem.findFirst({ where: { restaurantId: allRestaurants['Karabük'][0].id } });
+  const nextMonth = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  await prisma.coupon.createMany({
+    data: [
+      {
+        code: 'WELCOME20',
+        discountType: 'PERCENT',
+        value: 20,
+        expirationDate: nextMonth,
+        usageLimit: 500,
+        maxUsesPerUser: 1,
+        minOrderAmount: 100,
+        isActive: true,
+      },
+      {
+        code: 'RESCUE50',
+        discountType: 'FIXED',
+        value: 50,
+        expirationDate: nextMonth,
+        usageLimit: 200,
+        maxUsesPerUser: 2,
+        minOrderAmount: 150,
+        isActive: true,
+      },
+      {
+        code: 'KARABUK25',
+        discountType: 'FIXED',
+        value: 25,
+        expirationDate: nextMonth,
+        usageLimit: 1000,
+        maxUsesPerUser: 3,
+        minOrderAmount: 80,
+        isActive: true,
+      },
+    ],
+  });
+
+  await prisma.offer.createMany({
+    data: [
+      {
+        restaurantId: allRestaurants.Karabük[0].id,
+        title: '20% Off Safranbolu Classics',
+        description: 'Enjoy 20% off all traditional main courses this week.',
+        discountPercentage: 20,
+        startDate: new Date(now.getTime() - 86400000),
+        endDate: nextMonth,
+        isActive: true,
+      },
+      {
+        restaurantId: allRestaurants.Karabük[1].id,
+        title: 'Evening Grill Feast -15%',
+        description: 'Special discount on charcoal kebabs & appetizers.',
+        discountPercentage: 15,
+        startDate: new Date(now.getTime() - 86400000),
+        endDate: nextMonth,
+        isActive: true,
+      },
+      {
+        restaurantId: allRestaurants.Kastamonu[0].id,
+        title: 'Handmade Mantı Week',
+        description: 'Freshly folded Kastamonu mantı at 25% off.',
+        discountPercentage: 25,
+        startDate: new Date(now.getTime() - 86400000),
+        endDate: nextMonth,
+        isActive: true,
+      },
+    ],
+  });
+  console.log('  ✓ Created 3 active coupons (WELCOME20, RESCUE50, KARABUK25) & 3 offers\n');
+
+  // =====================================================
+  // FAVORITES
+  // =====================================================
+  await prisma.favorite.createMany({
+    data: [
+      { userId: customers.Karabük[0].id, restaurantId: allRestaurants.Karabük[0].id },
+      { userId: customers.Karabük[0].id, restaurantId: allRestaurants.Karabük[2].id },
+      { userId: customers.Karabük[1].id, restaurantId: allRestaurants.Karabük[1].id },
+    ],
+  });
+
+  // =====================================================
+  // ORDERS & REVIEWS
+  // =====================================================
+  console.log('📦 Creating orders & verified reviews...');
+
+  const kMenu1 = await prisma.menuItem.findFirstOrThrow({
+    where: { restaurantId: allRestaurants.Karabük[0].id },
+  });
   const order1 = await prisma.order.create({
     data: {
-      customerId: customers['Karabük'][0].id,
-      restaurantId: allRestaurants['Karabük'][0].id,
-      status: 'PENDING',
-      subtotal: 180, deliveryFee: 15, tax: 14.4, total: 209.4,
+      customerId: customers.Karabük[0].id,
+      restaurantId: allRestaurants.Karabük[0].id,
+      status: 'ON_THE_WAY',
+      courierId: courier1.id,
+      subtotal: kMenu1.price,
+      deliveryFee: 15,
+      serviceFee: Number((kMenu1.price * 0.05).toFixed(2)),
+      tax: Number((kMenu1.price * 0.08).toFixed(2)),
+      total: Number((kMenu1.price * 1.13 + 15).toFixed(2)),
       deliveryAddress: 'Cumhuriyet Cad. No:12, Karabük',
       deliveryCity: 'Karabük',
+      deliveryLatitude: 41.2061,
+      deliveryLongitude: 32.6204,
       paymentMethod: 'CREDIT_CARD',
       paymentStatus: 'COMPLETED',
-      items: { create: [{ menuItemId: kMenu1!.id, quantity: 1, unitPrice: 180, totalPrice: 180, name: kMenu1!.name }] },
-      statusHistory: { create: { status: 'PENDING', changedBy: customers['Karabük'][0].id } },
-    }
+      items: {
+        create: [
+          {
+            menuItemId: kMenu1.id,
+            quantity: 1,
+            unitPrice: kMenu1.price,
+            totalPrice: kMenu1.price,
+            name: kMenu1.name,
+          },
+        ],
+      },
+      statusHistory: {
+        create: [
+          { status: 'PENDING', changedBy: customers.Karabük[0].id, createdAt: new Date(now.getTime() - 25 * 60000) },
+          { status: 'CONFIRMED', changedBy: 'system', createdAt: new Date(now.getTime() - 20 * 60000) },
+          { status: 'PREPARING', changedBy: 'system', createdAt: new Date(now.getTime() - 15 * 60000) },
+          { status: 'READY_FOR_PICKUP', changedBy: 'system', createdAt: new Date(now.getTime() - 8 * 60000) },
+          { status: 'ON_THE_WAY', changedBy: courier1.id, createdAt: new Date(now.getTime() - 4 * 60000) },
+        ],
+      },
+    },
   });
-  console.log(`  ✓ Order for Ali (Karabük) — PENDING — ₺209.40`);
 
-  const kMenu2 = await prisma.menuItem.findFirst({ where: { restaurantId: allRestaurants['Karabük'][1].id } });
-  await prisma.order.create({
+  const kMenu2 = await prisma.menuItem.findFirstOrThrow({
+    where: { restaurantId: allRestaurants.Karabük[1].id },
+  });
+  const deliveredOrder = await prisma.order.create({
     data: {
-      customerId: customers['Karabük'][1].id,
-      restaurantId: allRestaurants['Karabük'][1].id,
+      customerId: customers.Karabük[1].id,
+      restaurantId: allRestaurants.Karabük[1].id,
+      courierId: courier1.id,
       status: 'DELIVERED',
-      subtotal: 185, deliveryFee: 15, tax: 14.8, total: 214.8,
+      subtotal: kMenu2.price,
+      deliveryFee: 12,
+      serviceFee: Number((kMenu2.price * 0.05).toFixed(2)),
+      tax: Number((kMenu2.price * 0.08).toFixed(2)),
+      total: Number((kMenu2.price * 1.13 + 12).toFixed(2)),
       deliveryAddress: 'Atatürk Blv. No:5, Karabük',
       deliveryCity: 'Karabük',
+      deliveryLatitude: 41.209,
+      deliveryLongitude: 32.624,
       paymentMethod: 'CREDIT_CARD',
       paymentStatus: 'COMPLETED',
-      actualDeliveryTime: new Date(Date.now() - 86400000), // yesterday
-      items: { create: [{ menuItemId: kMenu2!.id, quantity: 1, unitPrice: 185, totalPrice: 185, name: kMenu2!.name }] },
+      actualDeliveryTime: new Date(now.getTime() - 86400000),
+      items: {
+        create: [
+          {
+            menuItemId: kMenu2.id,
+            quantity: 1,
+            unitPrice: kMenu2.price,
+            totalPrice: kMenu2.price,
+            name: kMenu2.name,
+          },
+        ],
+      },
       statusHistory: {
         create: [
-          { status: 'PENDING', changedBy: customers['Karabük'][1].id, createdAt: new Date(Date.now() - 90000000) },
-          { status: 'CONFIRMED', changedBy: 'system', createdAt: new Date(Date.now() - 88000000) },
-          { status: 'DELIVERED', changedBy: 'system', createdAt: new Date(Date.now() - 86400000) },
-        ]
+          { status: 'PENDING', changedBy: customers.Karabük[1].id, createdAt: new Date(now.getTime() - 90000000) },
+          { status: 'CONFIRMED', changedBy: 'system', createdAt: new Date(now.getTime() - 88000000) },
+          { status: 'DELIVERED', changedBy: courier1.id, createdAt: new Date(now.getTime() - 86400000) },
+        ],
       },
-    }
+    },
   });
-  console.log(`  ✓ Order for Fatma (Karabük) — DELIVERED — ₺214.80`);
 
-  // Kastamonu order
-  const kaMenu1 = await prisma.menuItem.findFirst({ where: { restaurantId: allRestaurants['Kastamonu'][0].id } });
+  // Verified customer review + partner response
+  await prisma.review.create({
+    data: {
+      userId: customers.Karabük[1].id,
+      restaurantId: allRestaurants.Karabük[1].id,
+      orderId: deliveredOrder.id,
+      overallRating: 5,
+      foodQualityRating: 5,
+      deliveryRating: 5,
+      valueRating: 4,
+      sustainabilityRating: 5,
+      title: 'Piping hot and delicious!',
+      comment: 'Arrived in 20 minutes with eco-friendly packaging. Definitely ordering again.',
+      isVerifiedPurchase: true,
+      response: {
+        create: {
+          message: 'Thank you so much Fatma! We are delighted you enjoyed your meal.',
+        },
+      },
+    },
+  });
+
+  // Ready-for-pickup order so couriers have an immediately claimable delivery
+  const kaMenu1 = await prisma.menuItem.findFirstOrThrow({
+    where: { restaurantId: allRestaurants.Kastamonu[0].id },
+  });
   await prisma.order.create({
     data: {
-      customerId: customers['Kastamonu'][0].id,
-      restaurantId: allRestaurants['Kastamonu'][0].id,
-      status: 'CONFIRMED',
-      subtotal: 190, deliveryFee: 20, tax: 15.2, total: 225.2,
+      customerId: customers.Kastamonu[0].id,
+      restaurantId: allRestaurants.Kastamonu[0].id,
+      status: 'READY_FOR_PICKUP',
+      subtotal: kaMenu1.price,
+      deliveryFee: 15,
+      serviceFee: Number((kaMenu1.price * 0.05).toFixed(2)),
+      tax: Number((kaMenu1.price * 0.08).toFixed(2)),
+      total: Number((kaMenu1.price * 1.13 + 15).toFixed(2)),
       deliveryAddress: 'İstiklal Cad. No:8, Kastamonu',
       deliveryCity: 'Kastamonu',
+      deliveryLatitude: 41.3887,
+      deliveryLongitude: 33.7827,
       paymentMethod: 'CREDIT_CARD',
       paymentStatus: 'COMPLETED',
-      items: { create: [{ menuItemId: kaMenu1!.id, quantity: 1, unitPrice: 190, totalPrice: 190, name: kaMenu1!.name }] },
+      items: {
+        create: [
+          {
+            menuItemId: kaMenu1.id,
+            quantity: 1,
+            unitPrice: kaMenu1.price,
+            totalPrice: kaMenu1.price,
+            name: kaMenu1.name,
+          },
+        ],
+      },
       statusHistory: {
         create: [
-          { status: 'PENDING', changedBy: customers['Kastamonu'][0].id, createdAt: new Date(Date.now() - 3600000) },
-          { status: 'CONFIRMED', changedBy: 'system', createdAt: new Date(Date.now() - 1800000) },
-        ]
+          { status: 'PENDING', changedBy: customers.Kastamonu[0].id, createdAt: new Date(now.getTime() - 3600000) },
+          { status: 'CONFIRMED', changedBy: 'system', createdAt: new Date(now.getTime() - 2400000) },
+          { status: 'READY_FOR_PICKUP', changedBy: 'system', createdAt: new Date(now.getTime() - 600000) },
+        ],
       },
-    }
+    },
   });
-  console.log(`  ✓ Order for Zeynep (Kastamonu) — CONFIRMED — ₺225.20`);
 
-  // Bolu order
-  const bMenu1 = await prisma.menuItem.findFirst({ where: { restaurantId: allRestaurants['Bolu'][0].id } });
+  // Cancelled paid order (refund candidate)
+  const bMenu1 = await prisma.menuItem.findFirstOrThrow({
+    where: { restaurantId: allRestaurants.Bolu[0].id },
+  });
   await prisma.order.create({
     data: {
-      customerId: customers['Bolu'][0].id,
-      restaurantId: allRestaurants['Bolu'][0].id,
+      customerId: customers.Bolu[0].id,
+      restaurantId: allRestaurants.Bolu[0].id,
       status: 'CANCELLED',
-      subtotal: 195, deliveryFee: 25, tax: 15.6, total: 235.6,
+      cancellationReason: 'Customer requested cancellation before kitchen started.',
+      cancelledAt: new Date(now.getTime() - 3600000),
+      cancelledBy: customers.Bolu[0].id,
+      subtotal: bMenu1.price,
+      deliveryFee: 20,
+      serviceFee: Number((bMenu1.price * 0.05).toFixed(2)),
+      tax: Number((bMenu1.price * 0.08).toFixed(2)),
+      total: Number((bMenu1.price * 1.13 + 20).toFixed(2)),
       deliveryAddress: 'Abant Yolu No:3, Bolu',
       deliveryCity: 'Bolu',
       paymentMethod: 'CREDIT_CARD',
-      paymentStatus: 'COMPLETED', // Paid but cancelled → refund candidate
-      items: { create: [{ menuItemId: bMenu1!.id, quantity: 1, unitPrice: 195, totalPrice: 195, name: bMenu1!.name }] },
+      paymentStatus: 'COMPLETED',
+      items: {
+        create: [
+          {
+            menuItemId: bMenu1.id,
+            quantity: 1,
+            unitPrice: bMenu1.price,
+            totalPrice: bMenu1.price,
+            name: bMenu1.name,
+          },
+        ],
+      },
       statusHistory: {
         create: [
-          { status: 'PENDING', changedBy: customers['Bolu'][0].id, createdAt: new Date(Date.now() - 7200000) },
-          { status: 'CANCELLED', note: 'Customer requested cancellation', changedBy: customers['Bolu'][0].id, createdAt: new Date(Date.now() - 3600000) },
-        ]
+          { status: 'PENDING', changedBy: customers.Bolu[0].id, createdAt: new Date(now.getTime() - 7200000) },
+          { status: 'CANCELLED', note: 'Customer requested cancellation', changedBy: customers.Bolu[0].id, createdAt: new Date(now.getTime() - 3600000) },
+        ],
       },
-    }
+    },
   });
-  console.log(`  ✓ Order for Murat (Bolu) — CANCELLED (refund candidate) — ₺235.60`);
+  console.log('  ✓ Created 4 realistic orders across statuses + verified review & partner reply\n');
 
   // =====================================================
-  // SUPPORT TICKETS
+  // SUPPORT TICKETS, MODIFICATION REQUESTS, NOTIFICATIONS, AUDIT LOGS
   // =====================================================
-  console.log('\n🎫 Creating support tickets...');
-
   await prisma.supportTicket.create({
     data: {
-      userId: customers['Karabük'][0].id,
+      userId: customers.Karabük[0].id,
       subject: 'Where is my order?',
       status: 'OPEN',
       priority: 'HIGH',
       region: 'Karabük',
       orderId: order1.id,
       messages: {
-        create: { senderId: customers['Karabük'][0].id, content: 'I placed an order 30 minutes ago and there is no update. Can you check?', isFromAdmin: false }
-      }
-    }
+        create: {
+          senderId: customers.Karabük[0].id,
+          content: 'I placed an order 20 minutes ago — can you share an ETA?',
+          isFromAdmin: false,
+        },
+      },
+    },
   });
-  console.log('  ✓ Ali (Karabük) — "Where is my order?" — HIGH');
 
   await prisma.supportTicket.create({
     data: {
-      userId: customers['Kastamonu'][1].id,
-      subject: 'Payment issue',
+      userId: customers.Kastamonu[1].id,
+      subject: 'Payment confirmation question',
       status: 'OPEN',
       priority: 'MEDIUM',
       region: 'Kastamonu',
       messages: {
-        create: { senderId: customers['Kastamonu'][1].id, content: 'I was charged twice for my last order. Please help!', isFromAdmin: false }
-      }
-    }
-  });
-  console.log('  ✓ Emre (Kastamonu) — "Payment issue" — MEDIUM');
-
-  // Partner support ticket
-  const partner1 = await prisma.user.findFirst({ where: { email: 'partner1@replate.com' } });
-  await prisma.supportTicket.create({
-    data: {
-      userId: partner1!.id,
-      subject: 'How to add menu photos?',
-      status: 'OPEN',
-      priority: 'LOW',
-      region: 'Karabük',
-      messages: {
-        create: { senderId: partner1!.id, content: 'I cannot find where to upload images for my menu items. Can you guide me?', isFromAdmin: false }
-      }
-    }
-  });
-  console.log('  ✓ Partner 1 (Karabük) — "How to add menu photos?" — LOW');
-
-  // Bolu ticket (tests uncovered region fallback — Bolu has no dedicated admin)
-  await prisma.supportTicket.create({
-    data: {
-      userId: customers['Bolu'][0].id,
-      subject: 'Refund request for cancelled order',
-      status: 'OPEN',
-      priority: 'HIGH',
-      region: 'Bolu',
-      messages: {
-        create: { senderId: customers['Bolu'][0].id, content: 'I cancelled my order but I was already charged. I need a refund.', isFromAdmin: false }
-      }
-    }
-  });
-  console.log('  ✓ Murat (Bolu) — "Refund request" — HIGH (no dedicated admin!)');
-
-  // =====================================================
-  // MODIFICATION REQUESTS
-  // =====================================================
-  console.log('\n📝 Creating modification requests...');
-
-  await prisma.modificationRequest.create({
-    data: {
-      restaurantId: allRestaurants['Karabük'][0].id,
-      type: 'INFO_UPDATE',
-      status: 'PENDING',
-      targetCity: 'Karabük',
-      originalData: { phone: '' },
-      data: { phone: '+905551234567' },
-    }
-  });
-  console.log('  ✓ Safranbolu Sofrası — phone update (Karabük, unclaimed)');
-
-  await prisma.modificationRequest.create({
-    data: {
-      restaurantId: allRestaurants['Kastamonu'][1].id,
-      type: 'INFO_UPDATE',
-      status: 'PENDING',
-      targetCity: 'Kastamonu',
-      originalData: { name: 'İnebolu Balık' },
-      data: { name: 'İnebolu Balık & Deniz Ürünleri' },
-    }
-  });
-  console.log('  ✓ İnebolu Balık — name change (Kastamonu, unclaimed)');
-
-  await prisma.modificationRequest.create({
-    data: {
-      restaurantId: allRestaurants['Karabük'][2].id,
-      type: 'INFO_UPDATE',
-      status: 'PENDING',
-      targetCity: 'Karabük',
-      assignedAdminId: adminKarabuk1.id,
-      originalData: { description: 'Artisan pastries, fresh-baked breads, and specialty Turkish coffee.' },
-      data: { description: 'Artisan pastries, fresh-baked breads, specialty Turkish coffee, and homemade baklava.' },
-    }
-  });
-  console.log('  ✓ Yeşil Vadi Cafe — description update (Karabük, claimed by Kemal)');
-
-  // =====================================================
-  // NOTIFICATIONS (samples)
-  // =====================================================
-  console.log('\n🔔 Creating sample notifications...');
-
-  await prisma.notification.create({
-    data: {
-      userId: adminKarabuk1.id,
-      type: 'SYSTEM',
-      title: 'New Support Ticket',
-      message: 'A new HIGH priority ticket has been created in your region (Karabük).',
-      region: 'Karabük',
-      data: { type: 'support_ticket' },
-    }
+        create: {
+          senderId: customers.Kastamonu[1].id,
+          content: 'Could you confirm my invoice receipt for my last order?',
+          isFromAdmin: false,
+        },
+      },
+    },
   });
 
-  await prisma.notification.create({
-    data: {
-      userId: adminKarabuk1.id,
-      type: 'SYSTEM',
-      title: 'New Restaurant Pending Approval',
-      message: 'Yeni Lezzet restaurant in Karabük is waiting for your review.',
-      region: 'Karabük',
-      data: { type: 'pending_restaurant' },
-    }
+  await prisma.modificationRequest.createMany({
+    data: [
+      {
+        restaurantId: allRestaurants.Karabük[0].id,
+        type: 'INFO_UPDATE',
+        status: 'PENDING',
+        targetCity: 'Karabük',
+        originalData: { phone: '' },
+        data: { phone: '+905551234567' },
+      },
+      {
+        restaurantId: allRestaurants.Kastamonu[1].id,
+        type: 'INFO_UPDATE',
+        status: 'PENDING',
+        targetCity: 'Kastamonu',
+        originalData: { name: 'İnebolu Balık' },
+        data: { name: 'İnebolu Balık & Deniz Ürünleri' },
+      },
+    ],
   });
 
-  await prisma.notification.create({
-    data: {
-      userId: adminKastamonu.id,
-      type: 'SYSTEM',
-      title: 'Modification Request',
-      message: 'İnebolu Balık has submitted a name change request.',
-      region: 'Kastamonu',
-      data: { type: 'modification_request' },
-    }
+  await prisma.notification.createMany({
+    data: [
+      {
+        userId: adminKarabuk1.id,
+        type: 'SYSTEM',
+        title: 'New Restaurant Pending Approval',
+        message: 'Yeni Lezzet in Karabük is awaiting your review.',
+        region: 'Karabük',
+        data: { url: '/admin?tab=pending' },
+      },
+      {
+        userId: customers.Karabük[0].id,
+        type: 'ORDER_UPDATE',
+        title: 'Your order is on the way!',
+        message: 'Burak Yıldız has picked up your order from Safranbolu Sofrası.',
+        region: 'Karabük',
+        data: { orderId: order1.id, url: `/tracking/${order1.id}` },
+      },
+    ],
   });
-  console.log('  ✓ Created 3 sample notifications');
-
-  // =====================================================
-  // AUDIT LOGS (samples)
-  // =====================================================
-  console.log('\n📋 Creating sample audit logs...');
 
   await prisma.auditLog.create({
     data: {
       action: 'RESTAURANT_APPROVED',
       adminId: adminKarabuk1.id,
-      targetId: allRestaurants['Karabük'][0].id,
+      targetId: allRestaurants.Karabük[0].id,
       targetType: 'RESTAURANT',
-      details: { restaurantName: allRestaurants['Karabük'][0].name, region: 'Karabük' },
-    }
+      details: { restaurantName: allRestaurants.Karabük[0].name, region: 'Karabük' },
+    },
   });
-  console.log('  ✓ Created sample audit log entry');
 
-  // =====================================================
-  // SUMMARY
-  // =====================================================
-  console.log('\n' + '='.repeat(60));
-  console.log('🎉 SEED COMPLETE!');
-  console.log('='.repeat(60));
-  console.log('\n📊 Summary:');
-  console.log(`  Admins:       3  (2 Karabük, 1 Kastamonu)`);
-  console.log(`  Customers:    7  (3 Karabük, 3 Kastamonu, 1 Bolu)`);
-  console.log(`  Partners:     8  (3 Karabük, 3 Kastamonu, 1 Bolu, 1 Pending)`);
-  console.log(`  Restaurants:  8  (3 Karabük, 3 Kastamonu, 1 Bolu, 1 Pending)`);
-  console.log(`  Orders:       4  (2 Karabük, 1 Kastamonu, 1 Bolu)`);
-  console.log(`  Tickets:      4  (2 Karabük, 1 Kastamonu, 1 Bolu)`);
-  console.log(`  Mod Requests: 3  (2 Karabük, 1 Kastamonu)`);
-  console.log('\n🔑 Login Credentials (all passwords: password123):');
-  console.log('  ┌──────────────────────────────────────────────────────────┐');
-  console.log('  │ ADMINS                                                  │');
-  console.log('  │  admin.karabuk@replate.com    → Karabük + Bolu          │');
-  console.log('  │  admin.elif@replate.com       → Karabük                 │');
-  console.log('  │  admin.kastamonu@replate.com  → Kastamonu               │');
-  console.log('  │                                                          │');
-  console.log('  │ PARTNERS                                                │');
-  console.log('  │  partner1@replate.com → Safranbolu Sofrası (Karabük)    │');
-  console.log('  │  partner2@replate.com → Karabük Kebap Evi (Karabük)     │');
-  console.log('  │  partner3@replate.com → Yeşil Vadi Cafe (Karabük)       │');
-  console.log('  │  partner4@replate.com → Kastamonu Mantı House           │');
-  console.log('  │  partner5@replate.com → İnebolu Balık (Kastamonu)       │');
-  console.log('  │  partner6@replate.com → Ilgaz Mountain Grill            │');
-  console.log('  │  partner7@replate.com → Abant Gölü Restaurant (Bolu)    │');
-  console.log('  │                                                          │');
-  console.log('  │ CUSTOMERS                                               │');
-  console.log('  │  ali@customer.com     (Karabük)                          │');
-  console.log('  │  fatma@customer.com   (Karabük)                          │');
-  console.log('  │  hasan@customer.com   (Karabük)                          │');
-  console.log('  │  zeynep@customer.com  (Kastamonu)                        │');
-  console.log('  │  emre@customer.com    (Kastamonu)                        │');
-  console.log('  │  selin@customer.com   (Kastamonu)                        │');
-  console.log('  │  murat@customer.com   (Bolu)                             │');
-  console.log('  └──────────────────────────────────────────────────────────┘');
+  console.log('🎉 SEED COMPLETE! All demo accounts use password: password123');
+  console.log('   Global Admin:   admin@replate.com');
+  console.log('   Regional Admin: admin.karabuk@replate.com / admin.kastamonu@replate.com');
+  console.log('   Couriers:       courier1@replate.com / courier2@replate.com');
+  console.log('   Partners:       partner1@replate.com .. partner7@replate.com');
+  console.log('   Customers:      ali@customer.com / fatma@customer.com / zeynep@customer.com');
 }
 
 main()
