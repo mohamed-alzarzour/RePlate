@@ -24,13 +24,18 @@ export function ShareButton({
   const [showToast, setShowToast] = useState(false);
 
   const handleShare = async () => {
+    const resolvedUrl =
+      url.startsWith('/') && typeof window !== 'undefined'
+        ? `${window.location.origin}${url}`
+        : url;
+
     // Use native share on mobile if available
     if (navigator.share) {
       try {
         await navigator.share({
           title,
           text: text || title,
-          url,
+          url: resolvedUrl,
         });
       } catch (error) {
         // User cancelled or error
@@ -41,7 +46,7 @@ export function ShareButton({
     } else {
       // Fallback to clipboard
       try {
-        await navigator.clipboard.writeText(url);
+        await navigator.clipboard.writeText(resolvedUrl);
         setCopied(true);
         setShowToast(true);
         

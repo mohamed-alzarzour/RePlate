@@ -165,6 +165,7 @@ export async function GET(request: NextRequest) {
         deliveryRadius: r.deliveryRadius,
         isOpen: isRestaurantOpenNow(r.operatingHours, now),
         hasRescueDeals: r.isRescueActive || hasActiveRescue,
+        isRescueActive: r.isRescueActive,
       };
     });
 
@@ -172,11 +173,10 @@ export async function GET(request: NextRequest) {
       enriched = enriched.filter((r) => r.priceLevel === priceLevel);
     }
 
-    if (hasUserCoords) {
+    if (hasUserCoords && radiusKm !== undefined) {
       enriched = enriched.filter((r) => {
         if (r.distance === undefined) return true;
-        const maxDist = radiusKm ?? r.deliveryRadius;
-        return r.distance <= maxDist;
+        return r.distance <= radiusKm;
       });
     }
 

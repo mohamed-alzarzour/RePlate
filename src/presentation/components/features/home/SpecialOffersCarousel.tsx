@@ -50,25 +50,26 @@ export function SpecialOffersCarousel() {
     fetchOffers();
   }, []);
 
+  const totalSlides = Math.max(1, Math.ceil(offers.length / 3));
+
   const nextSlide = () => {
-    setCurrentIndex((prev) => (prev + 1) % Math.ceil(offers.length / 3));
+    setCurrentIndex((prev) => (prev + 1) % totalSlides);
   };
 
   const prevSlide = () => {
-    setCurrentIndex((prev) => (prev - 1 + Math.ceil(offers.length / 3)) % Math.ceil(offers.length / 3));
+    setCurrentIndex((prev) => (prev - 1 + totalSlides) % totalSlides);
   };
 
-  // Calculate time remaining for offer
   const getTimeRemaining = (endDate: string) => {
     const end = new Date(endDate);
     const now = new Date();
     const diff = end.getTime() - now.getTime();
-    
+
     if (diff <= 0) return 'Expired';
-    
+
     const days = Math.floor(diff / (1000 * 60 * 60 * 24));
     const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    
+
     if (days > 0) return `${days}d ${hours}h left`;
     return `${hours}h left`;
   };
@@ -82,11 +83,10 @@ export function SpecialOffersCarousel() {
   }
 
   if (offers.length === 0) {
-    return null; // Don't show carousel if no offers
+    return null;
   }
 
   const visibleOffers = offers.slice(currentIndex * 3, currentIndex * 3 + 3);
-  const totalSlides = Math.ceil(offers.length / 3);
 
   return (
     <section className="py-8">
@@ -98,7 +98,7 @@ export function SpecialOffersCarousel() {
           </div>
           <div>
             <h2 className="text-xl font-bold text-gray-900">Special Offers</h2>
-            <p className="text-sm text-gray-500">Limited time deals you don't want to miss</p>
+            <p className="text-sm text-gray-500">Limited time deals you don&apos;t want to miss</p>
           </div>
         </div>
 
@@ -106,6 +106,7 @@ export function SpecialOffersCarousel() {
         {totalSlides > 1 && (
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={prevSlide}
               className="p-2 rounded-full bg-gray-100 hover:bg-gray-200 transition-colors"
               aria-label="Previous offers"
@@ -116,6 +117,7 @@ export function SpecialOffersCarousel() {
               {currentIndex + 1} / {totalSlides}
             </span>
             <button
+              type="button"
               onClick={nextSlide}
               className="p-2 rounded-full bg-gray-100 hover:bg-gray-200 transition-colors"
               aria-label="Next offers"
@@ -128,74 +130,79 @@ export function SpecialOffersCarousel() {
 
       {/* Offers Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {visibleOffers.map((offer, index) => (
-          <motion.div
-            key={offer.id}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: index * 0.1 }}
-          >
-            <Link
-              href={offer.restaurant ? `/restaurant/${offer.restaurant.slug}` : '#'}
-              className="block bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-lg transition-all group"
+        {visibleOffers.map((offer, index) => {
+          const imageSrc =
+            offer.menuItem?.imageUrl ||
+            offer.restaurant?.imageUrl ||
+            '/images/placeholder-food.svg';
+
+          return (
+            <motion.div
+              key={offer.id}
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: index * 0.1 }}
             >
-              {/* Image */}
-              <div className="relative h-40 bg-gray-100">
-                {(offer.menuItem?.imageUrl || offer.restaurant?.imageUrl) && (
+              <Link
+                href={offer.restaurant ? `/restaurants/${offer.restaurant.slug}` : '/search'}
+                className="block bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden hover:shadow-lg transition-all group"
+              >
+                {/* Image */}
+                <div className="relative h-40 bg-gray-100">
                   <Image
-                    src={offer.menuItem?.imageUrl || offer.restaurant?.imageUrl || ''}
+                    src={imageSrc}
                     alt={offer.title}
                     fill
+                    unoptimized
                     className="object-cover group-hover:scale-105 transition-transform"
                   />
-                )}
-                {/* Discount Badge */}
-                <div className="absolute top-3 right-3 bg-gradient-to-br from-red-500 to-orange-500 text-white px-3 py-1 rounded-full text-sm font-bold shadow-lg">
-                  -{offer.discountPercentage}%
-                </div>
-                {/* Time Remaining */}
-                <div className="absolute bottom-3 left-3 bg-black/70 text-white px-2 py-1 rounded-lg text-xs flex items-center gap-1">
-                  <Clock className="w-3 h-3" />
-                  {getTimeRemaining(offer.endDate)}
-                </div>
-              </div>
-
-              {/* Content */}
-              <div className="p-4">
-                <h3 className="font-bold text-gray-900 mb-1 group-hover:text-green-600 transition-colors">
-                  {offer.title}
-                </h3>
-                
-                {offer.restaurant && (
-                  <p className="text-sm text-gray-500 flex items-center gap-1 mb-2">
-                    <Utensils className="w-3 h-3" />
-                    {offer.restaurant.name}
-                  </p>
-                )}
-
-                {offer.menuItem && (
-                  <div className="flex items-center gap-2 mt-3">
-                    <span className="text-lg font-bold text-green-600">
-                      ₺{offer.menuItem.discountedPrice.toFixed(2)}
-                    </span>
-                    <span className="text-sm text-gray-400 line-through">
-                      ₺{offer.menuItem.originalPrice.toFixed(2)}
-                    </span>
-                    <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full">
-                      Save ₺{(offer.menuItem.originalPrice - offer.menuItem.discountedPrice).toFixed(2)}
-                    </span>
+                  {/* Discount Badge */}
+                  <div className="absolute top-3 right-3 bg-gradient-to-br from-red-500 to-orange-500 text-white px-3 py-1 rounded-full text-sm font-bold shadow-lg">
+                    -{offer.discountPercentage}%
                   </div>
-                )}
+                  {/* Time Remaining */}
+                  <div className="absolute bottom-3 left-3 bg-black/70 text-white px-2 py-1 rounded-lg text-xs flex items-center gap-1">
+                    <Clock className="w-3 h-3" />
+                    {getTimeRemaining(offer.endDate)}
+                  </div>
+                </div>
 
-                {offer.description && (
-                  <p className="text-sm text-gray-500 mt-2 line-clamp-2">
-                    {offer.description}
-                  </p>
-                )}
-              </div>
-            </Link>
-          </motion.div>
-        ))}
+                {/* Content */}
+                <div className="p-4">
+                  <h3 className="font-bold text-gray-900 mb-1 group-hover:text-green-600 transition-colors">
+                    {offer.title}
+                  </h3>
+
+                  {offer.restaurant && (
+                    <p className="text-sm text-gray-500 flex items-center gap-1 mb-2">
+                      <Utensils className="w-3 h-3" />
+                      {offer.restaurant.name}
+                    </p>
+                  )}
+
+                  {offer.menuItem && (
+                    <div className="flex items-center gap-2 mt-3">
+                      <span className="text-lg font-bold text-green-600">
+                        ₺{offer.menuItem.discountedPrice.toFixed(2)}
+                      </span>
+                      <span className="text-sm text-gray-400 line-through">
+                        ₺{offer.menuItem.originalPrice.toFixed(2)}
+                      </span>
+                      <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full">
+                        Save ₺
+                        {(offer.menuItem.originalPrice - offer.menuItem.discountedPrice).toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+
+                  {offer.description && (
+                    <p className="text-sm text-gray-500 mt-2 line-clamp-2">{offer.description}</p>
+                  )}
+                </div>
+              </Link>
+            </motion.div>
+          );
+        })}
       </div>
     </section>
   );
