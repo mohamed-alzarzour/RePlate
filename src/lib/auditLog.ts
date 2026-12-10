@@ -60,7 +60,8 @@ export type TargetType =
   | 'OFFER'
   | 'SYSTEM'
   | 'MOD_REQUEST'
-  | 'COURIER_APPLICATION';
+  | 'COURIER_APPLICATION'
+  | 'DELIVERY_PRICING';
 
 interface AuditLogParams {
   action: AuditAction;

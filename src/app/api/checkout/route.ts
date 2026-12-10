@@ -17,6 +17,13 @@ import { paymentService, PaymentConfigurationError } from '@/lib/payment';
 import { releaseOrderInventory } from '@/lib/services/order-inventory';
 import { emitOrderEvent } from '@/lib/services/order-status';
 import { isDeliveryInRestaurantCity } from '@/lib/city-match';
+import { isRestaurantClosedEarly } from '@/lib/search-params';
+import {
+  hasValidGpsCoords,
+  haversineDistanceKm,
+  resolveDeliveryFeeForDistance,
+} from '@/lib/delivery-pricing';
+import { getEffectivePricingRuleForRestaurant } from '@/lib/delivery-pricing-server';
 
 const checkoutItemSchema = z.object({
   menuItemId: z.string().min(1, 'Menu item ID is required'),
@@ -151,6 +158,7 @@ export async function POST(request: NextRequest) {
         restaurantOwnerId: string;
         restaurantCity: string;
         deliveryFee: number;
+        currency: string;
         minimumOrderAmount: number;
         lines: VerifiedLine[];
         subtotal: number;
@@ -169,8 +177,13 @@ export async function POST(request: NextRequest) {
             name: true,
             ownerId: true,
             city: true,
+            country: true,
+            latitude: true,
+            longitude: true,
             isActive: true,
             isApproved: true,
+            closedEarlyUntil: true,
+            closedEarlyReason: true,
             deliveryFee: true,
             minimumOrderAmount: true,
           },
@@ -179,6 +192,13 @@ export async function POST(request: NextRequest) {
         if (!restaurant || !restaurant.isActive || !restaurant.isApproved) {
           throw new CheckoutBusinessError(
             'One or more selected restaurants are not currently available.'
+          );
+        }
+
+        if (isRestaurantClosedEarly(restaurant.closedEarlyUntil, now)) {
+          throw new CheckoutBusinessError(
+            `${restaurant.name} has closed early for today and is not accepting orders right now.`,
+            400
           );
         }
 
@@ -389,12 +409,47 @@ export async function POST(request: NextRequest) {
           );
         }
 
+        // Resolve authoritative delivery fee using regional distance tiers when both GPS coordinates exist
+        let resolvedDeliveryFee = restaurant.deliveryFee;
+        let resolvedCurrency = 'TRY';
+        if (
+          payload.deliveryType === 'DELIVERY' &&
+          hasValidGpsCoords(restaurant.latitude, restaurant.longitude) &&
+          hasValidGpsCoords(payload.deliveryLatitude, payload.deliveryLongitude)
+        ) {
+          const pricingRule = await getEffectivePricingRuleForRestaurant({
+            city: restaurant.city,
+            country: restaurant.country,
+          });
+          const distanceKm = haversineDistanceKm(
+            restaurant.latitude,
+            restaurant.longitude,
+            payload.deliveryLatitude!,
+            payload.deliveryLongitude!
+          );
+          const feeResolution = resolveDeliveryFeeForDistance({
+            distanceKm,
+            rule: pricingRule,
+            deliveryType: payload.deliveryType,
+            fallbackFee: restaurant.deliveryFee,
+          });
+          if (feeResolution.outOfRange) {
+            throw new CheckoutBusinessError(
+              `${restaurant.name} is ${distanceKm.toFixed(1)} km away, which exceeds the maximum delivery distance (${pricingRule.maxDistanceKm} km) for ${restaurant.city}. Switch to Pickup or choose a closer address.`,
+              400
+            );
+          }
+          resolvedDeliveryFee = feeResolution.fee;
+          resolvedCurrency = feeResolution.currencyCode || 'TRY';
+        }
+
         preparedOrders.push({
           restaurantId: restaurant.id,
           restaurantName: restaurant.name,
           restaurantOwnerId: restaurant.ownerId,
           restaurantCity: restaurant.city,
-          deliveryFee: restaurant.deliveryFee,
+          deliveryFee: resolvedDeliveryFee,
+          currency: resolvedCurrency,
           minimumOrderAmount: restaurant.minimumOrderAmount,
           lines: verifiedLines,
           subtotal,
@@ -529,7 +584,7 @@ export async function POST(request: NextRequest) {
             couponId: appliedCoupon?.id ?? null,
             couponCode: appliedCoupon?.code ?? null,
             total: breakdown.total,
-            currency: 'TRY',
+            currency: prep.currency || 'TRY',
             deliveryType: payload.deliveryType,
             deliveryAddress:
               payload.deliveryType === 'PICKUP' ? 'Self Pickup' : payload.deliveryAddress,

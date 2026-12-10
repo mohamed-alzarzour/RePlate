@@ -37,6 +37,20 @@ import {
   validateMinimumOrder,
 } from '@/lib/checkout-calculator';
 import { areCitiesMatching } from '@/lib/city-match';
+import { formatCurrencyAmount } from '@/lib/delivery-pricing';
+
+interface DeliveryFeeQuote {
+  restaurantId: string;
+  fee: number;
+  distanceKm: number | null;
+  tierLabel: string;
+  currencyCode: string;
+  currencySymbol: string;
+  outOfRange: boolean;
+  maxDistanceKm: number;
+  isClosedEarly: boolean;
+  closedEarlyReason: string | null;
+}
 
 interface AppliedCoupon {
   code: string;
@@ -93,6 +107,7 @@ function CartPageContent() {
   const [orderIds, setOrderIds] = useState<string[]>([]);
   const [pickupCodes, setPickupCodes] = useState<string[]>([]);
   const [showAddressModal, setShowAddressModal] = useState(false);
+  const [deliveryQuotes, setDeliveryQuotes] = useState<Record<string, DeliveryFeeQuote>>({});
 
   useEffect(() => {
     if (redirectSucceeded) {
@@ -127,6 +142,55 @@ function CartPageContent() {
     return getRestaurantGroups();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, _hasHydrated, getRestaurantGroups]);
+
+  const restaurantIdSignature = useMemo(
+    () => restaurantGroups.map((g) => g.restaurantId).join(','),
+    [restaurantGroups]
+  );
+
+  // Fetch live distance-based delivery fees & early-close status from /api/delivery-fee
+  useEffect(() => {
+    if (!restaurantIdSignature) return;
+    const ids = restaurantIdSignature.split(',').filter(Boolean);
+    let cancelled = false;
+    (async () => {
+      const entries = await Promise.all(
+        ids.map(async (restId) => {
+          try {
+            const params = new URLSearchParams({
+              restaurantId: restId,
+              deliveryType,
+            });
+            if (
+              deliveryType === 'DELIVERY' &&
+              selectedAddress?.latitude != null &&
+              selectedAddress?.longitude != null
+            ) {
+              params.set('lat', String(selectedAddress.latitude));
+              params.set('lng', String(selectedAddress.longitude));
+            }
+            const res = await fetch(`/api/delivery-fee?${params.toString()}`, {
+              cache: 'no-store',
+            });
+            if (!res.ok) return null;
+            const data = (await res.json()) as DeliveryFeeQuote;
+            return [restId, data] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (cancelled) return;
+      const next: Record<string, DeliveryFeeQuote> = {};
+      for (const pair of entries) {
+        if (pair) next[pair[0]] = pair[1];
+      }
+      setDeliveryQuotes(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [restaurantIdSignature, deliveryType, selectedAddress?.latitude, selectedAddress?.longitude]);
 
   const grandSubtotal = useMemo(
     () =>
@@ -164,13 +228,15 @@ function CartPageContent() {
         idx === 0
           ? effectiveTip - tipPerOrder * (restaurantGroups.length - 1)
           : tipPerOrder;
+      const quote = deliveryQuotes[group.restaurantId];
+      const effectiveDeliveryFee = quote ? quote.fee : group.deliveryFee;
       const breakdown = calculateRestaurantOrderTotals({
         items: group.items.map((i) => ({
           unitPrice: i.price,
           optionsPriceAdd: (i.selectedOptions ?? []).reduce((s, o) => s + o.priceAdd, 0),
           quantity: i.quantity,
         })),
-        deliveryFee: group.deliveryFee,
+        deliveryFee: effectiveDeliveryFee,
         deliveryType,
         tip: orderTip,
         discount: discountShares[idx] ?? 0,
@@ -183,7 +249,7 @@ function CartPageContent() {
         isRescueOnly: group.isRescueOnly,
       });
 
-      return { group, breakdown, minOrderCheck };
+      return { group, quote, breakdown, minOrderCheck };
     });
 
     const totals = perRestaurant.reduce(
@@ -210,14 +276,34 @@ function CartPageContent() {
             )
         : [];
 
+    const hasOutOfRange =
+      deliveryType === 'DELIVERY' && perRestaurant.some((e) => Boolean(e.quote?.outOfRange));
+    const closedEarlyGroups = perRestaurant
+      .filter((e) => Boolean(e.quote?.isClosedEarly))
+      .map((e) => e.group);
+    const hasClosedEarly = closedEarlyGroups.length > 0;
+    const primaryCurrencySymbol =
+      perRestaurant.find((e) => e.quote?.currencySymbol)?.quote?.currencySymbol || '₺';
+
     return {
       perRestaurant,
       totals,
       hasMinOrderFailure,
       cityMismatchGroups,
       hasCityMismatch: cityMismatchGroups.length > 0,
+      hasOutOfRange,
+      closedEarlyGroups,
+      hasClosedEarly,
+      primaryCurrencySymbol,
     };
-  }, [restaurantGroups, activeDiscountAmount, effectiveTip, deliveryType, selectedAddress]);
+  }, [
+    restaurantGroups,
+    activeDiscountAmount,
+    effectiveTip,
+    deliveryType,
+    selectedAddress,
+    deliveryQuotes,
+  ]);
 
   const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -531,11 +617,13 @@ function CartPageContent() {
               </div>
             )}
 
-            {pricingSummary.perRestaurant.map(({ group, minOrderCheck }, groupIndex) => {
+            {pricingSummary.perRestaurant.map(({ group, quote, minOrderCheck }, groupIndex) => {
               const progressPct =
                 group.minimumOrder > 0
                   ? Math.min(100, Math.round((group.subtotal / group.minimumOrder) * 100))
                   : 100;
+              const displayFee = quote ? quote.fee : group.deliveryFee;
+              const feeSymbol = quote?.currencySymbol || '₺';
 
               return (
                 <motion.div
@@ -561,10 +649,14 @@ function CartPageContent() {
                       </h2>
                       <p className="text-xs text-gray-500">
                         {deliveryType === 'PICKUP'
-                          ? 'Self Pickup (₺0 delivery fee)'
-                          : group.deliveryFee === 0
-                            ? 'Free delivery'
-                            : `Delivery fee: ₺${group.deliveryFee.toFixed(2)}`}
+                          ? `Self Pickup (${formatCurrencyAmount(0, feeSymbol)} delivery fee)`
+                          : quote?.outOfRange
+                            ? `Out of delivery range (${quote.distanceKm?.toFixed(1)} km · max ${quote.maxDistanceKm} km)`
+                            : displayFee === 0
+                              ? 'Free delivery'
+                              : quote?.distanceKm != null
+                                ? `${quote.distanceKm.toFixed(1)} km · ${quote.tierLabel} · ${formatCurrencyAmount(displayFee, feeSymbol)}`
+                                : `Delivery fee: ${formatCurrencyAmount(displayFee, feeSymbol)}`}
                       </p>
                     </div>
                     <div className="text-right">
@@ -572,6 +664,37 @@ function CartPageContent() {
                       <p className="font-bold text-gray-900">₺{group.subtotal.toFixed(2)}</p>
                     </div>
                   </div>
+
+                  {/* Closed Early Warning */}
+                  {quote?.isClosedEarly && (
+                    <div className="px-4 py-3 bg-red-50 border-b border-red-200 text-xs text-red-800 flex items-center gap-2 font-medium">
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                      <span>
+                        <strong>{group.restaurantName}</strong> has closed early for today and is
+                        not accepting orders right now
+                        {quote.closedEarlyReason ? ` (${quote.closedEarlyReason})` : ''}.
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Out-of-Range Distance Warning */}
+                  {deliveryType === 'DELIVERY' && quote?.outOfRange && (
+                    <div className="px-4 py-3 bg-red-50 border-b border-red-200 text-xs text-red-800 flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-medium">
+                        <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                        <strong>{group.restaurantName}</strong> is{' '}
+                        <strong>{quote.distanceKm?.toFixed(1)} km</strong> away (max{' '}
+                        {quote.maxDistanceKm} km).
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryType('PICKUP')}
+                        className="px-2.5 py-1 bg-red-600 text-white rounded-lg font-semibold hover:bg-red-700"
+                      >
+                        Switch to Pickup
+                      </button>
+                    </div>
+                  )}
 
                   {/* Same-city delivery warning for mismatched restaurant city */}
                   {deliveryType === 'DELIVERY' &&
@@ -1012,7 +1135,10 @@ function CartPageContent() {
                   <span className="text-gray-900 font-medium">
                     {pricingSummary.totals.deliveryFee === 0
                       ? 'Free'
-                      : `₺${pricingSummary.totals.deliveryFee.toFixed(2)}`}
+                      : formatCurrencyAmount(
+                          pricingSummary.totals.deliveryFee,
+                          pricingSummary.primaryCurrencySymbol
+                        )}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -1072,7 +1198,9 @@ function CartPageContent() {
                 disabled={
                   isCheckingOut ||
                   pricingSummary.hasMinOrderFailure ||
-                  pricingSummary.hasCityMismatch
+                  pricingSummary.hasCityMismatch ||
+                  pricingSummary.hasOutOfRange ||
+                  pricingSummary.hasClosedEarly
                 }
                 className="w-full flex items-center justify-center gap-2 px-6 py-4 bg-green-600 text-white rounded-xl font-bold text-base hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
