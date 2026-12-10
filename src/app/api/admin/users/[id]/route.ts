@@ -122,6 +122,7 @@ const patchUserSchema = z.object({
   isActive: z.boolean().optional(),
   role: z.nativeEnum(UserRole).optional(),
   emailVerified: z.boolean().optional(),
+  forceSignOut: z.boolean().optional(),
   reason: z.string().trim().max(500).optional(),
 });
 
@@ -174,6 +175,7 @@ export async function PATCH(
         name: true,
         role: true,
         isActive: true,
+        emailVerified: true,
         email: true,
         phone: true,
         courierProfile: {
@@ -201,9 +203,10 @@ export async function PATCH(
 
     const isCourierSuspension = target.role === 'COURIER' && parsed.data.role === 'CUSTOMER';
     const isCourierReinstatement = target.role !== 'COURIER' && parsed.data.role === 'COURIER';
+    const isAccountBan = parsed.data.isActive === false && target.isActive;
 
-    // Prevent suspending a courier who is currently carrying picked-up food
-    if (isCourierSuspension) {
+    // Prevent suspending or banning a courier who is currently carrying picked-up food
+    if (isCourierSuspension || (isAccountBan && target.role === 'COURIER')) {
       const activeTransitCount = await prisma.order.count({
         where: {
           courierId: userId,
@@ -213,8 +216,9 @@ export async function PATCH(
       if (activeTransitCount > 0) {
         return NextResponse.json(
           {
-            error:
-              'Cannot suspend courier while they have an active order already picked up or on the way. Resolve the in-transit delivery first.',
+            error: isAccountBan
+              ? 'Cannot ban courier while they have an active order already picked up or on the way. Unassign or resolve the in-transit delivery first.'
+              : 'Cannot suspend courier while they have an active order already picked up or on the way. Resolve the in-transit delivery first.',
           },
           { status: 409 }
         );
@@ -222,6 +226,7 @@ export async function PATCH(
     }
 
     const shouldRevokeJwt =
+      Boolean(parsed.data.forceSignOut) ||
       (parsed.data.isActive !== undefined && parsed.data.isActive !== target.isActive) ||
       (parsed.data.role !== undefined &&
         parsed.data.role !== target.role &&
@@ -245,8 +250,51 @@ export async function PATCH(
       emailVerified: boolean;
     };
 
-    if (isCourierSuspension || isCourierReinstatement) {
+    if (isCourierSuspension || isCourierReinstatement || isAccountBan) {
       updated = await prisma.$transaction(async (tx) => {
+        if (isAccountBan) {
+          // Release any pre-pickup assigned courier orders so customers are never stranded
+          if (tx.order?.findMany) {
+            const prePickupOrders =
+              (await tx.order.findMany({
+                where: {
+                  courierId: userId,
+                  status: { in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'] },
+                },
+                select: { id: true, status: true },
+              })) ?? [];
+            for (const ord of prePickupOrders) {
+              await tx.order.update({
+                where: { id: ord.id },
+                data: {
+                  courierId: null,
+                  courierAssignedAt: null,
+                  statusHistory: {
+                    create: {
+                      status: ord.status,
+                      note: 'Courier account banned before pickup — order returned to available queue',
+                      changedBy: ctx.adminId,
+                    },
+                  },
+                },
+              });
+            }
+          }
+          if (target.courierProfile && tx.courierProfile?.update) {
+            await tx.courierProfile.update({
+              where: { userId },
+              data: { isAvailable: false },
+            });
+          }
+          // Pause any live restaurants owned by this user so banned owners cannot receive new orders
+          if (tx.restaurant?.updateMany) {
+            await tx.restaurant.updateMany({
+              where: { ownerId: userId, isActive: true },
+              data: { isActive: false, isRescueActive: false },
+            });
+          }
+        }
+
         if (isCourierSuspension) {
           // Release any pre-pickup orders so another courier can take them
           const prePickupOrders = await tx.order.findMany({
@@ -488,6 +536,53 @@ export async function PATCH(
               : []),
           ],
           metadata: { email: target.email, from: target.role, to: parsed.data.role },
+        }),
+        ipAddress: clientIp,
+      });
+    }
+
+    if (
+      parsed.data.emailVerified !== undefined &&
+      parsed.data.emailVerified !== target.emailVerified
+    ) {
+      await createAuditLog({
+        action: 'USER_EMAIL_VERIFIED',
+        adminId: ctx.adminId,
+        targetId: userId,
+        targetType: 'USER',
+        details: buildRichAuditDetails({
+          summary: parsed.data.emailVerified
+            ? `Manually verified email for ${target.name || target.email} (${target.email})`
+            : `Marked email unverified for ${target.name || target.email} (${target.email})`,
+          entityName: target.name || target.email,
+          city: primaryCity !== 'Unknown' ? primaryCity : (ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null),
+          reason: parsed.data.reason ?? null,
+          changes: [
+            {
+              field: 'emailVerified',
+              label: 'Email Verified',
+              from: Boolean(target.emailVerified),
+              to: parsed.data.emailVerified,
+            },
+          ],
+          metadata: { email: target.email },
+        }),
+        ipAddress: clientIp,
+      });
+    }
+
+    if (parsed.data.forceSignOut) {
+      await createAuditLog({
+        action: 'USER_SESSIONS_REVOKED',
+        adminId: ctx.adminId,
+        targetId: userId,
+        targetType: 'USER',
+        details: buildRichAuditDetails({
+          summary: `Revoked all active sessions (force sign-out) for ${target.name || target.email} (${target.email})`,
+          entityName: target.name || target.email,
+          city: primaryCity !== 'Unknown' ? primaryCity : (ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null),
+          reason: parsed.data.reason ?? null,
+          metadata: { email: target.email },
         }),
         ipAddress: clientIp,
       });

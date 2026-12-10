@@ -20,6 +20,8 @@ import {
   ExternalLink,
   Ban,
   ShieldCheck,
+  LogOut,
+  MailCheck,
 } from 'lucide-react';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -124,6 +126,8 @@ export function UserDetailsModal({
   const handlePatchUser = async (payload: {
     isActive?: boolean;
     role?: UserDetails['role'];
+    emailVerified?: boolean;
+    forceSignOut?: boolean;
     reason?: string;
   }) => {
     if (!user) return;
@@ -139,10 +143,19 @@ export function UserDetailsModal({
       if (!res.ok) throw new Error(data.error || 'Update failed');
       setUser((prev) =>
         prev
-          ? { ...prev, isActive: data.user.isActive, role: data.user.role }
+          ? {
+              ...prev,
+              isActive: data.user.isActive,
+              role: data.user.role,
+              emailVerified: data.user.emailVerified,
+            }
           : null
       );
-      setActionFeedback('User account updated and audit logged.');
+      setActionFeedback(
+        payload.forceSignOut
+          ? 'All active sessions revoked (force sign-out) and audit logged.'
+          : 'User account updated and audit logged.'
+      );
       onUpdated?.();
     } catch (err) {
       setActionFeedback(err instanceof Error ? err.message : 'Update failed');
@@ -284,9 +297,56 @@ export function UserDetailsModal({
                               type="button"
                               disabled={actionBusy}
                               onClick={() => {
+                                const nextVerified = !user.emailVerified;
+                                if (
+                                  confirm(
+                                    nextVerified
+                                      ? `Manually verify email address for ${user.name}?`
+                                      : `Mark email as unverified for ${user.name}?`
+                                  )
+                                ) {
+                                  void handlePatchUser({ emailVerified: nextVerified });
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-50 ${
+                                user.emailVerified
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                              }`}
+                            >
+                              <MailCheck className="w-3.5 h-3.5" />
+                              {user.emailVerified ? 'Email Verified' : 'Verify Email'}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => {
+                                const reason = prompt(
+                                  `Force sign-out all devices for ${user.name}? Optional reason:`
+                                );
+                                if (reason === null) return;
+                                void handlePatchUser({
+                                  forceSignOut: true,
+                                  reason: reason.trim() || undefined,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 text-gray-700 border border-gray-200 hover:bg-gray-200 transition-colors disabled:opacity-50"
+                            >
+                              <LogOut className="w-3.5 h-3.5" /> Force Sign-Out
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => {
                                 if (user.isActive) {
-                                  const reason = prompt('Reason for banning this account:') || undefined;
-                                  void handlePatchUser({ isActive: false, reason });
+                                  const rawReason = prompt('Reason for banning this account:');
+                                  if (rawReason === null) return;
+                                  void handlePatchUser({
+                                    isActive: false,
+                                    reason: rawReason.trim() || undefined,
+                                  });
                                 } else {
                                   void handlePatchUser({ isActive: true });
                                 }

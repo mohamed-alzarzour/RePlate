@@ -25,6 +25,7 @@ import {
   RegionalCreateRestaurantModal,
   RegionalDirectEditRestaurantModal,
 } from './RegionalRestaurantModals';
+import { ReviewsModerationPanel } from '@/presentation/components/features/admin/ReviewsModerationPanel';
 
 interface AdminRestaurant {
   id: string;
@@ -57,6 +58,7 @@ export default function AdminRestaurantsPage() {
   const [editingRestaurantId, setEditingRestaurantId] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'active' | 'suspended'>('all');
+  const [activeSection, setActiveSection] = useState<'restaurants' | 'reviews'>('restaurants');
   const [search, setSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('');
 
@@ -94,6 +96,18 @@ export default function AdminRestaurantsPage() {
     return () => clearTimeout(t);
   }, [fetchRestaurants]);
 
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (typeof window !== 'undefined') {
+        const tab = new URLSearchParams(window.location.search).get('tab');
+        if (tab === 'reviews') {
+          setActiveSection('reviews');
+        }
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
   const handleAction = async (
     action: 'approve_restaurant' | 'reject_restaurant' | 'suspend_restaurant' | 'reinstate_restaurant',
     id: string
@@ -101,7 +115,9 @@ export default function AdminRestaurantsPage() {
     if (isReadOnlyOversight) return;
     let reason: string | undefined;
     if (action === 'reject_restaurant' || action === 'suspend_restaurant') {
-      reason = prompt(`Optional reason for ${action.replace('_', ' ')}:`) || undefined;
+      const raw = prompt(`Optional reason for ${action.replace('_', ' ')}:`);
+      if (raw === null) return;
+      reason = raw.trim() || undefined;
     }
     setActionLoading(id);
     setError(null);
@@ -228,6 +244,39 @@ export default function AdminRestaurantsPage() {
         </div>
       )}
 
+      {/* Section Switcher: Restaurants Directory vs. Reviews Moderation */}
+      <div className="inline-flex bg-white border border-gray-200 rounded-xl p-1 shadow-xs">
+        <button
+          type="button"
+          onClick={() => setActiveSection('restaurants')}
+          className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+            activeSection === 'restaurants'
+              ? 'bg-orange-600 text-white'
+              : 'text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          Restaurants ({restaurants.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('reviews')}
+          className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+            activeSection === 'reviews'
+              ? 'bg-orange-600 text-white'
+              : 'text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          Reviews Moderation
+        </button>
+      </div>
+
+      {activeSection === 'reviews' ? (
+        <ReviewsModerationPanel
+          scopeMode={scopeMode}
+          cityFilter={cityFilter}
+          isReadOnlyOversight={isReadOnlyOversight}
+        />
+      ) : (
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="p-4 border-b border-gray-100 flex flex-wrap items-center gap-3">
           <div className="flex flex-wrap gap-1.5">
@@ -409,6 +458,7 @@ export default function AdminRestaurantsPage() {
           </div>
         )}
       </div>
+      )}
 
       {adminTier === 'REGION' && (
         <>

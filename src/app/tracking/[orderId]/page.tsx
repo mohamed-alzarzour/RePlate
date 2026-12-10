@@ -409,6 +409,7 @@ export default function OrderTrackingPage() {
               transition={{ type: 'spring', damping: 26, stiffness: 220 }}
             >
               <OrderStatusTimeline
+                orderId={order.id}
                 currentStatus={order.status}
                 deliveryType={order.deliveryType}
                 estimatedTime={estimatedLabel}

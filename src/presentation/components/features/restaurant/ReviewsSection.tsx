@@ -5,7 +5,18 @@ import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import Image from 'next/image';
 import Link from 'next/link';
-import { MessageSquare, Send, Loader2, AlertCircle, Store, X, Camera } from 'lucide-react';
+import {
+  MessageSquare,
+  Send,
+  Loader2,
+  AlertCircle,
+  Store,
+  X,
+  Camera,
+  Pencil,
+  Trash2,
+  Flag,
+} from 'lucide-react';
 import { StarRating, RatingDisplay } from '@/presentation/components/ui/StarRating';
 import { useSession } from 'next-auth/react';
 import { UploadButton } from '@/lib/uploadthing';
@@ -18,6 +29,7 @@ interface ReviewResponseItem {
 
 interface Review {
   id: string;
+  orderId?: string | null;
   overallRating: number;
   foodQualityRating?: number | null;
   deliveryRating?: number | null;
@@ -55,9 +67,11 @@ export function ReviewsSection({
   const [displayAvg, setDisplayAvg] = useState(averageRating);
   const [displayCount, setDisplayCount] = useState(reviewCount);
   const [isLoading, setIsLoading] = useState(true);
-  const [canReview, setCanReview] = useState(false);
+  const [deliveredOrders, setDeliveredOrders] = useState<Array<{ id: string; orderNumber?: string }>>([]);
+  const [selectedOrderId, setSelectedOrderId] = useState<string>('');
   const [showReviewForm, setShowReviewForm] = useState(false);
-  const [hasReviewed, setHasReviewed] = useState(false);
+  const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   // Form state
   const [rating, setRating] = useState(0);
@@ -80,28 +94,58 @@ export function ReviewsSection({
       const data = await res.json();
       if (Array.isArray(data.reviews)) {
         setReviews(data.reviews);
-        if (userId) {
-          setHasReviewed(data.reviews.some((r: Review) => r.user.id === userId));
-        }
       }
     } catch (err) {
       console.error('Failed to fetch reviews:', err);
     } finally {
       setIsLoading(false);
     }
-  }, [restaurantId, userId]);
+  }, [restaurantId]);
 
   useEffect(() => {
     let active = true;
+    const urlOrderId =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('orderId') || ''
+        : '';
 
-    fetch(`/api/reviews?restaurantId=${encodeURIComponent(restaurantId)}`)
-      .then((res) => res.json())
-      .then((data) => {
+    Promise.all([
+      fetch(`/api/reviews?restaurantId=${encodeURIComponent(restaurantId)}`).then((res) =>
+        res.json()
+      ),
+      userId
+        ? fetch(
+            `/api/user/orders?restaurantId=${encodeURIComponent(restaurantId)}&status=DELIVERED`
+          ).then((res) => (res.ok ? res.json() : null))
+        : Promise.resolve(null),
+    ])
+      .then(([revData, ordData]) => {
         if (!active) return;
-        if (Array.isArray(data.reviews)) {
-          setReviews(data.reviews);
-          if (userId) {
-            setHasReviewed(data.reviews.some((r: Review) => r.user.id === userId));
+        const loadedReviews: Review[] = Array.isArray(revData?.reviews) ? revData.reviews : [];
+        setReviews(loadedReviews);
+
+        const loadedOrders: Array<{ id: string; orderNumber?: string }> = Array.isArray(
+          ordData?.orders
+        )
+          ? ordData.orders.map((o: { id: string; orderNumber?: string }) => ({
+              id: o.id,
+              orderNumber: o.orderNumber,
+            }))
+          : [];
+        setDeliveredOrders(loadedOrders);
+
+        if (userId && loadedOrders.length > 0) {
+          const reviewedOrderIds = new Set(
+            loadedReviews
+              .filter((r) => r.user.id === userId && r.orderId)
+              .map((r) => r.orderId as string)
+          );
+          const unreviewed = loadedOrders.filter((o) => !reviewedOrderIds.has(o.id));
+          if (urlOrderId && unreviewed.some((o) => o.id === urlOrderId)) {
+            setSelectedOrderId(urlOrderId);
+            setShowReviewForm(true);
+          } else if (unreviewed[0]) {
+            setSelectedOrderId(unreviewed[0].id);
           }
         }
       })
@@ -110,23 +154,72 @@ export function ReviewsSection({
         if (active) setIsLoading(false);
       });
 
-    if (userId) {
-      fetch(
-        `/api/user/orders?restaurantId=${encodeURIComponent(restaurantId)}&status=DELIVERED`
-      )
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (active && data?.orders) {
-            setCanReview(data.orders.length > 0);
-          }
-        })
-        .catch(() => {});
-    }
-
     return () => {
       active = false;
     };
   }, [restaurantId, userId]);
+
+  // Repeat-order eligibility: customer can review EVERY distinct delivered order at this restaurant!
+  const reviewedOrderIds = new Set(
+    reviews.filter((r) => userId && r.user.id === userId && r.orderId).map((r) => r.orderId as string)
+  );
+  const unreviewedOrders = deliveredOrders.filter((o) => !reviewedOrderIds.has(o.id));
+  const canReviewAnotherOrder = unreviewedOrders.length > 0;
+  const hasAnyReview = Boolean(userId && reviews.some((r) => r.user.id === userId));
+
+  const startEditReview = (review: Review) => {
+    setEditingReviewId(review.id);
+    setRating(review.overallRating);
+    setFoodQualityRating(review.foodQualityRating ?? 0);
+    setDeliveryRating(review.deliveryRating ?? 0);
+    setValueRating(review.valueRating ?? 0);
+    setSustainabilityRating(review.sustainabilityRating ?? 0);
+    setTitle(review.title || '');
+    setComment(review.comment || '');
+    setImages(review.images || []);
+    setError('');
+    setShowReviewForm(true);
+  };
+
+  const handleDeleteReview = async (reviewId: string) => {
+    if (!confirm('Delete your review permanently?')) return;
+    setError('');
+    try {
+      const res = await fetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to delete review');
+      if (typeof data.newRating === 'number') setDisplayAvg(data.newRating);
+      if (typeof data.newReviewCount === 'number') setDisplayCount(data.newReviewCount);
+      setActionMsg('Your review has been deleted.');
+      await reloadReviews();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete review');
+    }
+  };
+
+  const handleReportReview = async (reviewId: string) => {
+    const reason = prompt('Why are you reporting this review? (min 5 characters)');
+    if (reason === null) return;
+    if (reason.trim().length < 5) {
+      setError('Please provide a reason of at least 5 characters.');
+      return;
+    }
+    setError('');
+    try {
+      const res = await fetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'report', reason: reason.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to report review');
+      setActionMsg('Thank you — this review has been flagged for local moderator review.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to report review');
+    }
+  };
 
   const handleSubmitReview = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -140,19 +233,29 @@ export function ReviewsSection({
     setError('');
 
     try {
-      const res = await fetch('/api/reviews', {
-        method: 'POST',
+      const isEditing = Boolean(editingReviewId);
+      const endpoint = isEditing
+        ? `/api/reviews/${encodeURIComponent(editingReviewId!)}`
+        : '/api/reviews';
+      const targetOrderId = selectedOrderId || unreviewedOrders[0]?.id || undefined;
+
+      const res = await fetch(endpoint, {
+        method: isEditing ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          restaurantId,
+          ...(isEditing ? {} : { restaurantId, orderId: targetOrderId }),
           rating,
-          ...(foodQualityRating > 0 && { foodQualityRating }),
-          ...(deliveryRating > 0 && { deliveryRating }),
-          ...(valueRating > 0 && { valueRating }),
-          ...(sustainabilityRating > 0 && { sustainabilityRating }),
-          title: title.trim() || undefined,
-          comment: comment.trim() || undefined,
-          images: images.length > 0 ? images : undefined,
+          ...(foodQualityRating > 0 ? { foodQualityRating } : isEditing ? { foodQualityRating: null } : {}),
+          ...(deliveryRating > 0 ? { deliveryRating } : isEditing ? { deliveryRating: null } : {}),
+          ...(valueRating > 0 ? { valueRating } : isEditing ? { valueRating: null } : {}),
+          ...(sustainabilityRating > 0
+            ? { sustainabilityRating }
+            : isEditing
+              ? { sustainabilityRating: null }
+              : {}),
+          title: title.trim() || (isEditing ? null : undefined),
+          comment: comment.trim() || (isEditing ? null : undefined),
+          images: images.length > 0 ? images : isEditing ? [] : undefined,
         }),
       });
 
@@ -164,8 +267,9 @@ export function ReviewsSection({
       if (typeof data.newRating === 'number') setDisplayAvg(data.newRating);
       if (typeof data.newReviewCount === 'number') setDisplayCount(data.newReviewCount);
       setSuccess(true);
+      setActionMsg(isEditing ? 'Your review was updated!' : null);
       setShowReviewForm(false);
-      setHasReviewed(true);
+      setEditingReviewId(null);
       setRating(0);
       setFoodQualityRating(0);
       setDeliveryRating(0);
@@ -203,18 +307,33 @@ export function ReviewsSection({
           </div>
         </div>
 
-        {session && canReview && !hasReviewed && !showReviewForm && (
+        {session && canReviewAnotherOrder && !showReviewForm && (
           <motion.button
             type="button"
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
-            onClick={() => setShowReviewForm(true)}
+            onClick={() => {
+              setEditingReviewId(null);
+              if (!selectedOrderId && unreviewedOrders[0]) {
+                setSelectedOrderId(unreviewedOrders[0].id);
+              }
+              setShowReviewForm(true);
+            }}
             className="px-4 py-2 bg-green-600 text-white rounded-xl font-semibold text-sm hover:bg-green-700 transition-colors"
           >
-            Write a Review
+            {hasAnyReview ? 'Review Another Order' : 'Write a Review'}
           </motion.button>
         )}
       </div>
+
+      {actionMsg && (
+        <div className="mb-4 p-3 bg-blue-50 border border-blue-200 text-blue-800 rounded-xl text-xs font-medium flex items-center justify-between">
+          <span>{actionMsg}</span>
+          <button type="button" onClick={() => setActionMsg(null)} className="p-0.5">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Success Message */}
       <AnimatePresence>
@@ -347,7 +466,10 @@ export function ReviewsSection({
             <div className="flex gap-3">
               <button
                 type="button"
-                onClick={() => setShowReviewForm(false)}
+                onClick={() => {
+                  setShowReviewForm(false);
+                  setEditingReviewId(null);
+                }}
                 className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800"
               >
                 Cancel
@@ -360,12 +482,12 @@ export function ReviewsSection({
                 {isSubmitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Submitting...
+                    Saving...
                   </>
                 ) : (
                   <>
                     <Send className="w-4 h-4" />
-                    Submit Review
+                    {editingReviewId ? 'Save Review Changes' : 'Submit Review'}
                   </>
                 )}
               </button>
@@ -419,7 +541,39 @@ export function ReviewsSection({
                         )}
                       </div>
                     </div>
-                    <span className="text-xs text-gray-400">{formatDate(review.createdAt)}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-gray-400">{formatDate(review.createdAt)}</span>
+                      {userId && review.user.id === userId && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => startEditReview(review)}
+                            title="Edit review"
+                            className="p-1 text-gray-400 hover:text-blue-600 rounded"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteReview(review.id)}
+                            title="Delete review"
+                            className="p-1 text-gray-400 hover:text-red-600 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      {userId && review.user.id !== userId && (
+                        <button
+                          type="button"
+                          onClick={() => void handleReportReview(review.id)}
+                          title="Report review"
+                          className="p-1 text-gray-400 hover:text-amber-600 rounded"
+                        >
+                          <Flag className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Sub-ratings pills */}
@@ -507,7 +661,7 @@ export function ReviewsSection({
         </p>
       )}
 
-      {session && !canReview && !hasReviewed && (
+      {session && !canReviewAnotherOrder && !hasAnyReview && (
         <p className="text-center text-sm text-gray-500 mt-5">
           Complete an order from {restaurantName} to unlock verified reviews
         </p>

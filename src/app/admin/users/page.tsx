@@ -104,8 +104,12 @@ export default function AdminUsersPage() {
 
   const handleToggleBan = async (user: AdminUserRow) => {
     if (isReadOnlyOversight) return;
-    const reason = user.isActive ? prompt(`Reason for banning ${user.name}:`) || undefined : undefined;
-    if (user.isActive && reason === undefined && !confirm(`Ban ${user.name}?`)) return;
+    let reason: string | undefined;
+    if (user.isActive) {
+      const raw = prompt(`Reason for banning ${user.name}:`);
+      if (raw === null) return;
+      reason = raw.trim() || undefined;
+    }
     setActionLoading(user.id);
     setError(null);
     try {

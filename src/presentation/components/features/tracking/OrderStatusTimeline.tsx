@@ -41,6 +41,7 @@ interface ReceiptItem {
 }
 
 interface OrderStatusTimelineProps {
+  orderId?: string;
   currentStatus: OrderTrackingStatus;
   deliveryType?: 'DELIVERY' | 'PICKUP';
   estimatedTime?: string;
@@ -184,6 +185,7 @@ const HEADER_META: Record<
 };
 
 export function OrderStatusTimeline({
+  orderId,
   currentStatus,
   deliveryType = 'DELIVERY',
   estimatedTime,
@@ -249,10 +251,12 @@ export function OrderStatusTimeline({
           <div className="p-4 bg-orange-50 flex items-center justify-between gap-3">
             <div>
               <p className="text-xs font-bold text-orange-800 uppercase tracking-wide">
-                🌙 Nightly Rescue Pickup PIN
+                🌙 Nightly Rescue Handoff PIN
               </p>
               <p className="text-xs text-orange-700">
-                Show this code to restaurant staff at pickup
+                {deliveryType === 'DELIVERY'
+                  ? 'Give this 6-digit PIN to your courier at your door to confirm delivery'
+                  : 'Show this 6-digit PIN to restaurant staff at pickup'}
               </p>
             </div>
             <div className="flex gap-2">
@@ -306,7 +310,7 @@ export function OrderStatusTimeline({
               </div>
             </div>
             <Link
-              href={`/restaurants/${restaurantSlug}#reviews`}
+              href={`/restaurants/${restaurantSlug}${orderId ? `?orderId=${encodeURIComponent(orderId)}` : ''}#reviews`}
               className="px-4 py-2 bg-green-600 text-white rounded-xl text-xs font-bold hover:bg-green-700 transition-colors whitespace-nowrap"
             >
               Rate Order →

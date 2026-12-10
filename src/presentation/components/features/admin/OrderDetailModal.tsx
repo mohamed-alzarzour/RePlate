@@ -1,8 +1,23 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Loader2, DollarSign, Package, MapPin, User, Bike } from 'lucide-react';
+import {
+  X,
+  Loader2,
+  DollarSign,
+  Package,
+  MapPin,
+  User,
+  Bike,
+  AlertTriangle,
+  CheckCircle2,
+  UserMinus,
+  UserCheck,
+  RotateCcw,
+  ShieldAlert,
+  Wrench,
+} from 'lucide-react';
 import { formatMoney } from '@/lib/currency';
 
 interface AdminOrderDetail {
@@ -14,6 +29,9 @@ interface AdminOrderDetail {
   deliveryType: string;
   deliveryAddress?: string | null;
   deliveryCity?: string | null;
+  isRescueOrder?: boolean;
+  disputeStatus?: string | null;
+  disputeResolutionNote?: string | null;
   subtotal: number;
   deliveryFee: number;
   serviceFee: number;
@@ -21,6 +39,7 @@ interface AdminOrderDetail {
   tip: number;
   discount: number;
   total: number;
+  refundedAmount?: number;
   currency?: string;
   createdAt: string;
   customer?: { id: string; name: string; email: string; phone?: string | null } | null;
@@ -42,16 +61,59 @@ interface AdminOrderDetail {
   }>;
 }
 
+interface AvailableCourierOption {
+  id: string;
+  name: string;
+  phone: string | null;
+  city: string | null;
+  vehicleType: string;
+  isAvailable: boolean;
+}
+
 interface OrderDetailModalProps {
   orderId: string;
   isOpen: boolean;
   onClose: () => void;
+  onUpdated?: () => void;
 }
 
-export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalProps) {
+export function OrderDetailModal({ orderId, isOpen, onClose, onUpdated }: OrderDetailModalProps) {
   const [order, setOrder] = useState<AdminOrderDetail | null>(null);
+  const [availableCouriers, setAvailableCouriers] = useState<AvailableCourierOption[]>([]);
+  const [isReadOnlyOversight, setIsReadOnlyOversight] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Operational City/Regional Admin intervention controls
+  const [activeTool, setActiveTool] = useState<
+    null | 'reassign' | 'force_deliver' | 'force_cancel' | 'partial_refund' | 'resolve_dispute'
+  >(null);
+  const [selectedCourierId, setSelectedCourierId] = useState('');
+  const [reasonInput, setReasonInput] = useState('');
+  const [refundAmountInput, setRefundAmountInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [actionMessage, setActionMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  const loadOrder = useCallback(async () => {
+    if (!orderId) return;
+    try {
+      const response = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}`);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to load order');
+      }
+      setOrder(data.order);
+      setAvailableCouriers(data.availableCouriers || []);
+      setIsReadOnlyOversight(Boolean(data.isReadOnlyOversight));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'An error occurred');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [orderId]);
 
   useEffect(() => {
     if (!isOpen || !orderId) return;
@@ -65,6 +127,8 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
           throw new Error(data.error || 'Failed to load order');
         }
         setOrder(data.order);
+        setAvailableCouriers(data.availableCouriers || []);
+        setIsReadOnlyOversight(Boolean(data.isReadOnlyOversight));
         setError(null);
       } catch (err) {
         if (!cancelled) {
@@ -79,7 +143,43 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
     };
   }, [isOpen, orderId]);
 
+  const executeIntervention = async (payload: Record<string, unknown>, successText: string) => {
+    if (!order) return;
+    setBusy(true);
+    setActionMessage(null);
+    try {
+      const res = await fetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Intervention failed');
+      setActionMessage({ type: 'ok', text: successText });
+      setActiveTool(null);
+      setReasonInput('');
+      setRefundAmountInput('');
+      setSelectedCourierId('');
+      await loadOrder();
+      onUpdated?.();
+    } catch (err) {
+      setActionMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Intervention failed',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!isOpen) return null;
+
+  const isTerminal = order ? ['DELIVERED', 'CANCELLED', 'REFUNDED'].includes(order.status) : true;
+  const refundedSoFar = order?.refundedAmount ?? 0;
+  const remainingRefundable = order
+    ? Math.max(0, Math.round((order.total - refundedSoFar) * 100) / 100)
+    : 0;
+  const currency = order?.currency || 'TRY';
 
   return (
     <AnimatePresence>
@@ -132,6 +232,45 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
               </div>
             ) : order ? (
               <div className="space-y-5">
+                {/* Dispute Alert Banner */}
+                {order.disputeStatus && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                      order.disputeStatus === 'PENDING_REVIEW'
+                        ? 'bg-red-50 border-red-200 text-red-900'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    }`}
+                  >
+                    {order.disputeStatus === 'PENDING_REVIEW' ? (
+                      <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    )}
+                    <div>
+                      <p className="font-bold">
+                        {order.disputeStatus === 'PENDING_REVIEW'
+                          ? 'Delivery Dispute Pending City Admin Review'
+                          : 'Delivery Dispute Resolved'}
+                      </p>
+                      {order.disputeResolutionNote && (
+                        <p className="mt-1 opacity-90">{order.disputeResolutionNote}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {actionMessage && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-medium ${
+                      actionMessage.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-red-50 border-red-200 text-red-700'
+                    }`}
+                  >
+                    {actionMessage.text}
+                  </div>
+                )}
+
                 <div className="grid sm:grid-cols-2 gap-3 text-sm">
                   <div className="bg-gray-50 p-3.5 rounded-xl border border-gray-100">
                     <p className="text-xs text-gray-500 mb-1">Status</p>
@@ -151,7 +290,10 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
                         <User className="w-3.5 h-3.5" /> Customer
                       </p>
                       <p className="font-semibold text-gray-900">{order.customer.name}</p>
-                      <p className="text-xs text-gray-500">{order.customer.email}</p>
+                      <p className="text-xs text-gray-500">
+                        {order.customer.email}
+                        {order.customer.phone ? ` • ${order.customer.phone}` : ''}
+                      </p>
                     </div>
                   )}
                   <div className="bg-gray-50 p-3.5 rounded-xl border border-gray-100">
@@ -166,6 +308,267 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
                     </p>
                   </div>
                 </div>
+
+                {/* Operational City / Regional Admin Intervention Toolkit */}
+                {!isReadOnlyOversight && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700 flex items-center gap-1.5">
+                        <Wrench className="w-3.5 h-3.5 text-emerald-600" />
+                        City Admin Intervention Toolkit
+                      </h3>
+                      {remainingRefundable > 0 && (
+                        <span className="text-[11px] font-medium text-slate-500">
+                          Refundable: {formatMoney(remainingRefundable, currency)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {!isTerminal && order.deliveryType === 'DELIVERY' && order.courier && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const reason = prompt(
+                              `Reason for unassigning ${order.courier?.name} from #${order.orderNumber}:`
+                            );
+                            if (reason === null) return;
+                            void executeIntervention(
+                              { action: 'unassign_courier', reason: reason.trim() || undefined },
+                              'Courier unassigned and order returned to queue.'
+                            );
+                          }}
+                          className="px-3 py-1.5 bg-white border border-amber-300 text-amber-800 rounded-lg text-xs font-semibold hover:bg-amber-50 inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <UserMinus className="w-3.5 h-3.5" /> Unassign Courier
+                        </button>
+                      )}
+
+                      {!isTerminal && order.deliveryType === 'DELIVERY' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setActiveTool(activeTool === 'reassign' ? null : 'reassign')}
+                          className="px-3 py-1.5 bg-white border border-blue-300 text-blue-700 rounded-lg text-xs font-semibold hover:bg-blue-50 inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <UserCheck className="w-3.5 h-3.5" /> Reassign Courier
+                        </button>
+                      )}
+
+                      {!isTerminal && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setActiveTool(activeTool === 'force_deliver' ? null : 'force_deliver')
+                          }
+                          className="px-3 py-1.5 bg-white border border-emerald-300 text-emerald-700 rounded-lg text-xs font-semibold hover:bg-emerald-50 inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Force Mark Delivered
+                        </button>
+                      )}
+
+                      {remainingRefundable > 0 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setActiveTool(activeTool === 'partial_refund' ? null : 'partial_refund')
+                          }
+                          className="px-3 py-1.5 bg-white border border-purple-300 text-purple-700 rounded-lg text-xs font-semibold hover:bg-purple-50 inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> Partial Refund
+                        </button>
+                      )}
+
+                      {order.disputeStatus === 'PENDING_REVIEW' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            setActiveTool(
+                              activeTool === 'resolve_dispute' ? null : 'resolve_dispute'
+                            )
+                          }
+                          className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-bold hover:bg-red-700 inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5" /> Resolve Dispute
+                        </button>
+                      )}
+                    </div>
+
+                    {activeTool === 'reassign' && (
+                      <div className="p-3 bg-white border border-blue-200 rounded-xl space-y-2.5">
+                        <label className="block text-xs font-semibold text-gray-700">
+                          Select Active Courier in {order.restaurant?.city}
+                        </label>
+                        {availableCouriers.length === 0 ? (
+                          <p className="text-xs text-amber-700">
+                            No active couriers registered in {order.restaurant?.city}.
+                          </p>
+                        ) : (
+                          <select
+                            value={selectedCourierId}
+                            onChange={(e) => setSelectedCourierId(e.target.value)}
+                            className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs bg-white"
+                          >
+                            <option value="">Choose courier...</option>
+                            {availableCouriers.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name} ({c.vehicleType} • {c.isAvailable ? 'Online' : 'Offline'})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <input
+                          type="text"
+                          value={reasonInput}
+                          onChange={(e) => setReasonInput(e.target.value)}
+                          placeholder="Optional note..."
+                          className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy || !selectedCourierId}
+                          onClick={() =>
+                            void executeIntervention(
+                              {
+                                action: 'reassign_courier',
+                                courierId: selectedCourierId,
+                                reason: reasonInput.trim() || undefined,
+                              },
+                              'Order reassigned to selected city courier.'
+                            )
+                          }
+                          className="px-3.5 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-bold hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          Confirm Reassignment
+                        </button>
+                      </div>
+                    )}
+
+                    {activeTool === 'force_deliver' && (
+                      <div className="p-3 bg-white border border-emerald-200 rounded-xl space-y-2.5">
+                        <p className="text-xs text-gray-600">
+                          Use this if the customer&apos;s phone died during a Nightly Rescue PIN
+                          handoff or courier app lost signal after confirmed delivery.
+                        </p>
+                        <input
+                          type="text"
+                          value={reasonInput}
+                          onChange={(e) => setReasonInput(e.target.value)}
+                          placeholder="Required audit reason (min 5 chars)..."
+                          className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy || reasonInput.trim().length < 5}
+                          onClick={() =>
+                            void executeIntervention(
+                              {
+                                action: 'force_status',
+                                status: 'DELIVERED',
+                                reason: reasonInput.trim(),
+                              },
+                              'Order force-completed as DELIVERED.'
+                            )
+                          }
+                          className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          Confirm Force Delivered
+                        </button>
+                      </div>
+                    )}
+
+                    {activeTool === 'partial_refund' && (
+                      <div className="p-3 bg-white border border-purple-200 rounded-xl space-y-2.5">
+                        <div className="grid sm:grid-cols-2 gap-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            max={remainingRefundable}
+                            value={refundAmountInput}
+                            onChange={(e) => setRefundAmountInput(e.target.value)}
+                            placeholder={`Amount (max ${remainingRefundable})`}
+                            className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={reasonInput}
+                            onChange={(e) => setReasonInput(e.target.value)}
+                            placeholder="Reason (e.g., missing item, min 5 chars)"
+                            className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={
+                            busy ||
+                            !Number(refundAmountInput) ||
+                            Number(refundAmountInput) <= 0 ||
+                            reasonInput.trim().length < 5
+                          }
+                          onClick={() =>
+                            void executeIntervention(
+                              {
+                                action: 'partial_refund',
+                                amount: Number(refundAmountInput),
+                                reason: reasonInput.trim(),
+                              },
+                              'Partial refund issued and audit logged.'
+                            )
+                          }
+                          className="px-3.5 py-1.5 bg-purple-600 text-white rounded-lg text-xs font-bold hover:bg-purple-700 disabled:opacity-50"
+                        >
+                          Issue Partial Refund
+                        </button>
+                      </div>
+                    )}
+
+                    {activeTool === 'resolve_dispute' && (
+                      <div className="p-3 bg-white border border-red-200 rounded-xl space-y-2.5">
+                        <textarea
+                          rows={2}
+                          value={reasonInput}
+                          onChange={(e) => setReasonInput(e.target.value)}
+                          placeholder="Resolution summary sent to customer & restaurant (min 5 chars)..."
+                          className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs"
+                        />
+                        {remainingRefundable > 0 && (
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max={remainingRefundable}
+                            value={refundAmountInput}
+                            onChange={(e) => setRefundAmountInput(e.target.value)}
+                            placeholder={`Optional refund amount (0 - ${remainingRefundable})`}
+                            className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy || reasonInput.trim().length < 5}
+                          onClick={() =>
+                            void executeIntervention(
+                              {
+                                action: 'resolve_dispute',
+                                resolutionNote: reasonInput.trim(),
+                                refundAmount: refundAmountInput ? Number(refundAmountInput) : 0,
+                              },
+                              'Delivery dispute marked RESOLVED.'
+                            )
+                          }
+                          className="px-3.5 py-1.5 bg-red-600 text-white rounded-lg text-xs font-bold hover:bg-red-700 disabled:opacity-50"
+                        >
+                          Mark Dispute Resolved
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <h3 className="text-sm font-bold text-gray-900 mb-2 flex items-center gap-2">
@@ -189,7 +592,7 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
                           </div>
                         </div>
                         <span className="font-medium text-gray-900">
-                          {formatMoney(item.totalPrice, order.currency || 'TRY')}
+                          {formatMoney(item.totalPrice, currency)}
                         </span>
                       </div>
                     ))}
@@ -203,32 +606,38 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
                   <div className="bg-gray-50 rounded-xl p-4 space-y-1.5 border border-gray-100 text-sm">
                     <div className="flex justify-between text-gray-600">
                       <span>Subtotal</span>
-                      <span>{formatMoney(order.subtotal, order.currency || 'TRY')}</span>
+                      <span>{formatMoney(order.subtotal, currency)}</span>
                     </div>
                     <div className="flex justify-between text-gray-600">
                       <span>Delivery Fee</span>
-                      <span>{formatMoney(order.deliveryFee, order.currency || 'TRY')}</span>
+                      <span>{formatMoney(order.deliveryFee, currency)}</span>
                     </div>
                     <div className="flex justify-between text-gray-600">
                       <span>Tax &amp; Service Fee</span>
-                      <span>{formatMoney(order.tax + order.serviceFee, order.currency || 'TRY')}</span>
+                      <span>{formatMoney(order.tax + order.serviceFee, currency)}</span>
                     </div>
                     {order.tip > 0 && (
                       <div className="flex justify-between text-gray-600">
                         <span>Courier Tip</span>
-                        <span>{formatMoney(order.tip, order.currency || 'TRY')}</span>
+                        <span>{formatMoney(order.tip, currency)}</span>
                       </div>
                     )}
                     {order.discount > 0 && (
                       <div className="flex justify-between text-green-600">
                         <span>Discount</span>
-                        <span>-{formatMoney(order.discount, order.currency || 'TRY')}</span>
+                        <span>-{formatMoney(order.discount, currency)}</span>
                       </div>
                     )}
                     <div className="pt-2 mt-2 border-t border-gray-200 flex justify-between font-bold text-gray-900 text-base">
                       <span>Total</span>
-                      <span>{formatMoney(order.total, order.currency || 'TRY')}</span>
+                      <span>{formatMoney(order.total, currency)}</span>
                     </div>
+                    {refundedSoFar > 0 && (
+                      <div className="flex justify-between text-purple-700 font-semibold text-xs pt-1">
+                        <span>Refunded to Date</span>
+                        <span>-{formatMoney(refundedSoFar, currency)}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 

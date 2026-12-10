@@ -25,6 +25,8 @@ interface AdminOrder {
   orderNumber: string;
   status: string;
   paymentStatus?: string;
+  disputeStatus?: string | null;
+  refundedAmount?: number;
   total: number;
   currency?: string;
   createdAt: string;
@@ -120,7 +122,11 @@ export default function AdminOrdersPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return orders.filter((o) => {
-      if (statusFilter !== 'ALL' && o.status !== statusFilter) return false;
+      if (statusFilter === 'DISPUTED') {
+        if (o.disputeStatus !== 'PENDING_REVIEW') return false;
+      } else if (statusFilter !== 'ALL' && o.status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         o.orderNumber.toLowerCase().includes(q) ||
@@ -230,6 +236,7 @@ export default function AdminOrdersPage() {
             className="px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
           >
             <option value="ALL">All Statuses</option>
+            <option value="DISPUTED">Disputes (Needs Review)</option>
             <option value="PENDING">Pending</option>
             <option value="CONFIRMED">Confirmed</option>
             <option value="PREPARING">Preparing</option>
@@ -293,6 +300,11 @@ export default function AdminOrdersPage() {
                           {o.isRescueOrder && (
                             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded text-[10px] font-sans font-bold">
                               <Leaf className="w-2.5 h-2.5" /> Rescue
+                            </span>
+                          )}
+                          {o.disputeStatus === 'PENDING_REVIEW' && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-red-100 text-red-700 rounded text-[10px] font-sans font-bold">
+                              Dispute
                             </span>
                           )}
                         </div>
@@ -384,6 +396,7 @@ export default function AdminOrdersPage() {
           orderId={selectedOrderId}
           isOpen={Boolean(selectedOrderId)}
           onClose={() => setSelectedOrderId(null)}
+          onUpdated={() => void fetchOrders()}
         />
       )}
     </div>
