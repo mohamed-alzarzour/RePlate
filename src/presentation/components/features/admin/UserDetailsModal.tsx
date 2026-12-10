@@ -258,7 +258,17 @@ export function UserDetailsModal({
                               disabled={actionBusy}
                               onChange={(e) => {
                                 const nextRole = e.target.value as UserDetails['role'];
-                                if (confirm(`Change ${user.name}'s role to ${nextRole}?`)) {
+                                if (nextRole === user.role) return;
+                                if (user.role === 'COURIER' && nextRole === 'CUSTOMER') {
+                                  const reason = prompt(
+                                    `Reason for suspending courier access for ${user.name} (this message will appear in their "Become a Courier" page):`
+                                  );
+                                  if (reason === null) return;
+                                  void handlePatchUser({
+                                    role: nextRole,
+                                    reason: reason.trim() || undefined,
+                                  });
+                                } else if (confirm(`Change ${user.name}'s role to ${nextRole}?`)) {
                                   void handlePatchUser({ role: nextRole });
                                 }
                               }}

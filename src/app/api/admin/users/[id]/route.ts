@@ -169,7 +169,22 @@ export async function PATCH(
 
     const target = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, name: true, role: true, isActive: true, email: true },
+      select: {
+        id: true,
+        name: true,
+        role: true,
+        isActive: true,
+        email: true,
+        phone: true,
+        courierProfile: {
+          select: { city: true, vehicleType: true, licensePlate: true },
+        },
+        addresses: {
+          where: { isActive: true },
+          take: 1,
+          select: { city: true },
+        },
+      },
     });
 
     if (!target) {
@@ -184,27 +199,244 @@ export async function PATCH(
       );
     }
 
+    const isCourierSuspension = target.role === 'COURIER' && parsed.data.role === 'CUSTOMER';
+    const isCourierReinstatement = target.role !== 'COURIER' && parsed.data.role === 'COURIER';
+
+    // Prevent suspending a courier who is currently carrying picked-up food
+    if (isCourierSuspension) {
+      const activeTransitCount = await prisma.order.count({
+        where: {
+          courierId: userId,
+          status: { in: ['PICKED_UP', 'ON_THE_WAY'] },
+        },
+      });
+      if (activeTransitCount > 0) {
+        return NextResponse.json(
+          {
+            error:
+              'Cannot suspend courier while they have an active order already picked up or on the way. Resolve the in-transit delivery first.',
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const shouldRevokeJwt =
       (parsed.data.isActive !== undefined && parsed.data.isActive !== target.isActive) ||
-      (parsed.data.role !== undefined && parsed.data.role !== target.role);
+      (parsed.data.role !== undefined &&
+        parsed.data.role !== target.role &&
+        !isCourierSuspension &&
+        !isCourierReinstatement);
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: {
-        ...(parsed.data.isActive !== undefined && { isActive: parsed.data.isActive }),
-        ...(parsed.data.role !== undefined && { role: parsed.data.role }),
-        ...(parsed.data.emailVerified !== undefined && { emailVerified: parsed.data.emailVerified }),
-        ...(shouldRevokeJwt && { tokenVersion: { increment: 1 } }),
-      },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        isActive: true,
-        emailVerified: true,
-      },
-    });
+    const primaryCity =
+      target.courierProfile?.city ||
+      target.addresses?.[0]?.city ||
+      ctx.adminJurisdiction[0] ||
+      ctx.adminScopeRegion ||
+      'Unknown';
+    const now = new Date();
+
+    let updated: {
+      id: string;
+      name: string | null;
+      email: string;
+      role: UserRole;
+      isActive: boolean;
+      emailVerified: boolean;
+    };
+
+    if (isCourierSuspension || isCourierReinstatement) {
+      updated = await prisma.$transaction(async (tx) => {
+        if (isCourierSuspension) {
+          // Release any pre-pickup orders so another courier can take them
+          const prePickupOrders = await tx.order.findMany({
+            where: {
+              courierId: userId,
+              status: { in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'] },
+            },
+            select: { id: true, status: true },
+          });
+          for (const ord of prePickupOrders) {
+            await tx.order.update({
+              where: { id: ord.id },
+              data: {
+                courierId: null,
+                statusHistory: {
+                  create: {
+                    status: ord.status,
+                    note: 'Courier suspended before pickup — order returned to available courier queue',
+                    changedBy: ctx.adminId,
+                  },
+                },
+              },
+            });
+          }
+
+          if (target.courierProfile) {
+            await tx.courierProfile.update({
+              where: { userId },
+              data: { isAvailable: false },
+            });
+          }
+
+          const suspensionReason =
+            parsed.data.reason?.trim() ||
+            'Your courier privileges were suspended by an area administrator. Contact your area admin below for details.';
+
+          const latestApp = await tx.courierApplication.findFirst({
+            where: { userId },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true },
+          });
+
+          let applicationId: string;
+          if (latestApp) {
+            const app = await tx.courierApplication.update({
+              where: { id: latestApp.id },
+              data: {
+                status: 'SUSPENDED',
+                reviewNote: suspensionReason,
+                reviewedByAdminId: ctx.adminId,
+                reviewedAt: now,
+              },
+            });
+            applicationId = app.id;
+            await tx.courierApplicationMessage.create({
+              data: {
+                applicationId,
+                senderId: ctx.adminId,
+                isFromAdmin: true,
+                content: `Courier access suspended: ${suspensionReason}`,
+              },
+            });
+          } else {
+            const app = await tx.courierApplication.create({
+              data: {
+                userId,
+                city: primaryCity,
+                phone: target.phone || 'Not provided',
+                vehicleType: target.courierProfile?.vehicleType || 'MOTORCYCLE',
+                licensePlate: target.courierProfile?.licensePlate || null,
+                status: 'SUSPENDED',
+                reviewNote: suspensionReason,
+                reviewedByAdminId: ctx.adminId,
+                reviewedAt: now,
+                messages: {
+                  create: {
+                    senderId: ctx.adminId,
+                    isFromAdmin: true,
+                    content: `Courier access suspended: ${suspensionReason}`,
+                  },
+                },
+              },
+            });
+            applicationId = app.id;
+          }
+
+          await tx.notification.create({
+            data: {
+              userId,
+              type: 'SYSTEM',
+              title: 'Courier Access Suspended',
+              message: `Your courier privileges were suspended: ${suspensionReason} Open "Become a Courier" in your profile for details or to contact your area admin.`,
+              region: primaryCity,
+              data: { applicationId, url: '/profile/become-courier' },
+            },
+          });
+        } else if (isCourierReinstatement) {
+          const latestApp = await tx.courierApplication.findFirst({
+            where: { userId },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, city: true, status: true, vehicleType: true, licensePlate: true },
+          });
+
+          await tx.courierProfile.upsert({
+            where: { userId },
+            create: {
+              userId,
+              city: latestApp?.city || (primaryCity !== 'Unknown' ? primaryCity : null),
+              vehicleType: latestApp?.vehicleType || 'MOTORCYCLE',
+              licensePlate: latestApp?.licensePlate || null,
+              isAvailable: false,
+            },
+            update: { isAvailable: false },
+          });
+
+          if (latestApp && latestApp.status === 'SUSPENDED') {
+            const reinstateNote =
+              parsed.data.reason?.trim() || 'Courier access reinstated by area administrator.';
+            await tx.courierApplication.update({
+              where: { id: latestApp.id },
+              data: {
+                status: 'APPROVED',
+                reviewNote: reinstateNote,
+                reviewedByAdminId: ctx.adminId,
+                reviewedAt: now,
+              },
+            });
+            await tx.courierApplicationMessage.create({
+              data: {
+                applicationId: latestApp.id,
+                senderId: ctx.adminId,
+                isFromAdmin: true,
+                content: `Courier access reinstated: ${reinstateNote}`,
+              },
+            });
+          }
+
+          await tx.notification.create({
+            data: {
+              userId,
+              type: 'SYSTEM',
+              title: 'Courier Access Reinstated',
+              message: `Your courier privileges for ${primaryCity} are now active. You can open the Courier Portal.`,
+              region: primaryCity,
+              data: { url: '/courier' },
+            },
+          });
+        }
+
+        return tx.user.update({
+          where: { id: userId },
+          data: {
+            ...(parsed.data.isActive !== undefined && { isActive: parsed.data.isActive }),
+            ...(parsed.data.role !== undefined && { role: parsed.data.role }),
+            ...(parsed.data.emailVerified !== undefined && {
+              emailVerified: parsed.data.emailVerified,
+            }),
+            ...(shouldRevokeJwt && { tokenVersion: { increment: 1 } }),
+          },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            role: true,
+            isActive: true,
+            emailVerified: true,
+          },
+        });
+      });
+    } else {
+      updated = await prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(parsed.data.isActive !== undefined && { isActive: parsed.data.isActive }),
+          ...(parsed.data.role !== undefined && { role: parsed.data.role }),
+          ...(parsed.data.emailVerified !== undefined && {
+            emailVerified: parsed.data.emailVerified,
+          }),
+          ...(shouldRevokeJwt && { tokenVersion: { increment: 1 } }),
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          isActive: true,
+          emailVerified: true,
+        },
+      });
+    }
 
     const clientIp = getClientIP(request);
 
@@ -232,17 +464,28 @@ export async function PATCH(
 
     if (parsed.data.role !== undefined && parsed.data.role !== target.role) {
       await createAuditLog({
-        action: 'USER_ROLE_CHANGED',
+        action: isCourierSuspension
+          ? 'COURIER_SUSPENDED'
+          : isCourierReinstatement
+            ? 'COURIER_REINSTATED'
+            : 'USER_ROLE_CHANGED',
         adminId: ctx.adminId,
         targetId: userId,
         targetType: 'USER',
         details: buildRichAuditDetails({
-          summary: `Changed role of ${target.name || target.email} (${target.email}) from ${target.role} to ${parsed.data.role}`,
+          summary: isCourierSuspension
+            ? `Suspended courier ${target.name || target.email} (${target.email}) in ${primaryCity} and reverted account to CUSTOMER`
+            : isCourierReinstatement
+              ? `Reinstated courier privileges for ${target.name || target.email} (${target.email}) in ${primaryCity}`
+              : `Changed role of ${target.name || target.email} (${target.email}) from ${target.role} to ${parsed.data.role}`,
           entityName: target.name || target.email,
-          city: ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null,
+          city: primaryCity !== 'Unknown' ? primaryCity : (ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null),
           reason: parsed.data.reason ?? null,
           changes: [
             { field: 'role', label: 'Account Role', from: target.role, to: parsed.data.role },
+            ...(isCourierSuspension
+              ? [{ field: 'courierStatus', label: 'Courier Status', from: 'APPROVED', to: 'SUSPENDED' }]
+              : []),
           ],
           metadata: { email: target.email, from: target.role, to: parsed.data.role },
         }),

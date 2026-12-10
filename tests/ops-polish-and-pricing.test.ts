@@ -21,7 +21,7 @@ const mockTx = {
   notification: { create: vi.fn() },
   courierProfile: { upsert: vi.fn(), update: vi.fn() },
   user: { update: vi.fn() },
-  courierApplication: { update: vi.fn(), create: vi.fn(), findUnique: vi.fn() },
+  courierApplication: { update: vi.fn(), create: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn() },
   courierApplicationMessage: { create: vi.fn() },
 };
 
@@ -56,6 +56,7 @@ vi.mock('@/lib/admin-auth', () => ({
     ctx.adminTier === 'REGION'
       ? { ok: true }
       : { ok: false, status: 403, error: 'Regional Admin only' },
+  isUserInAdminScope: async () => true,
   canAdminAccessCity: (
     ctx: { isGlobal: boolean; effectiveCities?: string[]; adminJurisdiction: string[] },
     city?: string | null
@@ -532,6 +533,72 @@ describe('4. Admin Suspend & Reinstate Courier + Appeal Chat', () => {
     });
     expect(mockCreateAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'COURIER_REINSTATED', targetId: 'cour_1' })
+    );
+  });
+
+  it('syncs CourierApplication to SUSPENDED when admin demotes COURIER to CUSTOMER via PATCH /api/admin/users/[id]', async () => {
+    mockRequireAdmin.mockResolvedValue({ ok: true, ctx: KARABUK_CITY_CTX });
+    mockPrisma.user.findUnique.mockResolvedValueOnce({
+      id: 'ali_1',
+      name: 'Ali Yılmaz',
+      email: 'ali@customer.com',
+      phone: '+905551112233',
+      role: 'COURIER',
+      isActive: true,
+      courierProfile: { city: 'Karabük', vehicleType: 'BICYCLE', licensePlate: null },
+      addresses: [{ city: 'Karabük' }],
+    });
+    mockPrisma.order.count.mockResolvedValueOnce(0);
+    mockTx.order.findMany.mockResolvedValueOnce([]);
+    mockTx.courierApplication.findFirst = vi.fn().mockResolvedValueOnce({ id: 'app_ali_1' });
+    mockTx.courierApplication.update.mockResolvedValueOnce({ id: 'app_ali_1', status: 'SUSPENDED' });
+    mockTx.user.update.mockResolvedValueOnce({
+      id: 'ali_1',
+      name: 'Ali Yılmaz',
+      email: 'ali@customer.com',
+      role: 'CUSTOMER',
+      isActive: true,
+      emailVerified: true,
+    });
+
+    const { PATCH } = await import('@/app/api/admin/users/[id]/route');
+    const res = await PATCH(
+      new NextRequest('http://localhost:3000/api/admin/users/ali_1', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ role: 'CUSTOMER', reason: 'Suspended from Users Directory' }),
+      }),
+      { params: Promise.resolve({ id: 'ali_1' }) }
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockTx.courierApplication.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'app_ali_1' },
+        data: expect.objectContaining({
+          status: 'SUSPENDED',
+          reviewNote: 'Suspended from Users Directory',
+        }),
+      })
+    );
+    expect(mockTx.courierApplicationMessage.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          applicationId: 'app_ali_1',
+          isFromAdmin: true,
+        }),
+      })
+    );
+    expect(mockTx.notification.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: 'ali_1',
+          title: 'Courier Access Suspended',
+        }),
+      })
+    );
+    expect(mockCreateAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'COURIER_SUSPENDED', targetId: 'ali_1' })
     );
   });
 });

@@ -54,29 +54,29 @@ export function AdminNavShell({
   const navItems = isGlobal
     ? [
         { href: '/admin', label: 'Overview', icon: LayoutDashboard, exact: true },
-        { href: '/admin/users/admins', label: 'Admin Staff', icon: UserCog, exact: false },
-        { href: '/admin/support', label: 'Admin Support', icon: MessageSquare, exact: false },
+        { href: '/admin/users/admins', label: 'Admins', icon: UserCog, exact: false },
+        { href: '/admin/support', label: 'Support', icon: MessageSquare, exact: false },
         { href: '/admin/users', label: 'Users', icon: Users, exact: true },
         { href: '/admin/restaurants', label: 'Restaurants', icon: Store, exact: false },
         { href: '/admin/orders', label: 'Orders', icon: ShoppingBag, exact: false },
         { href: '/admin/couriers', label: 'Couriers', icon: Bike, exact: false },
-        { href: '/admin/pricing', label: 'Delivery Pricing', icon: Truck, exact: false },
-        { href: '/admin/logs', label: 'Audit Logs', icon: ScrollText, exact: false },
+        { href: '/admin/pricing', label: 'Pricing', icon: Truck, exact: false },
+        { href: '/admin/logs', label: 'Logs', icon: ScrollText, exact: false },
       ]
     : [
         { href: '/admin', label: 'Overview', icon: LayoutDashboard, exact: true },
         { href: '/admin/restaurants', label: 'Restaurants', icon: Store, exact: false },
-        { href: '/admin/requests', label: 'Change Requests', icon: FileDiff, exact: false },
+        { href: '/admin/requests', label: 'Requests', icon: FileDiff, exact: false },
         { href: '/admin/users', label: 'Users', icon: Users, exact: true },
         { href: '/admin/orders', label: 'Orders', icon: ShoppingBag, exact: false },
         { href: '/admin/couriers', label: 'Couriers', icon: Bike, exact: false },
-        { href: '/admin/pricing', label: 'Delivery Pricing', icon: Truck, exact: false },
+        { href: '/admin/pricing', label: 'Pricing', icon: Truck, exact: false },
         { href: '/admin/marketing', label: 'Marketing', icon: Tag, exact: false },
-        { href: '/admin/support', label: 'Support Desk', icon: MessageSquare, exact: false },
+        { href: '/admin/support', label: 'Support', icon: MessageSquare, exact: false },
         ...(isRegion
-          ? [{ href: '/admin/users/admins', label: 'My Region Team', icon: UserCog, exact: false }]
+          ? [{ href: '/admin/users/admins', label: 'Team', icon: UserCog, exact: false }]
           : []),
-        { href: '/admin/logs', label: 'Audit Logs', icon: ScrollText, exact: false },
+        { href: '/admin/logs', label: 'Logs', icon: ScrollText, exact: false },
       ];
 
   return (
@@ -172,7 +172,10 @@ export function AdminNavShell({
             </div>
           </div>
 
-          <nav className="flex gap-1 -mb-px overflow-x-auto" aria-label="Admin sections">
+          <nav
+            className="flex flex-wrap lg:flex-nowrap items-center gap-0.5 -mb-px"
+            aria-label="Admin sections"
+          >
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = item.exact
@@ -182,7 +185,8 @@ export function AdminNavShell({
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+                  title={item.label}
+                  className={`flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                     isActive
                       ? isGlobal
                         ? 'border-purple-600 text-purple-700'
@@ -190,7 +194,7 @@ export function AdminNavShell({
                       : 'border-transparent text-gray-500 hover:text-gray-800 hover:border-gray-300'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   {item.label}
                 </Link>
               );

@@ -251,7 +251,9 @@ export default function BecomeCourierPage() {
   };
 
   const needsPlate = vehicleType === 'MOTORCYCLE' || vehicleType === 'CAR';
-  const isSuspendedCourier = currentRole !== 'COURIER' && application?.status === 'SUSPENDED';
+  const isSuspendedCourier =
+    currentRole !== 'COURIER' &&
+    (application?.status === 'SUSPENDED' || application?.status === 'APPROVED');
   const hasActiveApplication =
     application &&
     (application.status === 'PENDING' || application.status === 'MORE_INFO_REQUESTED');
@@ -333,8 +335,9 @@ export default function BecomeCourierPage() {
                   {application.reviewedByAdmin?.name ? ` (${application.reviewedByAdmin.name})` : ''}
                 </p>
                 <p className="text-gray-800 whitespace-pre-wrap">
-                  {application.reviewNote ||
-                    'Your courier privileges were suspended by an area administrator.'}
+                  {application.status === 'SUSPENDED' && application.reviewNote
+                    ? application.reviewNote
+                    : 'Your courier privileges were suspended by an area administrator. Send a message below for an explanation or to request reinstatement.'}
                 </p>
                 {application.reviewedAt && (
                   <p className="text-[11px] text-gray-500 pt-1">
@@ -426,7 +429,7 @@ export default function BecomeCourierPage() {
               </form>
             </div>
           </div>
-        ) : currentRole === 'COURIER' || application?.status === 'APPROVED' ? (
+        ) : currentRole === 'COURIER' ? (
           <div className="bg-white rounded-2xl border border-emerald-200 p-6 shadow-sm space-y-4">
             <div className="flex items-center gap-3">
               <div className="p-3 bg-emerald-100 text-emerald-700 rounded-xl">
