@@ -81,6 +81,7 @@ export async function GET(request: NextRequest) {
       tip: order.tip,
       discount: order.discount,
       total: order.total,
+      currency: order.currency || 'TRY',
       status: order.status,
       paymentStatus: order.paymentStatus,
       paymentMethod: order.paymentMethod,

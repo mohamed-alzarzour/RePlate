@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useCartStore, type CartItemInput } from '@/presentation/stores/cartStore';
+import { formatMoney } from '@/lib/currency';
 
 interface OrderItem {
   id: string;
@@ -48,6 +49,7 @@ interface Order {
   restaurantSlug: string;
   items: OrderItem[];
   total: number;
+  currency?: string;
   status: OrderStatusKey;
   date: Date;
   isRescueOrder: boolean;
@@ -187,7 +189,9 @@ function OrderCard({
           </div>
 
           <div className="text-right flex-shrink-0">
-            <p className="text-xl font-bold text-gray-900">₺{order.total.toFixed(2)}</p>
+            <p className="text-xl font-bold text-gray-900">
+              {formatMoney(order.total, order.currency || 'TRY')}
+            </p>
             <div
               className={`inline-flex items-center gap-1 mt-2 px-2.5 py-1 rounded-full text-xs font-medium ${statusConfig.color}`}
             >
@@ -227,7 +231,7 @@ function OrderCard({
                   )}
                 </div>
                 <span className="font-medium text-gray-900">
-                  ₺{(item.price * item.quantity).toFixed(2)}
+                  {formatMoney(item.price * item.quantity, order.currency || 'TRY')}
                 </span>
               </div>
             ))}

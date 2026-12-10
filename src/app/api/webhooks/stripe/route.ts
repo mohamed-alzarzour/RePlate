@@ -38,6 +38,7 @@ interface QueuedConfirmationEmail {
     tip: number;
     discount: number;
     total: number;
+    currency?: string;
     deliveryAddress: string;
   };
 }
@@ -221,6 +222,7 @@ export async function POST(request: NextRequest) {
                   tip: order.tip,
                   discount: order.discount,
                   total: order.total,
+                  currency: order.currency || 'TRY',
                   deliveryAddress: displayAddress,
                 },
               });

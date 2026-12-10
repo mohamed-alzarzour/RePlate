@@ -25,6 +25,7 @@ import {
   resolveDeliveryFeeForDistance,
 } from '@/lib/delivery-pricing';
 import { getEffectivePricingRuleForRestaurant } from '@/lib/delivery-pricing-server';
+import { formatMoney, isStripeCardCurrencySupported, normalizeCurrencyCode } from '@/lib/currency';
 
 const checkoutItemSchema = z.object({
   menuItemId: z.string().min(1, 'Menu item ID is required'),
@@ -216,6 +217,8 @@ export async function POST(request: NextRequest) {
         restaurantCountry: string;
         deliveryFee: number;
         currency: string;
+        serviceFeeRate: number;
+        taxRate: number;
         minimumOrderAmount: number;
         lines: VerifiedLine[];
         subtotal: number;
@@ -235,6 +238,7 @@ export async function POST(request: NextRequest) {
             ownerId: true,
             city: true,
             country: true,
+            timezone: true,
             latitude: true,
             longitude: true,
             isActive: true,
@@ -261,6 +265,13 @@ export async function POST(request: NextRequest) {
           );
         }
 
+        // Resolve regional pricing, currency, tax/service fee rates, and timezone for ALL fulfillment types
+        const pricingRule = await getEffectivePricingRuleForRestaurant({
+          city: restaurant.city,
+          country: restaurant.country,
+        });
+        const effectiveTimezone = restaurant.timezone || pricingRule.timezone || 'Europe/Istanbul';
+
         if (isRestaurantClosedEarly(restaurant.closedEarlyUntil, now)) {
           throw new CheckoutBusinessError(
             `${restaurant.name} has closed early for today and is not accepting orders right now.`,
@@ -271,7 +282,12 @@ export async function POST(request: NextRequest) {
         if (
           Array.isArray(restaurant.operatingHours) &&
           restaurant.operatingHours.length > 0 &&
-          !isRestaurantOpenNow(restaurant.operatingHours, now, restaurant.closedEarlyUntil)
+          !isRestaurantOpenNow(
+            restaurant.operatingHours,
+            now,
+            restaurant.closedEarlyUntil,
+            effectiveTimezone
+          )
         ) {
           throw new CheckoutBusinessError(
             `${restaurant.name} is currently closed according to its operating hours.`,
@@ -315,7 +331,13 @@ export async function POST(request: NextRequest) {
 
         const activeOffers = await tx.offer.findMany({
           where: {
-            restaurantId,
+            OR: [
+              { restaurantId },
+              {
+                restaurantId: null,
+                region: { equals: pricingRule.region, mode: 'insensitive' },
+              },
+            ],
             isActive: true,
             startDate: { lte: now },
             endDate: { gte: now },
@@ -527,31 +549,31 @@ export async function POST(request: NextRequest) {
         const subtotal =
           Math.round(verifiedLines.reduce((sum, l) => sum + l.totalPrice, 0) * 100) / 100;
         const isRescueOnly = hasRescueItem && !hasRegularItem;
+        const resolvedCurrency = normalizeCurrencyCode(pricingRule.currencyCode || 'TRY');
+        const effectiveMinOrderAmount = Math.max(
+          restaurant.minimumOrderAmount,
+          pricingRule.minOrderFloor ?? 0
+        );
 
         const minCheck = validateMinimumOrder({
           subtotal,
-          minimumOrderAmount: restaurant.minimumOrderAmount,
+          minimumOrderAmount: effectiveMinOrderAmount,
           deliveryType: payload.deliveryType,
           isRescueOnly,
         });
         if (!minCheck.valid) {
           throw new CheckoutBusinessError(
-            `${restaurant.name} requires a minimum order of ₺${restaurant.minimumOrderAmount.toFixed(2)} (add ₺${minCheck.shortfall.toFixed(2)} more).`
+            `${restaurant.name} requires a minimum order of ${formatMoney(effectiveMinOrderAmount, resolvedCurrency)} (add ${formatMoney(minCheck.shortfall, resolvedCurrency)} more).`
           );
         }
 
         // Resolve authoritative delivery fee using regional distance tiers when both GPS coordinates exist
         let resolvedDeliveryFee = restaurant.deliveryFee;
-        let resolvedCurrency = 'TRY';
         if (
           payload.deliveryType === 'DELIVERY' &&
           hasValidGpsCoords(restaurant.latitude, restaurant.longitude) &&
           hasValidGpsCoords(payload.deliveryLatitude, payload.deliveryLongitude)
         ) {
-          const pricingRule = await getEffectivePricingRuleForRestaurant({
-            city: restaurant.city,
-            country: restaurant.country,
-          });
           const distanceKm = haversineDistanceKm(
             restaurant.latitude,
             restaurant.longitude,
@@ -571,7 +593,6 @@ export async function POST(request: NextRequest) {
             );
           }
           resolvedDeliveryFee = feeResolution.fee;
-          resolvedCurrency = feeResolution.currencyCode || 'TRY';
         }
 
         preparedOrders.push({
@@ -582,12 +603,30 @@ export async function POST(request: NextRequest) {
           restaurantCountry: restaurant.country || 'Turkey',
           deliveryFee: resolvedDeliveryFee,
           currency: resolvedCurrency,
-          minimumOrderAmount: restaurant.minimumOrderAmount,
+          serviceFeeRate: pricingRule.serviceFeeRate ?? 0.05,
+          taxRate: pricingRule.taxRate ?? 0.08,
+          minimumOrderAmount: effectiveMinOrderAmount,
           lines: verifiedLines,
           subtotal,
           isRescueOrder: hasRescueItem,
           isRescueOnly,
         });
+      }
+
+      // Enforce single currency per checkout basket and Stripe card currency compatibility
+      const uniqueCurrencies = Array.from(new Set(preparedOrders.map((p) => p.currency)));
+      if (uniqueCurrencies.length > 1) {
+        throw new CheckoutBusinessError(
+          `Your cart contains restaurants using mixed currencies (${uniqueCurrencies.join(', ')}). Please place separate orders for restaurants in the same currency.`,
+          400
+        );
+      }
+      const basketCurrency = uniqueCurrencies[0] || 'TRY';
+      if (isCardPayment && !isStripeCardCurrencySupported(basketCurrency)) {
+        throw new CheckoutBusinessError(
+          `Online card payments are not supported for ${basketCurrency}. Please switch to Cash on Delivery or Pickup.`,
+          400
+        );
       }
 
       // 2. Validate & apply optional Coupon atomically
@@ -678,6 +717,8 @@ export async function POST(request: NextRequest) {
           deliveryType: payload.deliveryType,
           tip: idx === 0 ? payload.tip - tipPerOrder * (preparedOrders.length - 1) : tipPerOrder,
           discount: discountShares[idx] ?? 0,
+          serviceFeeRate: prep.serviceFeeRate,
+          taxRate: prep.taxRate,
         });
         return { prep, breakdown };
       });
@@ -718,6 +759,7 @@ export async function POST(request: NextRequest) {
         tip: number;
         discount: number;
         total: number;
+        currency?: string;
         deliveryAddress: string;
       }> = [];
 
@@ -807,12 +849,12 @@ export async function POST(request: NextRequest) {
 
         // Only notify kitchen immediately for CASH orders; card orders notify upon Stripe webhook confirmation
         if (!isCardPayment) {
-          await tx.notification.create({
+            await tx.notification.create({
             data: {
               userId: prep.restaurantOwnerId,
               type: 'ORDER_UPDATE',
               title: `New Order ${orderNumber}`,
-              message: `${session.user.name || 'A customer'} placed a ₺${breakdown.total.toFixed(2)} ${payload.deliveryType.toLowerCase()} order.`,
+              message: `${session.user.name || 'A customer'} placed a ${formatMoney(breakdown.total, prep.currency)} ${payload.deliveryType.toLowerCase()} order.`,
               region: prep.restaurantCity,
               data: { orderId: order.id, url: '/restaurant/dashboard?tab=orders' },
             },
@@ -852,6 +894,7 @@ export async function POST(request: NextRequest) {
           tip: breakdown.tip,
           discount: breakdown.discount,
           total: breakdown.total,
+          currency: prep.currency,
           deliveryAddress: displayAddress,
         });
       }
@@ -888,6 +931,7 @@ export async function POST(request: NextRequest) {
       return {
         orderGroupId: orderGroup.id,
         appliedCouponId: appliedCoupon?.id ?? null,
+        currency: basketCurrency,
         grandTotal,
         orderNumbers,
         orderIds,
@@ -902,7 +946,7 @@ export async function POST(request: NextRequest) {
       try {
         const intent = await paymentService.createPaymentIntent({
           amountTry: result.grandTotal,
-          currency: 'try',
+          currency: result.currency.toLowerCase(),
           customerEmail: session.user.email,
           metadata: {
             orderGroupId: result.orderGroupId,
@@ -925,7 +969,7 @@ export async function POST(request: NextRequest) {
                 provider: 'STRIPE',
                 externalId: intent.paymentIntentId,
                 amount: summary.total,
-                currency: 'TRY',
+                currency: result.currency,
                 status: 'PROCESSING',
                 metadata: { orderGroupId: result.orderGroupId },
               },
@@ -939,6 +983,7 @@ export async function POST(request: NextRequest) {
           clientSecret: intent.clientSecret,
           paymentIntentId: intent.paymentIntentId,
           orderGroupId: result.orderGroupId,
+          currency: result.currency,
           total: result.grandTotal,
           orderCount: restaurantIds.length,
           orderNumbers: result.orderNumbers,
@@ -1025,6 +1070,7 @@ export async function POST(request: NextRequest) {
           ? `Created ${restaurantIds.length} orders successfully`
           : 'Order created successfully',
       orderGroupId: result.orderGroupId,
+      currency: result.currency,
       total: result.grandTotal,
       orderCount: restaurantIds.length,
       orderNumbers: result.orderNumbers,

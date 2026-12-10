@@ -17,6 +17,7 @@ import {
   parseDeliveryPricingTiers,
   validateDeliveryPricingTiers,
 } from '@/lib/delivery-pricing';
+import { getDefaultTimezoneForRegion, isValidIanaTimezone } from '@/lib/world-countries';
 
 const tierSchema = z.object({
   maxKm: z.coerce.number().positive().max(200),
@@ -34,6 +35,10 @@ const upsertPricingSchema = z.object({
     .default(''),
   currencyCode: z.string().trim().min(2).max(10).transform((v) => v.toUpperCase()),
   currencySymbol: z.string().trim().min(1).max(10),
+  timezone: z.string().trim().min(2).max(80).optional(),
+  serviceFeeRate: z.coerce.number().min(0).max(0.3).optional().default(0.05),
+  taxRate: z.coerce.number().min(0).max(0.35).optional().default(0.08),
+  minOrderFloor: z.coerce.number().min(0).max(10000).optional().default(0),
   tiers: z.array(tierSchema).min(1).max(6),
   maxDistanceKm: z.coerce.number().positive().max(200),
   outOfRangePolicy: z.enum(['SURCHARGE', 'BLOCK']).default('SURCHARGE'),
@@ -161,6 +166,15 @@ export async function PUT(request: NextRequest) {
 
     const lastTierMax = tierCheck.tiers[tierCheck.tiers.length - 1].maxKm;
     const effectiveMaxDist = Math.max(input.maxDistanceKm, lastTierMax);
+    const resolvedTimezone = input.timezone
+      ? input.timezone
+      : getDefaultTimezoneForRegion(callerRegion, cityKey || null);
+    if (!isValidIanaTimezone(resolvedTimezone)) {
+      return NextResponse.json(
+        { error: `Invalid IANA timezone "${resolvedTimezone}". Example: Europe/Berlin` },
+        { status: 400 }
+      );
+    }
 
     const saved = await prisma.deliveryPricingRule.upsert({
       where: {
@@ -174,6 +188,10 @@ export async function PUT(request: NextRequest) {
         city: cityKey,
         currencyCode: input.currencyCode,
         currencySymbol: input.currencySymbol,
+        timezone: resolvedTimezone,
+        serviceFeeRate: input.serviceFeeRate,
+        taxRate: input.taxRate,
+        minOrderFloor: input.minOrderFloor,
         tiers: tierCheck.tiers as unknown as object,
         maxDistanceKm: effectiveMaxDist,
         outOfRangePolicy: input.outOfRangePolicy,
@@ -184,6 +202,10 @@ export async function PUT(request: NextRequest) {
       update: {
         currencyCode: input.currencyCode,
         currencySymbol: input.currencySymbol,
+        timezone: resolvedTimezone,
+        serviceFeeRate: input.serviceFeeRate,
+        taxRate: input.taxRate,
+        minOrderFloor: input.minOrderFloor,
         tiers: tierCheck.tiers as unknown as object,
         maxDistanceKm: effectiveMaxDist,
         outOfRangePolicy: input.outOfRangePolicy,
@@ -209,7 +231,7 @@ export async function PUT(request: NextRequest) {
       targetId: saved.id,
       targetType: 'DELIVERY_PRICING',
       details: buildRichAuditDetails({
-        summary: `Updated distance delivery pricing for ${scopeLabel}: ${tierSummary} (${input.outOfRangePolicy === 'BLOCK' ? `Block >${effectiveMaxDist}km` : `Overflow ${input.currencySymbol}${input.overflowFee}`})`,
+        summary: `Updated commercial & delivery pricing for ${scopeLabel}: ${tierSummary}, service ${(input.serviceFeeRate * 100).toFixed(1)}%, tax ${(input.taxRate * 100).toFixed(1)}%, tz ${resolvedTimezone}`,
         entityName: scopeLabel,
         city: cityKey || callerRegion,
         metadata: {
@@ -217,6 +239,10 @@ export async function PUT(request: NextRequest) {
           city: cityKey || null,
           currencyCode: input.currencyCode,
           currencySymbol: input.currencySymbol,
+          timezone: resolvedTimezone,
+          serviceFeeRate: input.serviceFeeRate,
+          taxRate: input.taxRate,
+          minOrderFloor: input.minOrderFloor,
           tiers: tierCheck.tiers,
           maxDistanceKm: effectiveMaxDist,
           outOfRangePolicy: input.outOfRangePolicy,

@@ -12,6 +12,8 @@ import {
 } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails, computeFieldChanges } from '@/lib/audit-log-formatter';
+import { normalizeEmail } from '@/lib/security';
+import { isValidIanaTimezone } from '@/lib/world-countries';
 
 const safeImageUrl = z
   .string()
@@ -45,6 +47,10 @@ const patchRestaurantSchema = z.object({
   isActive: z.boolean().optional(),
   isApproved: z.boolean().optional(),
   isVerified: z.boolean().optional(),
+  isFeatured: z.boolean().optional(),
+  featuredRank: z.coerce.number().int().min(0).max(1000).optional(),
+  timezone: z.string().trim().max(80).optional(),
+  ownerEmail: z.string().trim().email('Invalid transfer owner email').optional().or(z.literal('')),
   imageUrl: safeImageUrl,
   coverImage: safeImageUrl,
   reason: z.string().trim().max(500).optional(),
@@ -62,14 +68,17 @@ const RESTAURANT_FIELD_LABELS: Record<string, string> = {
   website: 'Website',
   priceRange: 'Price Range',
   cuisineTypes: 'Cuisines',
-  deliveryFee: 'Delivery Fee (₺)',
-  minimumOrderAmount: 'Minimum Order (₺)',
+  deliveryFee: 'Delivery Fee',
+  minimumOrderAmount: 'Minimum Order',
   estimatedPrepTime: 'Prep Time (min)',
   commissionRate: 'Commission Rate',
   acceptsRescue: 'Nightly Rescue Enabled',
   isActive: 'Active Status',
   isApproved: 'Approved Status',
   isVerified: 'Verified Badge',
+  isFeatured: 'Featured Store',
+  featuredRank: 'Featured Rank',
+  timezone: 'Timezone',
   imageUrl: 'Logo Image',
   coverImage: 'Cover Banner',
 };
@@ -167,12 +176,56 @@ export async function PATCH(
       );
     }
 
-    const { reason, ...fields } = parsed.data;
+    const { reason, ownerEmail: rawTransferEmail, ...fields } = parsed.data;
     if (fields.city && !canAdminAccessCity(ctx, fields.city, 'region')) {
       return NextResponse.json(
         { error: `Target city "${fields.city}" is outside your regional scope` },
         { status: 403 }
       );
+    }
+
+    if (fields.timezone && !isValidIanaTimezone(fields.timezone)) {
+      return NextResponse.json(
+        { error: `Invalid IANA timezone "${fields.timezone}". Example: Europe/Berlin` },
+        { status: 400 }
+      );
+    }
+
+    // Optional Restaurant Ownership Transfer via ownerEmail
+    let transferTargetOwner: {
+      id: string;
+      name: string;
+      email: string;
+      role: string;
+      isActive: boolean;
+    } | null = null;
+    if (rawTransferEmail && rawTransferEmail.trim().length > 0) {
+      const normalizedTransferEmail = normalizeEmail(rawTransferEmail);
+      const candidate = await prisma.user.findUnique({
+        where: { email: normalizedTransferEmail },
+        select: { id: true, name: true, email: true, role: true, isActive: true },
+      });
+      if (!candidate) {
+        return NextResponse.json(
+          { error: `No account found with email "${normalizedTransferEmail}" for ownership transfer.` },
+          { status: 404 }
+        );
+      }
+      if (!candidate.isActive) {
+        return NextResponse.json(
+          { error: 'Cannot transfer ownership to a suspended/deactivated account.' },
+          { status: 400 }
+        );
+      }
+      if (candidate.role === 'ADMIN') {
+        return NextResponse.json(
+          { error: 'Administrator accounts cannot own restaurants.' },
+          { status: 403 }
+        );
+      }
+      if (candidate.id !== existing.ownerId) {
+        transferTargetOwner = candidate;
+      }
     }
 
     const normalizedAfter: Record<string, unknown> = {};
@@ -181,6 +234,9 @@ export async function PATCH(
         normalizedAfter[key] = key === 'email' && val === '' ? null : val;
       }
     }
+    if (transferTargetOwner) {
+      normalizedAfter.ownerId = transferTargetOwner.id;
+    }
 
     const changes = computeFieldChanges(
       existing as unknown as Record<string, unknown>,
@@ -188,37 +244,99 @@ export async function PATCH(
       RESTAURANT_FIELD_LABELS
     );
 
-    const updated = await prisma.restaurant.update({
-      where: { id },
-      data: normalizedAfter,
-    });
+    const updated = transferTargetOwner
+      ? await prisma.$transaction(async (tx) => {
+          if (transferTargetOwner.role === 'CUSTOMER') {
+            await tx.user.update({
+              where: { id: transferTargetOwner.id },
+              data: { role: 'RESTAURANT_OWNER' },
+            });
+          }
+          const savedRest = await tx.restaurant.update({
+            where: { id },
+            data: normalizedAfter,
+          });
+          await tx.notification.create({
+            data: {
+              userId: transferTargetOwner.id,
+              type: 'SYSTEM',
+              title: 'Restaurant Ownership Transferred to You',
+              message: `Ownership of "${savedRest.name}" in ${savedRest.city} has been transferred to your account by a Regional Administrator${reason ? `: ${reason}` : '.'}`,
+              region: savedRest.city,
+              data: { restaurantId: id, url: '/restaurant/dashboard' },
+            },
+          });
+          await tx.notification.create({
+            data: {
+              userId: existing.ownerId,
+              type: 'SYSTEM',
+              title: 'Restaurant Ownership Transferred',
+              message: `Ownership of "${savedRest.name}" in ${savedRest.city} was transferred to ${transferTargetOwner.name} (${transferTargetOwner.email})${reason ? `: ${reason}` : '.'}`,
+              region: savedRest.city,
+              data: { restaurantId: id, url: '/profile' },
+            },
+          });
+          return savedRest;
+        })
+      : await prisma.restaurant.update({
+          where: { id },
+          data: normalizedAfter,
+        });
 
-    await prisma.notification.create({
-      data: {
-        userId: existing.ownerId,
-        type: 'SYSTEM',
-        title: 'Storefront Updated by Regional Admin',
-        message: `Your Regional Administrator directly updated "${updated.name}" (${changes.length} field${changes.length === 1 ? '' : 's'} changed)${reason ? `: ${reason}` : '.'}`,
-        region: updated.city,
-        data: { restaurantId: id, url: '/restaurant/dashboard' },
-      },
-    });
+    if (!transferTargetOwner) {
+      await prisma.notification.create({
+        data: {
+          userId: existing.ownerId,
+          type: 'SYSTEM',
+          title: 'Storefront Updated by Regional Admin',
+          message: `Your Regional Administrator directly updated "${updated.name}" (${changes.length} field${changes.length === 1 ? '' : 's'} changed)${reason ? `: ${reason}` : '.'}`,
+          region: updated.city,
+          data: { restaurantId: id, url: '/restaurant/dashboard' },
+        },
+      });
+    }
 
-    await createAuditLog({
-      action: 'RESTAURANT_EDITED_BY_ADMIN',
-      adminId: ctx.adminId,
-      targetId: id,
-      targetType: 'RESTAURANT',
-      details: buildRichAuditDetails({
-        summary: `Directly edited restaurant "${updated.name}" in ${updated.city} (${changes.length} field${changes.length === 1 ? '' : 's'} changed)`,
-        entityName: updated.name,
-        city: updated.city,
-        reason: reason || null,
-        changes,
-        metadata: { restaurantName: updated.name },
-      }),
-      ipAddress: getClientIP(request),
-    });
+    if (transferTargetOwner) {
+      await createAuditLog({
+        action: 'RESTAURANT_OWNER_TRANSFERRED',
+        adminId: ctx.adminId,
+        targetId: id,
+        targetType: 'RESTAURANT',
+        details: buildRichAuditDetails({
+          summary: `Transferred ownership of "${updated.name}" (${updated.city}) to ${transferTargetOwner.name} (${transferTargetOwner.email})`,
+          entityName: updated.name,
+          city: updated.city,
+          reason: reason || null,
+          changes: [
+            { field: 'ownerId', label: 'Owner Account', from: existing.ownerId, to: transferTargetOwner.id },
+            ...changes,
+          ],
+          metadata: {
+            restaurantName: updated.name,
+            previousOwnerId: existing.ownerId,
+            newOwnerId: transferTargetOwner.id,
+            newOwnerEmail: transferTargetOwner.email,
+          },
+        }),
+        ipAddress: getClientIP(request),
+      });
+    } else {
+      await createAuditLog({
+        action: 'RESTAURANT_EDITED_BY_ADMIN',
+        adminId: ctx.adminId,
+        targetId: id,
+        targetType: 'RESTAURANT',
+        details: buildRichAuditDetails({
+          summary: `Directly edited restaurant "${updated.name}" in ${updated.city} (${changes.length} field${changes.length === 1 ? '' : 's'} changed)`,
+          entityName: updated.name,
+          city: updated.city,
+          reason: reason || null,
+          changes,
+          metadata: { restaurantName: updated.name },
+        }),
+        ipAddress: getClientIP(request),
+      });
+    }
 
     try {
       revalidateTag('homepage', 'default');

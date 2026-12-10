@@ -712,7 +712,7 @@ export default function AdminManagementPage() {
           employeeNumber: editEmployeeNumber.trim() || null,
           department: editDepartment.trim() || null,
           jobTitle: editJobTitle.trim() || null,
-          adminNotes: editAdminNotes.trim() || null,
+          ...(isCurrentGlobalAdmin ? { adminNotes: editAdminNotes.trim() || null } : {}),
           adminTier: editTier,
           adminScopeRegion: editTier === 'GLOBAL' ? null : editScopeRegion.trim() || null,
           supervisorId: editTier === 'CITY' ? editSupervisorId || null : null,
@@ -1305,18 +1305,20 @@ export default function AdminManagementPage() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  Internal Staff Notes (Optional — visible only to Super Admins)
-                </label>
-                <textarea
-                  rows={2}
-                  value={adminNotes}
-                  onChange={(e) => setAdminNotes(e.target.value)}
-                  placeholder="Authorization scope, shift hours, reporting manager..."
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-purple-500 outline-none"
-                />
-              </div>
+              {isCurrentGlobalAdmin && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Internal Staff Notes (Optional — visible only to Super Admins)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={adminNotes}
+                    onChange={(e) => setAdminNotes(e.target.value)}
+                    placeholder="Authorization scope, shift hours, reporting manager..."
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-purple-500 outline-none"
+                  />
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
                 <button
@@ -1465,17 +1467,19 @@ export default function AdminManagementPage() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  Internal Staff Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={editAdminNotes}
-                  onChange={(e) => setEditAdminNotes(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
-                />
-              </div>
+              {isCurrentGlobalAdmin && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Internal Staff Notes
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editAdminNotes}
+                    onChange={(e) => setEditAdminNotes(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs"
+                  />
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
                 <button

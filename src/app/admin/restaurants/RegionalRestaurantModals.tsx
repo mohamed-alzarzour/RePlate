@@ -16,19 +16,20 @@ import {
   Link2,
 } from 'lucide-react';
 import { DualImageInput } from '@/presentation/components/common/DualImageInput';
+import { COMMON_IANA_TIMEZONES } from '@/lib/world-countries';
 
 const CUISINE_OPTIONS = [
   'TURKISH',
   'MEDITERRANEAN',
   'FAST_FOOD',
   'PIZZA',
-  'BURGER',
+  'BURGERS',
   'BAKERY',
   'SEAFOOD',
   'BBQ',
   'ITALIAN',
   'DESSERTS',
-  'COFFEE_TEA',
+  'COFFEE',
   'VEGETARIAN',
   'VEGAN',
   'MIDDLE_EASTERN',
@@ -473,6 +474,11 @@ export function RegionalDirectEditRestaurantModal({
   const [commissionRate, setCommissionRate] = useState('0.15');
   const [acceptsRescue, setAcceptsRescue] = useState(true);
   const [isActive, setIsActive] = useState(true);
+  const [isFeatured, setIsFeatured] = useState(false);
+  const [featuredRank, setFeaturedRank] = useState('0');
+  const [timezone, setTimezone] = useState('Europe/Istanbul');
+  const [currentOwnerEmail, setCurrentOwnerEmail] = useState('');
+  const [transferOwnerEmail, setTransferOwnerEmail] = useState('');
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [coverImage, setCoverImage] = useState<string | null>(null);
   const [reason, setReason] = useState('');
@@ -508,6 +514,11 @@ export function RegionalDirectEditRestaurantModal({
       setCommissionRate(String(r.commissionRate ?? 0.15));
       setAcceptsRescue(Boolean(r.acceptsRescue));
       setIsActive(Boolean(r.isActive));
+      setIsFeatured(Boolean(r.isFeatured));
+      setFeaturedRank(String(r.featuredRank ?? 0));
+      setTimezone(r.timezone || 'Europe/Istanbul');
+      setCurrentOwnerEmail(r.owner?.email || '');
+      setTransferOwnerEmail('');
       setImageUrl(r.imageUrl || null);
       setCoverImage(r.coverImage || null);
       setMenuItems(r.menuItems || []);
@@ -542,6 +553,11 @@ export function RegionalDirectEditRestaurantModal({
         setCommissionRate(String(r.commissionRate ?? 0.15));
         setAcceptsRescue(Boolean(r.acceptsRescue));
         setIsActive(Boolean(r.isActive));
+        setIsFeatured(Boolean(r.isFeatured));
+        setFeaturedRank(String(r.featuredRank ?? 0));
+        setTimezone(r.timezone || 'Europe/Istanbul');
+        setCurrentOwnerEmail(r.owner?.email || '');
+        setTransferOwnerEmail('');
         setImageUrl(r.imageUrl || null);
         setCoverImage(r.coverImage || null);
         setMenuItems(r.menuItems || []);
@@ -583,6 +599,10 @@ export function RegionalDirectEditRestaurantModal({
           commissionRate: Number(commissionRate),
           acceptsRescue,
           isActive,
+          isFeatured,
+          featuredRank: Number(featuredRank) || 0,
+          timezone,
+          ...(transferOwnerEmail.trim() ? { ownerEmail: transferOwnerEmail.trim() } : {}),
           imageUrl,
           coverImage,
           reason: reason.trim() || undefined,
@@ -591,6 +611,10 @@ export function RegionalDirectEditRestaurantModal({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to save changes');
       setNotice(`Saved directly (${data.changesCount ?? 0} changes logged & owner notified).`);
+      if (transferOwnerEmail.trim()) {
+        setCurrentOwnerEmail(transferOwnerEmail.trim());
+        setTransferOwnerEmail('');
+      }
       setReason('');
       onUpdated();
     } catch (err) {
@@ -894,6 +918,65 @@ export function RegionalDirectEditRestaurantModal({
                   />
                   Nightly Food Rescue Enabled
                 </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-amber-800">
+                  <input
+                    type="checkbox"
+                    checked={isFeatured}
+                    onChange={(e) => setIsFeatured(e.target.checked)}
+                    className="rounded border-gray-300 text-amber-600 w-4 h-4"
+                  />
+                  Featured Storefront
+                </label>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3 pt-2 border-t border-gray-100">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    Featured Priority Rank (0–1000)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="1000"
+                    value={featuredRank}
+                    onChange={(e) => setFeaturedRank(e.target.value)}
+                    disabled={!isFeatured}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    Store Timezone (IANA)
+                  </label>
+                  <select
+                    value={COMMON_IANA_TIMEZONES.includes(timezone) ? timezone : COMMON_IANA_TIMEZONES[0]}
+                    onChange={(e) => setTimezone(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-200 rounded-xl text-sm bg-white"
+                  >
+                    {COMMON_IANA_TIMEZONES.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-1.5">
+                <label className="block text-xs font-bold text-amber-900">
+                  Transfer Store Ownership (Optional)
+                </label>
+                <p className="text-[11px] text-amber-800">
+                  Current owner: <strong>{currentOwnerEmail || 'Unknown'}</strong>. Enter another
+                  active user&apos;s email to transfer ownership cleanly (audit-logged).
+                </p>
+                <input
+                  type="email"
+                  value={transferOwnerEmail}
+                  onChange={(e) => setTransferOwnerEmail(e.target.value)}
+                  placeholder="new.owner@example.com (leave blank to keep current owner)"
+                  className="w-full px-3 py-2 border border-amber-200 bg-white rounded-xl text-sm"
+                />
               </div>
 
               <div>

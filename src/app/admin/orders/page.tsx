@@ -18,6 +18,7 @@ import {
   Leaf,
 } from 'lucide-react';
 import { OrderDetailModal } from '@/presentation/components/features/admin/OrderDetailModal';
+import { formatMoney } from '@/lib/currency';
 
 interface AdminOrder {
   id: string;
@@ -25,6 +26,7 @@ interface AdminOrder {
   status: string;
   paymentStatus?: string;
   total: number;
+  currency?: string;
   createdAt: string;
   isRescueOrder: boolean;
   customer: { id: string; name: string; email: string };
@@ -308,7 +310,9 @@ export default function AdminOrdersPage() {
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 font-bold text-gray-900">₺{o.total.toFixed(2)}</td>
+                      <td className="px-4 py-3 font-bold text-gray-900">
+                        {formatMoney(o.total, o.currency || 'TRY')}
+                      </td>
                       <td className="px-4 py-3">
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${

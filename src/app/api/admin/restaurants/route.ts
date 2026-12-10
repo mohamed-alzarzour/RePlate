@@ -12,6 +12,7 @@ import {
   canAdminAccessCity,
 } from '@/lib/admin-auth';
 import { normalizeEmail, strongPasswordSchema } from '@/lib/security';
+import { getDefaultTimezoneForRegion, isValidIanaTimezone } from '@/lib/world-countries';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
@@ -45,6 +46,9 @@ const createRestaurantSchema = z.object({
   state: z.string().trim().max(100).optional(),
   zipCode: z.string().trim().max(20).optional(),
   country: z.string().trim().max(80).optional(),
+  timezone: z.string().trim().max(80).optional(),
+  isFeatured: z.boolean().optional().default(false),
+  featuredRank: z.coerce.number().int().min(0).max(1000).optional().default(0),
   latitude: z.coerce.number().min(-90).max(90).optional(),
   longitude: z.coerce.number().min(-180).max(180).optional(),
   phone: z.string().trim().max(35).optional().nullable(),
@@ -200,6 +204,12 @@ export async function POST(request: NextRequest) {
           state: d.state || d.city,
           zipCode: d.zipCode || '00000',
           country: d.country || ctx.adminScopeRegion || 'Turkey',
+          timezone:
+            d.timezone && isValidIanaTimezone(d.timezone)
+              ? d.timezone
+              : getDefaultTimezoneForRegion(d.country || ctx.adminScopeRegion, d.city),
+          isFeatured: d.isFeatured,
+          featuredRank: d.featuredRank,
           latitude: d.latitude ?? 41.2061,
           longitude: d.longitude ?? 32.6204,
           cuisineTypes: d.cuisineTypes.length > 0 ? d.cuisineTypes : [CuisineType.TURKISH],

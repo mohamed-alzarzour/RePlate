@@ -93,6 +93,7 @@ export async function sendOrderConfirmationEmail(
     tip?: number;
     discount?: number;
     total: number;
+    currency?: string;
     deliveryAddress: string;
     estimatedDelivery?: string;
   }

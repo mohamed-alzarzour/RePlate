@@ -1,5 +1,5 @@
 // API Route: GET /api/delivery-fee
-// Live distance-based delivery fee quote using restaurant GPS, customer GPS, and regional pricing tiers.
+// Live distance-based delivery fee quote & regional commercial rates using restaurant GPS, customer GPS, and regional pricing rules.
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import {
@@ -8,6 +8,7 @@ import {
   resolveDeliveryFeeForDistance,
 } from '@/lib/delivery-pricing';
 import { getEffectivePricingRuleForRestaurant } from '@/lib/delivery-pricing-server';
+import { isStripeCardCurrencySupported } from '@/lib/currency';
 import { isRestaurantClosedEarly } from '@/lib/search-params';
 
 export async function GET(request: NextRequest) {
@@ -33,9 +34,11 @@ export async function GET(request: NextRequest) {
         name: true,
         city: true,
         country: true,
+        timezone: true,
         latitude: true,
         longitude: true,
         deliveryFee: true,
+        minimumOrderAmount: true,
         closedEarlyUntil: true,
         closedEarlyReason: true,
       },
@@ -68,6 +71,10 @@ export async function GET(request: NextRequest) {
 
     const now = new Date();
     const isClosedEarly = isRestaurantClosedEarly(restaurant.closedEarlyUntil, now);
+    const effectiveMinOrder = Math.max(
+      restaurant.minimumOrderAmount ?? 0,
+      rule.minOrderFloor ?? 0
+    );
 
     return NextResponse.json({
       restaurantId: restaurant.id,
@@ -79,6 +86,12 @@ export async function GET(request: NextRequest) {
       tierLabel: quote.tierLabel,
       currencyCode: quote.currencyCode,
       currencySymbol: quote.currencySymbol,
+      cardSupported: isStripeCardCurrencySupported(quote.currencyCode),
+      serviceFeeRate: rule.serviceFeeRate ?? 0.05,
+      taxRate: rule.taxRate ?? 0.08,
+      minOrderFloor: rule.minOrderFloor ?? 0,
+      effectiveMinimumOrderAmount: effectiveMinOrder,
+      timezone: restaurant.timezone || rule.timezone || 'Europe/Istanbul',
       outOfRange: quote.outOfRange,
       source: quote.source,
       maxDistanceKm: rule.maxDistanceKm,

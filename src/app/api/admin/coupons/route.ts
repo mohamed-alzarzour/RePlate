@@ -1,11 +1,17 @@
-// API Route: /api/admin/coupons - Full CRUD for discount coupons
+// API Route: /api/admin/coupons - Region-scoped CRUD for discount coupons (Tier-2 Regional Admin commercial authority)
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireAdmin, requireOperationalAdmin } from '@/lib/admin-auth';
+import { normalizeCityName } from '@/lib/city-match';
+import { formatMoney, normalizeCurrencyCode } from '@/lib/currency';
+import { getEffectivePricingRuleForRestaurant } from '@/lib/delivery-pricing-server';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails, computeFieldChanges } from '@/lib/audit-log-formatter';
+
+const REGIONAL_COUPON_ERROR =
+  'Only Tier-2 Regional Admins can create, edit, or delete regional discount coupons.';
 
 const createCouponSchema = z.object({
   code: z
@@ -20,6 +26,7 @@ const createCouponSchema = z.object({
   usageLimit: z.number().int().positive().optional().nullable(),
   maxUsesPerUser: z.number().int().positive().default(1),
   minOrderAmount: z.number().min(0).optional().nullable(),
+  currency: z.string().trim().min(3).max(6).optional().nullable(),
   isActive: z.boolean().default(true),
 });
 
@@ -40,16 +47,36 @@ export async function GET(request: NextRequest) {
     if (!authRes.ok) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
+    const { ctx } = authRes;
 
     const { searchParams } = new URL(request.url);
     const activeOnly = searchParams.get('active') === 'true';
 
+    const where: Prisma.CouponWhereInput = {
+      ...(activeOnly ? { isActive: true } : {}),
+      ...(!ctx.isGlobal
+        ? {
+            OR: [
+              { region: null },
+              ...(ctx.adminScopeRegion
+                ? [{ region: { equals: ctx.adminScopeRegion, mode: 'insensitive' as const } }]
+                : []),
+            ],
+          }
+        : {}),
+    };
+
     const coupons = await prisma.coupon.findMany({
-      where: activeOnly ? { isActive: true } : {},
+      where,
       orderBy: { createdAt: 'desc' },
     });
 
-    return NextResponse.json({ coupons });
+    return NextResponse.json({
+      coupons,
+      canEdit: ctx.adminTier === 'REGION',
+      adminTier: ctx.adminTier,
+      callerRegion: ctx.adminScopeRegion,
+    });
   } catch (error) {
     console.error('[Coupons GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to fetch coupons' }, { status: 500 });
@@ -62,9 +89,21 @@ export async function POST(request: NextRequest) {
     if (!authRes.ok) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
-    const opGuard = requireOperationalAdmin(authRes.ctx);
+    const { ctx } = authRes;
+    const opGuard = requireOperationalAdmin(ctx);
     if (!opGuard.ok) {
       return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
+    if (ctx.adminTier !== 'REGION') {
+      return NextResponse.json({ error: REGIONAL_COUPON_ERROR }, { status: 403 });
+    }
+
+    const callerRegion = (ctx.adminScopeRegion || '').trim();
+    if (!callerRegion) {
+      return NextResponse.json(
+        { error: 'Your Regional Admin profile has no assigned country/region.' },
+        { status: 400 }
+      );
     }
 
     const body = await request.json();
@@ -103,6 +142,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const pricingRule = await getEffectivePricingRuleForRestaurant({
+      city: ctx.adminJurisdiction[0] || null,
+      country: callerRegion,
+    });
+    const couponCurrency = normalizeCurrencyCode(
+      validated.data.currency || pricingRule.currencyCode || 'TRY'
+    );
+
     const coupon = await prisma.coupon.create({
       data: {
         code: normalizedCode,
@@ -115,21 +162,25 @@ export async function POST(request: NextRequest) {
           validated.data.minOrderAmount && validated.data.minOrderAmount > 0
             ? validated.data.minOrderAmount
             : null,
+        region: callerRegion,
+        currency: couponCurrency,
         isActive: validated.data.isActive,
       },
     });
 
     await createAuditLog({
       action: 'COUPON_CREATED',
-      adminId: authRes.ctx.adminId,
+      adminId: ctx.adminId,
       targetId: coupon.id,
       targetType: 'COUPON',
       details: buildRichAuditDetails({
-        summary: `Created discount coupon ${coupon.code} (${coupon.discountType === 'PERCENT' ? `${coupon.value}% off` : `₺${coupon.value} off`}, expires ${coupon.expirationDate.toISOString().slice(0, 10)})`,
+        summary: `Created ${callerRegion} coupon ${coupon.code} (${coupon.discountType === 'PERCENT' ? `${coupon.value}% off` : `${formatMoney(coupon.value, couponCurrency)} off`}, expires ${coupon.expirationDate.toISOString().slice(0, 10)})`,
         entityName: coupon.code,
-        city: authRes.ctx.adminJurisdiction[0] || authRes.ctx.adminScopeRegion || null,
+        city: callerRegion,
         metadata: {
           code: coupon.code,
+          region: callerRegion,
+          currency: couponCurrency,
           discountType: coupon.discountType,
           value: coupon.value,
           minOrderAmount: coupon.minOrderAmount,
@@ -151,9 +202,13 @@ export async function PATCH(request: NextRequest) {
     if (!authRes.ok) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
-    const opGuard = requireOperationalAdmin(authRes.ctx);
+    const { ctx } = authRes;
+    const opGuard = requireOperationalAdmin(ctx);
     if (!opGuard.ok) {
       return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
+    if (ctx.adminTier !== 'REGION') {
+      return NextResponse.json({ error: REGIONAL_COUPON_ERROR }, { status: 403 });
     }
 
     const body = await request.json();
@@ -169,6 +224,17 @@ export async function PATCH(request: NextRequest) {
     const existing = await prisma.coupon.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ error: 'Coupon not found' }, { status: 404 });
+    }
+
+    if (
+      !existing.region ||
+      !ctx.adminScopeRegion ||
+      normalizeCityName(existing.region) !== normalizeCityName(ctx.adminScopeRegion)
+    ) {
+      return NextResponse.json(
+        { error: 'Coupon belongs to another region and cannot be edited by you.' },
+        { status: 403 }
+      );
     }
 
     const nextType = rest.discountType ?? existing.discountType;
@@ -214,22 +280,22 @@ export async function PATCH(request: NextRequest) {
         discountType: 'Discount Type',
         value: 'Discount Value',
         isActive: 'Active Status',
-        minOrderAmount: 'Min Order (₺)',
+        minOrderAmount: 'Min Order',
         usageLimit: 'Usage Limit',
       }
     );
 
     await createAuditLog({
       action: 'COUPON_UPDATED',
-      adminId: authRes.ctx.adminId,
+      adminId: ctx.adminId,
       targetId: updated.id,
       targetType: 'COUPON',
       details: buildRichAuditDetails({
-        summary: `Updated coupon ${updated.code} (${couponChanges.length} field${couponChanges.length === 1 ? '' : 's'} changed)`,
+        summary: `Updated ${existing.region} coupon ${updated.code} (${couponChanges.length} field${couponChanges.length === 1 ? '' : 's'} changed)`,
         entityName: updated.code,
-        city: authRes.ctx.adminJurisdiction[0] || authRes.ctx.adminScopeRegion || null,
+        city: existing.region,
         changes: couponChanges,
-        metadata: { code: updated.code, isActive: updated.isActive, value: updated.value },
+        metadata: { code: updated.code, region: existing.region, isActive: updated.isActive, value: updated.value },
       }),
       ipAddress: getClientIP(request),
     });
@@ -247,14 +313,36 @@ export async function DELETE(request: NextRequest) {
     if (!authRes.ok) {
       return NextResponse.json({ error: authRes.error }, { status: authRes.status });
     }
-    const opGuard = requireOperationalAdmin(authRes.ctx);
+    const { ctx } = authRes;
+    const opGuard = requireOperationalAdmin(ctx);
     if (!opGuard.ok) {
       return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
+    if (ctx.adminTier !== 'REGION') {
+      return NextResponse.json({ error: REGIONAL_COUPON_ERROR }, { status: 403 });
     }
 
     const couponId = new URL(request.url).searchParams.get('id');
     if (!couponId) {
       return NextResponse.json({ error: 'Coupon ID is required' }, { status: 400 });
+    }
+
+    const existing = await prisma.coupon.findUnique({
+      where: { id: couponId },
+      select: { id: true, code: true, region: true },
+    });
+    if (!existing) {
+      return NextResponse.json({ error: 'Coupon not found' }, { status: 404 });
+    }
+    if (
+      !existing.region ||
+      !ctx.adminScopeRegion ||
+      normalizeCityName(existing.region) !== normalizeCityName(ctx.adminScopeRegion)
+    ) {
+      return NextResponse.json(
+        { error: 'Coupon belongs to another region and cannot be deleted by you.' },
+        { status: 403 }
+      );
     }
 
     const deleted = await prisma.coupon.delete({
@@ -264,14 +352,14 @@ export async function DELETE(request: NextRequest) {
 
     await createAuditLog({
       action: 'COUPON_DELETED',
-      adminId: authRes.ctx.adminId,
+      adminId: ctx.adminId,
       targetId: deleted.id,
       targetType: 'COUPON',
       details: buildRichAuditDetails({
-        summary: `Deleted discount coupon ${deleted.code}`,
+        summary: `Deleted ${existing.region} discount coupon ${deleted.code}`,
         entityName: deleted.code,
-        city: authRes.ctx.adminJurisdiction[0] || authRes.ctx.adminScopeRegion || null,
-        metadata: { code: deleted.code },
+        city: existing.region,
+        metadata: { code: deleted.code, region: existing.region },
       }),
       ipAddress: getClientIP(request),
     });

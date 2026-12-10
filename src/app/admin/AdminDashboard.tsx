@@ -37,6 +37,7 @@ import {
 } from 'recharts';
 import { UserDetailsModal } from '@/presentation/components/features/admin/UserDetailsModal';
 import { OrderDetailModal } from '@/presentation/components/features/admin/OrderDetailModal';
+import { formatMoney, getCurrencySymbol } from '@/lib/currency';
 
 interface Stats {
   totalUsers: number;
@@ -44,6 +45,7 @@ interface Stats {
   pendingApprovals: number;
   totalOrders: number;
   totalRevenue: number;
+  primaryCurrency?: string;
   adminJurisdiction: string[];
   effectiveCities?: string[];
   adminTier?: 'GLOBAL' | 'REGION' | 'CITY';
@@ -70,7 +72,7 @@ interface Stats {
 interface GlobalSearchResults {
   users: Array<{ id: string; name: string; email: string; role: string }>;
   restaurants: Array<{ id: string; name: string; city: string; isApproved: boolean }>;
-  orders: Array<{ id: string; orderNumber: string; status: string; total: number }>;
+  orders: Array<{ id: string; orderNumber: string; status: string; total: number; currency?: string }>;
 }
 
 export default function AdminDashboard() {
@@ -293,7 +295,7 @@ export default function AdminDashboard() {
                               {o.orderNumber}
                             </span>
                             <span className="font-semibold text-emerald-700">
-                              ₺{o.total.toFixed(2)}
+                              {formatMoney(o.total, o.currency || stats?.primaryCurrency || 'TRY')}
                             </span>
                           </button>
                         ))}
@@ -458,7 +460,7 @@ export default function AdminDashboard() {
                 </span>
               </div>
               <p className="text-2xl font-bold text-gray-900 mt-3">
-                ₺{stats.totalRevenue.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                {formatMoney(stats.totalRevenue, stats.primaryCurrency || 'TRY')}
               </p>
               <p className="text-xs text-gray-500 mt-0.5">Completed Order GMV</p>
             </div>
@@ -595,7 +597,9 @@ export default function AdminDashboard() {
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="font-bold text-gray-900">14-Day Revenue Trend</h3>
-                  <p className="text-xs text-gray-500">Daily order revenue (₺) within scope</p>
+                  <p className="text-xs text-gray-500">
+                    Daily order revenue ({getCurrencySymbol(stats.primaryCurrency || 'TRY')}) within scope
+                  </p>
                 </div>
                 <Clock className="w-4 h-4 text-gray-400" />
               </div>

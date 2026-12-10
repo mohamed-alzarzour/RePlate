@@ -28,6 +28,7 @@ interface TrackedOrder {
   tip: number;
   discount: number;
   total: number;
+  currency?: string;
   deliveryAddress?: string | null;
   deliveryApartment?: string | null;
   deliveryCity?: string | null;
@@ -425,6 +426,7 @@ export default function OrderTrackingPage() {
                 tip={order.tip}
                 discount={order.discount}
                 total={order.total}
+                currency={order.currency}
                 cancellationReason={order.cancellationReason}
               />
             </motion.div>

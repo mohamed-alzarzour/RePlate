@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
+import { formatMoney } from '@/lib/currency';
 import {
   Check,
   ChefHat,
@@ -57,6 +58,7 @@ interface OrderStatusTimelineProps {
   tip?: number;
   discount?: number;
   total?: number;
+  currency?: string;
   cancellationReason?: string | null;
 }
 
@@ -199,9 +201,11 @@ export function OrderStatusTimeline({
   tip = 0,
   discount = 0,
   total = 0,
+  currency = 'TRY',
   cancellationReason,
 }: OrderStatusTimelineProps) {
   const [showReceipt, setShowReceipt] = useState(false);
+  const fmt = (val: number) => formatMoney(val, currency);
 
   const steps = deliveryType === 'PICKUP' ? PICKUP_STEPS : DELIVERY_STEPS;
   const header = HEADER_META[currentStatus] ?? HEADER_META.PENDING;
@@ -396,7 +400,7 @@ export function OrderStatusTimeline({
                 Order Receipt ({items.length} item{items.length !== 1 ? 's' : ''})
               </span>
               <span className="flex items-center gap-1.5 font-bold">
-                ₺{total.toFixed(2)}
+                {fmt(total)}
                 <ChevronDown
                   className={`w-4 h-4 transition-transform ${showReceipt ? 'rotate-180' : ''}`}
                 />
@@ -416,41 +420,41 @@ export function OrderStatusTimeline({
                       <span>
                         {item.quantity}x {item.name}
                       </span>
-                      <span className="font-medium">₺{item.totalPrice.toFixed(2)}</span>
+                      <span className="font-medium">{fmt(item.totalPrice)}</span>
                     </div>
                   ))}
                   <div className="border-t border-gray-100 pt-2 space-y-1 text-gray-500">
                     <div className="flex justify-between">
                       <span>Subtotal</span>
-                      <span>₺{subtotal.toFixed(2)}</span>
+                      <span>{fmt(subtotal)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span>Delivery Fee</span>
-                      <span>₺{deliveryFee.toFixed(2)}</span>
+                      <span>{fmt(deliveryFee)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Service Fee (5%)</span>
-                      <span>₺{serviceFee.toFixed(2)}</span>
+                      <span>Service Fee</span>
+                      <span>{fmt(serviceFee)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Tax / VAT (8%)</span>
-                      <span>₺{tax.toFixed(2)}</span>
+                      <span>Tax / VAT</span>
+                      <span>{fmt(tax)}</span>
                     </div>
                     {tip > 0 && (
                       <div className="flex justify-between">
                         <span>Courier Tip</span>
-                        <span>₺{tip.toFixed(2)}</span>
+                        <span>{fmt(tip)}</span>
                       </div>
                     )}
                     {discount > 0 && (
                       <div className="flex justify-between text-green-600 font-medium">
                         <span>Discount</span>
-                        <span>-₺{discount.toFixed(2)}</span>
+                        <span>-{fmt(discount)}</span>
                       </div>
                     )}
                     <div className="flex justify-between font-bold text-gray-900 pt-1 text-sm">
                       <span>Total</span>
-                      <span>₺{total.toFixed(2)}</span>
+                      <span>{fmt(total)}</span>
                     </div>
                   </div>
                 </motion.div>

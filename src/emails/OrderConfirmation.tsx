@@ -13,6 +13,7 @@ import {
   Section,
   Text,
 } from '@react-email/components';
+import { formatMoney } from '@/lib/currency';
 
 interface OrderItem {
   name: string;
@@ -33,6 +34,7 @@ interface OrderConfirmationEmailProps {
   tip?: number;
   discount?: number;
   total: number;
+  currency?: string;
   deliveryAddress: string;
   estimatedDelivery: string;
   trackingUrl?: string;
@@ -50,10 +52,12 @@ export function OrderConfirmationEmail({
   tip = 0,
   discount = 0,
   total = 0,
+  currency = 'TRY',
   deliveryAddress = '',
   estimatedDelivery = '30-45 min',
   trackingUrl,
 }: OrderConfirmationEmailProps) {
+  const fmt = (val: number) => formatMoney(val, currency);
   const previewText = `Your order ${orderNumber} from ${restaurantName} is confirmed!`;
 
   return (
@@ -103,7 +107,7 @@ export function OrderConfirmationEmail({
                   </Text>
                 </Column>
                 <Column style={{ width: '30%', textAlign: 'right' }}>
-                  <Text style={itemPrice}>₺{item.price.toFixed(2)}</Text>
+                  <Text style={itemPrice}>{fmt(item.price)}</Text>
                 </Column>
               </Row>
             ))}
@@ -117,7 +121,7 @@ export function OrderConfirmationEmail({
                 <Text style={totalLabel}>Subtotal</Text>
               </Column>
               <Column style={{ textAlign: 'right' }}>
-                <Text style={totalValue}>₺{subtotal.toFixed(2)}</Text>
+                <Text style={totalValue}>{fmt(subtotal)}</Text>
               </Column>
             </Row>
             <Row style={totalRow}>
@@ -126,27 +130,27 @@ export function OrderConfirmationEmail({
               </Column>
               <Column style={{ textAlign: 'right' }}>
                 <Text style={totalValue}>
-                  {deliveryFee === 0 ? 'Free' : `₺${deliveryFee.toFixed(2)}`}
+                  {deliveryFee === 0 ? 'Free' : fmt(deliveryFee)}
                 </Text>
               </Column>
             </Row>
             {serviceFee > 0 && (
               <Row style={totalRow}>
                 <Column>
-                  <Text style={totalLabel}>Service Fee (5%)</Text>
+                  <Text style={totalLabel}>Service Fee</Text>
                 </Column>
                 <Column style={{ textAlign: 'right' }}>
-                  <Text style={totalValue}>₺{serviceFee.toFixed(2)}</Text>
+                  <Text style={totalValue}>{fmt(serviceFee)}</Text>
                 </Column>
               </Row>
             )}
             {tax > 0 && (
               <Row style={totalRow}>
                 <Column>
-                  <Text style={totalLabel}>VAT / Tax (8%)</Text>
+                  <Text style={totalLabel}>VAT / Tax</Text>
                 </Column>
                 <Column style={{ textAlign: 'right' }}>
-                  <Text style={totalValue}>₺{tax.toFixed(2)}</Text>
+                  <Text style={totalValue}>{fmt(tax)}</Text>
                 </Column>
               </Row>
             )}
@@ -156,7 +160,7 @@ export function OrderConfirmationEmail({
                   <Text style={totalLabel}>Courier Tip</Text>
                 </Column>
                 <Column style={{ textAlign: 'right' }}>
-                  <Text style={totalValue}>₺{tip.toFixed(2)}</Text>
+                  <Text style={totalValue}>{fmt(tip)}</Text>
                 </Column>
               </Row>
             )}
@@ -166,7 +170,7 @@ export function OrderConfirmationEmail({
                   <Text style={discountLabel}>Promo Discount</Text>
                 </Column>
                 <Column style={{ textAlign: 'right' }}>
-                  <Text style={discountValue}>-₺{discount.toFixed(2)}</Text>
+                  <Text style={discountValue}>-{fmt(discount)}</Text>
                 </Column>
               </Row>
             )}
@@ -175,7 +179,7 @@ export function OrderConfirmationEmail({
                 <Text style={grandTotalLabel}>Total</Text>
               </Column>
               <Column style={{ textAlign: 'right' }}>
-                <Text style={grandTotalValue}>₺{total.toFixed(2)}</Text>
+                <Text style={grandTotalValue}>{fmt(total)}</Text>
               </Column>
             </Row>
           </Section>

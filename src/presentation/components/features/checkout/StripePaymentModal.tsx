@@ -6,6 +6,7 @@ import { loadStripe, type Stripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Lock, X, Loader2, ShieldCheck, AlertCircle } from 'lucide-react';
+import { formatMoney } from '@/lib/currency';
 
 const stripePromiseCache = new Map<string, Promise<Stripe | null>>();
 
@@ -20,6 +21,7 @@ function getStripePromise(publishableKey: string): Promise<Stripe | null> {
 
 interface InnerPaymentFormProps {
   totalAmount: number;
+  currency?: string;
   orderNumbers: string[];
   returnUrl: string;
   onSuccess: () => void;
@@ -28,6 +30,7 @@ interface InnerPaymentFormProps {
 
 function StripePaymentForm({
   totalAmount,
+  currency = 'TRY',
   orderNumbers,
   returnUrl,
   onSuccess,
@@ -95,7 +98,9 @@ function StripePaymentForm({
           </p>
           <p className="text-xs text-gray-500">Secured by Stripe PCI-DSS Level 1</p>
         </div>
-        <p className="text-xl font-extrabold text-green-700">₺{totalAmount.toFixed(2)}</p>
+        <p className="text-xl font-extrabold text-green-700">
+          {formatMoney(totalAmount, currency)}
+        </p>
       </div>
 
       <PaymentElement options={{ layout: 'tabs' }} />
@@ -121,7 +126,7 @@ function StripePaymentForm({
           ) : (
             <>
               <Lock className="w-4 h-4" />
-              Pay ₺{totalAmount.toFixed(2)}
+              Pay {formatMoney(totalAmount, currency)}
             </>
           )}
         </button>
@@ -149,6 +154,7 @@ interface StripePaymentModalProps {
   publishableKey: string;
   clientSecret: string;
   totalAmount: number;
+  currency?: string;
   orderNumbers: string[];
   onSuccess: () => void;
   onCancelOrder: () => Promise<void>;
@@ -159,6 +165,7 @@ export function StripePaymentModal({
   publishableKey,
   clientSecret,
   totalAmount,
+  currency = 'TRY',
   orderNumbers,
   onSuccess,
   onCancelOrder,
@@ -215,6 +222,7 @@ export function StripePaymentModal({
               >
                 <StripePaymentForm
                   totalAmount={totalAmount}
+                  currency={currency}
                   orderNumbers={orderNumbers}
                   returnUrl={returnUrl}
                   onSuccess={onSuccess}

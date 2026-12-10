@@ -1,5 +1,5 @@
 // API Route: GET / POST / PATCH / DELETE /api/admin/offers
-// Admin Promotional Offers moderation & CRUD with regional jurisdiction enforcement
+// Tier-2 Regional Admin commercial offers CRUD (store-specific & region-wide) with strict regional scope
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
 import { z } from 'zod';
@@ -10,8 +10,12 @@ import {
   canAdminAccessCity,
   buildScopedRestaurantWhere,
 } from '@/lib/admin-auth';
+import { normalizeCityName } from '@/lib/city-match';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails, computeFieldChanges } from '@/lib/audit-log-formatter';
+
+const REGIONAL_OFFER_ERROR =
+  'Only Tier-2 Regional Admins can create, edit, or delete regional promotional offers.';
 
 const createAdminOfferSchema = z.object({
   restaurantId: z.string().optional().nullable(),
@@ -46,7 +50,18 @@ export async function GET() {
     const where = ctx.isGlobal
       ? {}
       : {
-          OR: [{ restaurantId: null }, { restaurant: restaurantScope }],
+          OR: [
+            { restaurant: restaurantScope },
+            {
+              restaurantId: null,
+              OR: [
+                { region: null },
+                ...(ctx.adminScopeRegion
+                  ? [{ region: { equals: ctx.adminScopeRegion, mode: 'insensitive' as const } }]
+                  : []),
+              ],
+            },
+          ],
         };
 
     const [offers, restaurants] = await Promise.all([
@@ -67,7 +82,13 @@ export async function GET() {
       }),
     ]);
 
-    return NextResponse.json({ offers, restaurants });
+    return NextResponse.json({
+      offers,
+      restaurants,
+      canEdit: ctx.adminTier === 'REGION',
+      adminTier: ctx.adminTier,
+      callerRegion: ctx.adminScopeRegion,
+    });
   } catch (error) {
     console.error('[AdminOffers GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to fetch offers' }, { status: 500 });
@@ -84,6 +105,17 @@ export async function POST(request: NextRequest) {
     const opGuard = requireOperationalAdmin(ctx);
     if (!opGuard.ok) {
       return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
+    if (ctx.adminTier !== 'REGION') {
+      return NextResponse.json({ error: REGIONAL_OFFER_ERROR }, { status: 403 });
+    }
+
+    const callerRegion = (ctx.adminScopeRegion || '').trim();
+    if (!callerRegion) {
+      return NextResponse.json(
+        { error: 'Your Regional Admin profile has no assigned country/region.' },
+        { status: 400 }
+      );
     }
 
     const body = await request.json();
@@ -116,17 +148,13 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         );
       }
-    } else if (!ctx.isGlobal) {
-      return NextResponse.json(
-        { error: 'Only global administrators can create platform-wide offers' },
-        { status: 403 }
-      );
     }
 
     const offer = await prisma.offer.create({
       data: {
         restaurantId: d.restaurantId || null,
         menuItemId: d.menuItemId || null,
+        region: callerRegion,
         title: d.title,
         description: d.description || null,
         discountPercentage: d.discountPercentage,
@@ -146,11 +174,12 @@ export async function POST(request: NextRequest) {
       targetId: offer.id,
       targetType: 'OFFER',
       details: buildRichAuditDetails({
-        summary: `Created ${offer.discountPercentage}% promotional offer "${offer.title}"`,
+        summary: `Created ${offer.discountPercentage}% ${offer.restaurantId ? 'restaurant' : `${callerRegion} region-wide`} promotional offer "${offer.title}"`,
         entityName: offer.title,
-        city: ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null,
+        city: offer.restaurant?.city || callerRegion,
         metadata: {
           title: offer.title,
+          region: callerRegion,
           discountPercentage: offer.discountPercentage,
           restaurantId: offer.restaurantId,
         },
@@ -183,6 +212,9 @@ export async function PATCH(request: NextRequest) {
     if (!opGuard.ok) {
       return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
     }
+    if (ctx.adminTier !== 'REGION') {
+      return NextResponse.json({ error: REGIONAL_OFFER_ERROR }, { status: 403 });
+    }
 
     const body = await request.json();
     const parsed = patchAdminOfferSchema.safeParse(body);
@@ -209,9 +241,14 @@ export async function PATCH(request: NextRequest) {
         { status: 403 }
       );
     }
-    if (!existing.restaurant && !ctx.isGlobal) {
+    if (
+      !existing.restaurant &&
+      (!existing.region ||
+        !ctx.adminScopeRegion ||
+        normalizeCityName(existing.region) !== normalizeCityName(ctx.adminScopeRegion))
+    ) {
       return NextResponse.json(
-        { error: 'Only global administrators can modify platform-wide offers' },
+        { error: 'Offer belongs to another region and cannot be modified by you.' },
         { status: 403 }
       );
     }
@@ -258,11 +295,11 @@ export async function PATCH(request: NextRequest) {
       targetId: updated.id,
       targetType: 'OFFER',
       details: buildRichAuditDetails({
-        summary: `Updated promotional offer "${updated.title}"${existing.restaurant?.city ? ` (${existing.restaurant.city})` : ''}`,
+        summary: `Updated promotional offer "${updated.title}"${existing.restaurant?.city ? ` (${existing.restaurant.city})` : existing.region ? ` (${existing.region})` : ''}`,
         entityName: updated.title,
-        city: existing.restaurant?.city ?? null,
+        city: existing.restaurant?.city ?? existing.region ?? null,
         changes: offerChanges,
-        metadata: { title: updated.title, isActive: updated.isActive },
+        metadata: { title: updated.title, region: existing.region, isActive: updated.isActive },
       }),
       ipAddress: getClientIP(request),
     });
@@ -292,6 +329,9 @@ export async function DELETE(request: NextRequest) {
     if (!opGuard.ok) {
       return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
     }
+    if (ctx.adminTier !== 'REGION') {
+      return NextResponse.json({ error: REGIONAL_OFFER_ERROR }, { status: 403 });
+    }
 
     const offerId = new URL(request.url).searchParams.get('id');
     if (!offerId) {
@@ -312,9 +352,14 @@ export async function DELETE(request: NextRequest) {
         { status: 403 }
       );
     }
-    if (!existing.restaurant && !ctx.isGlobal) {
+    if (
+      !existing.restaurant &&
+      (!existing.region ||
+        !ctx.adminScopeRegion ||
+        normalizeCityName(existing.region) !== normalizeCityName(ctx.adminScopeRegion))
+    ) {
       return NextResponse.json(
-        { error: 'Only global administrators can delete platform-wide offers' },
+        { error: 'Offer belongs to another region and cannot be deleted by you.' },
         { status: 403 }
       );
     }
@@ -327,10 +372,10 @@ export async function DELETE(request: NextRequest) {
       targetId: offerId,
       targetType: 'OFFER',
       details: buildRichAuditDetails({
-        summary: `Deleted promotional offer "${existing.title}"${existing.restaurant?.city ? ` (${existing.restaurant.city})` : ''}`,
+        summary: `Deleted promotional offer "${existing.title}"${existing.restaurant?.city ? ` (${existing.restaurant.city})` : existing.region ? ` (${existing.region})` : ''}`,
         entityName: existing.title,
-        city: existing.restaurant?.city ?? null,
-        metadata: { title: existing.title },
+        city: existing.restaurant?.city ?? existing.region ?? null,
+        metadata: { title: existing.title, region: existing.region },
       }),
       ipAddress: getClientIP(request),
     });

@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Loader2, DollarSign, Package, MapPin, User, Bike } from 'lucide-react';
+import { formatMoney } from '@/lib/currency';
 
 interface AdminOrderDetail {
   id: string;
@@ -20,6 +21,7 @@ interface AdminOrderDetail {
   tip: number;
   discount: number;
   total: number;
+  currency?: string;
   createdAt: string;
   customer?: { id: string; name: string; email: string; phone?: string | null } | null;
   restaurant?: { id: string; name: string; city: string; phone?: string | null } | null;
@@ -187,7 +189,7 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
                           </div>
                         </div>
                         <span className="font-medium text-gray-900">
-                          ₺{item.totalPrice.toFixed(2)}
+                          {formatMoney(item.totalPrice, order.currency || 'TRY')}
                         </span>
                       </div>
                     ))}
@@ -201,31 +203,31 @@ export function OrderDetailModal({ orderId, isOpen, onClose }: OrderDetailModalP
                   <div className="bg-gray-50 rounded-xl p-4 space-y-1.5 border border-gray-100 text-sm">
                     <div className="flex justify-between text-gray-600">
                       <span>Subtotal</span>
-                      <span>₺{order.subtotal.toFixed(2)}</span>
+                      <span>{formatMoney(order.subtotal, order.currency || 'TRY')}</span>
                     </div>
                     <div className="flex justify-between text-gray-600">
                       <span>Delivery Fee</span>
-                      <span>₺{order.deliveryFee.toFixed(2)}</span>
+                      <span>{formatMoney(order.deliveryFee, order.currency || 'TRY')}</span>
                     </div>
                     <div className="flex justify-between text-gray-600">
                       <span>Tax &amp; Service Fee</span>
-                      <span>₺{(order.tax + order.serviceFee).toFixed(2)}</span>
+                      <span>{formatMoney(order.tax + order.serviceFee, order.currency || 'TRY')}</span>
                     </div>
                     {order.tip > 0 && (
                       <div className="flex justify-between text-gray-600">
                         <span>Courier Tip</span>
-                        <span>₺{order.tip.toFixed(2)}</span>
+                        <span>{formatMoney(order.tip, order.currency || 'TRY')}</span>
                       </div>
                     )}
                     {order.discount > 0 && (
                       <div className="flex justify-between text-green-600">
                         <span>Discount</span>
-                        <span>-₺{order.discount.toFixed(2)}</span>
+                        <span>-{formatMoney(order.discount, order.currency || 'TRY')}</span>
                       </div>
                     )}
                     <div className="pt-2 mt-2 border-t border-gray-200 flex justify-between font-bold text-gray-900 text-base">
                       <span>Total</span>
-                      <span>₺{order.total.toFixed(2)}</span>
+                      <span>{formatMoney(order.total, order.currency || 'TRY')}</span>
                     </div>
                   </div>
                 </div>

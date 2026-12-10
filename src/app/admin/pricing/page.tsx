@@ -27,6 +27,8 @@ import {
   type DeliveryPricingTier,
   type OutOfRangePolicy,
 } from '@/lib/delivery-pricing';
+import { COMMON_IANA_TIMEZONES, getDefaultTimezoneForRegion } from '@/lib/world-countries';
+import { isStripeCardCurrencySupported } from '@/lib/currency';
 
 interface PricingRuleRecord extends DeliveryPricingConfig {
   id: string;
@@ -53,6 +55,10 @@ export default function AdminDeliveryPricingPage() {
   const [selectedCityKey, setSelectedCityKey] = useState<string>(''); // "" = region default
   const [currencyCode, setCurrencyCode] = useState('TRY');
   const [currencySymbol, setCurrencySymbol] = useState('₺');
+  const [timezone, setTimezone] = useState('Europe/Istanbul');
+  const [serviceFeePct, setServiceFeePct] = useState<number>(5);
+  const [taxPct, setTaxPct] = useState<number>(8);
+  const [minOrderFloor, setMinOrderFloor] = useState<number>(0);
   const [tiers, setTiers] = useState<DeliveryPricingTier[]>(DEFAULT_TURKEY_PRICING_CONFIG.tiers);
   const [maxDistanceKm, setMaxDistanceKm] = useState<number>(
     DEFAULT_TURKEY_PRICING_CONFIG.maxDistanceKm
@@ -79,6 +85,12 @@ export default function AdminDeliveryPricingPage() {
       const source = exact || regionDefault || DEFAULT_TURKEY_PRICING_CONFIG;
       setCurrencyCode(source.currencyCode);
       setCurrencySymbol(source.currencySymbol);
+      setTimezone(
+        source.timezone || getDefaultTimezoneForRegion(regionName || source.region, cityKey || null)
+      );
+      setServiceFeePct(Math.round(((source.serviceFeeRate ?? 0.05) * 100) * 100) / 100);
+      setTaxPct(Math.round(((source.taxRate ?? 0.08) * 100) * 100) / 100);
+      setMinOrderFloor(source.minOrderFloor ?? 0);
       setTiers(source.tiers.map((t) => ({ ...t })));
       setMaxDistanceKm(source.maxDistanceKm);
       setOutOfRangePolicy(source.outOfRangePolicy);
@@ -196,6 +208,10 @@ export default function AdminDeliveryPricingPage() {
           city: selectedCityKey,
           currencyCode: currencyCode.trim().toUpperCase(),
           currencySymbol: currencySymbol.trim(),
+          timezone: timezone.trim() || 'Europe/Istanbul',
+          serviceFeeRate: Math.max(0, Math.min(0.3, Math.round(serviceFeePct * 100) / 10000)),
+          taxRate: Math.max(0, Math.min(0.35, Math.round(taxPct * 100) / 10000)),
+          minOrderFloor: Math.max(0, minOrderFloor),
           tiers,
           maxDistanceKm,
           outOfRangePolicy,
@@ -401,6 +417,78 @@ export default function AdminDeliveryPricingPage() {
                 </div>
               </div>
             </div>
+
+            {/* Regional Commercial Levers: Timezone, Service Fee %, Tax %, Min Order Floor */}
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-gray-100">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Regional Timezone (IANA)
+                </label>
+                <select
+                  value={
+                    COMMON_IANA_TIMEZONES.includes(timezone) ? timezone : COMMON_IANA_TIMEZONES[0]
+                  }
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="w-full px-2.5 py-2 border border-gray-200 rounded-xl text-xs bg-white"
+                >
+                  {COMMON_IANA_TIMEZONES.map((tz) => (
+                    <option key={tz} value={tz}>
+                      {tz}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Service Fee (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  step={0.5}
+                  value={serviceFeePct}
+                  onChange={(e) => setServiceFeePct(Number(e.target.value) || 0)}
+                  className="w-full px-2.5 py-2 border border-gray-200 rounded-xl text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Regional Tax / VAT (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={35}
+                  step={0.5}
+                  value={taxPct}
+                  onChange={(e) => setTaxPct(Number(e.target.value) || 0)}
+                  className="w-full px-2.5 py-2 border border-gray-200 rounded-xl text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Min Order Floor ({currencySymbol})
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  step={1}
+                  value={minOrderFloor}
+                  onChange={(e) => setMinOrderFloor(Number(e.target.value) || 0)}
+                  className="w-full px-2.5 py-2 border border-gray-200 rounded-xl text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            {!isStripeCardCurrencySupported(currencyCode) && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+                <strong>Cash-Only Currency Notice:</strong> Online card payments via Stripe are not
+                available for <strong>{currencyCode}</strong>. Customers in this region will check
+                out using Cash on Delivery / Pickup.
+              </div>
+            )}
 
             {/* Distance Brackets */}
             <div className="space-y-3">

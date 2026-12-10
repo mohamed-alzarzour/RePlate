@@ -302,6 +302,7 @@ export async function GET(request: NextRequest) {
             ),
             select: {
               total: true,
+              currency: true,
               createdAt: true,
               isRescueOrder: true,
               restaurant: { select: { city: true } },
@@ -371,6 +372,9 @@ export async function GET(request: NextRequest) {
           cityMap.set(city, curr);
         }
 
+        const primaryCurrency =
+          recentOrdersForCharts.find((o) => Boolean(o.currency))?.currency || 'TRY';
+
         return NextResponse.json({
           stats: {
             totalUsers,
@@ -378,6 +382,7 @@ export async function GET(request: NextRequest) {
             pendingApprovals: pendingCount,
             totalOrders,
             totalRevenue: totalRevenue._sum.total || 0,
+            primaryCurrency,
             adminJurisdiction: ctx.adminJurisdiction,
             effectiveCities: ctx.effectiveCities,
             adminTier: ctx.adminTier,

@@ -14,7 +14,9 @@ import {
   X,
   Percent,
   Calendar,
+  Lock,
 } from 'lucide-react';
+import { formatMoney } from '@/lib/currency';
 
 interface Coupon {
   id: string;
@@ -26,6 +28,8 @@ interface Coupon {
   maxUsesPerUser: number;
   usedCount: number;
   minOrderAmount: number | null;
+  region?: string | null;
+  currency?: string | null;
   isActive: boolean;
 }
 
@@ -37,6 +41,7 @@ interface AdminOffer {
   startDate: string;
   endDate: string;
   isActive: boolean;
+  region?: string | null;
   restaurantId: string | null;
   restaurant?: { id: string; name: string; city: string } | null;
 }
@@ -59,6 +64,9 @@ export default function AdminMarketingPage() {
   const [offers, setOffers] = useState<AdminOffer[]>([]);
   const [restaurants, setRestaurants] = useState<SimpleRestaurant[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [canEdit, setCanEdit] = useState(false);
+  const [adminTier, setAdminTier] = useState<'GLOBAL' | 'REGION' | 'CITY'>('CITY');
+  const [callerRegion, setCallerRegion] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -103,7 +111,12 @@ export default function AdminMarketingPage() {
         fetch('/api/admin/offers'),
       ]);
       const [cData, oData] = await Promise.all([cRes.json(), oRes.json()]);
-      if (cRes.ok) setCoupons(cData.coupons || []);
+      if (cRes.ok) {
+        setCoupons(cData.coupons || []);
+        setCanEdit(Boolean(cData.canEdit));
+        setAdminTier(cData.adminTier || 'CITY');
+        setCallerRegion(cData.callerRegion ?? null);
+      }
       if (oRes.ok) {
         setOffers(oData.offers || []);
         setRestaurants(oData.restaurants || []);
@@ -126,7 +139,12 @@ export default function AdminMarketingPage() {
         ]);
         const [cData, oData] = await Promise.all([cRes.json(), oRes.json()]);
         if (cancelled) return;
-        if (cRes.ok) setCoupons(cData.coupons || []);
+        if (cRes.ok) {
+          setCoupons(cData.coupons || []);
+          setCanEdit(Boolean(cData.canEdit));
+          setAdminTier(cData.adminTier || 'CITY');
+          setCallerRegion(cData.callerRegion ?? null);
+        }
         if (oRes.ok) {
           setOffers(oData.offers || []);
           setRestaurants(oData.restaurants || []);
@@ -370,16 +388,31 @@ export default function AdminMarketingPage() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={section === 'coupons' ? openCreateCoupon : openCreateOffer}
-            className="flex items-center gap-1.5 px-4 py-2.5 bg-green-600 text-white rounded-xl text-sm font-semibold hover:bg-green-700"
-          >
-            <Plus className="w-4 h-4" />
-            {section === 'coupons' ? 'New Coupon' : 'New Offer'}
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={section === 'coupons' ? openCreateCoupon : openCreateOffer}
+              className="flex items-center gap-1.5 px-4 py-2.5 bg-green-600 text-white rounded-xl text-sm font-semibold hover:bg-green-700"
+            >
+              <Plus className="w-4 h-4" />
+              {section === 'coupons' ? 'New Coupon' : 'New Offer'}
+            </button>
+          )}
         </div>
       </div>
+
+      {!isLoading && !canEdit && (
+        <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-2xl text-xs text-indigo-900 flex items-start gap-2.5">
+          <Lock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>Read-Only Oversight:</strong> Regional coupons and promotional campaigns are
+            managed exclusively by <strong>Tier-2 Regional Admins</strong>.
+            {adminTier === 'GLOBAL'
+              ? ' As Global Super Admin, you have full platform-wide visibility.'
+              : ' Contact your Regional Admin to launch or update promotions in your area.'}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center gap-2">
@@ -413,14 +446,21 @@ export default function AdminMarketingPage() {
                   {coupons.map((coupon) => (
                     <tr key={coupon.id} className="hover:bg-gray-50">
                       <td className="px-5 py-3">
-                        <span className="font-mono font-bold bg-gray-100 px-2 py-1 rounded">
-                          {coupon.code}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-bold bg-gray-100 px-2 py-1 rounded">
+                            {coupon.code}
+                          </span>
+                          {coupon.region && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                              {coupon.region}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-5 py-3 font-semibold text-green-700">
                         {coupon.discountType === 'PERCENT'
                           ? `${coupon.value}%`
-                          : `₺${coupon.value.toFixed(2)}`}
+                          : formatMoney(coupon.value, coupon.currency || 'TRY')}
                       </td>
                       <td className="px-5 py-3 text-xs text-gray-600">
                         <span className={isExpired(coupon.expirationDate) ? 'text-red-600' : ''}>
@@ -432,14 +472,16 @@ export default function AdminMarketingPage() {
                         /user)
                       </td>
                       <td className="px-5 py-3 text-gray-600">
-                        {coupon.minOrderAmount ? `₺${coupon.minOrderAmount}` : '—'}
+                        {coupon.minOrderAmount
+                          ? formatMoney(coupon.minOrderAmount, coupon.currency || 'TRY')
+                          : '—'}
                       </td>
                       <td className="px-5 py-3">
                         <button
                           type="button"
-                          disabled={busyId === coupon.id}
-                          onClick={() => toggleCouponActive(coupon)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${
+                          disabled={!canEdit || busyId === coupon.id}
+                          onClick={() => canEdit && toggleCouponActive(coupon)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold disabled:opacity-60 ${
                             isExpired(coupon.expirationDate)
                               ? 'bg-red-100 text-red-700'
                               : coupon.isActive
@@ -455,25 +497,29 @@ export default function AdminMarketingPage() {
                         </button>
                       </td>
                       <td className="px-5 py-3 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditCoupon(coupon)}
-                            aria-label="Edit coupon"
-                            className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === coupon.id}
-                            onClick={() => deleteCoupon(coupon.id)}
-                            aria-label="Delete coupon"
-                            className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                        {canEdit ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditCoupon(coupon)}
+                              aria-label="Edit coupon"
+                              className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === coupon.id}
+                              onClick={() => deleteCoupon(coupon.id)}
+                              aria-label="Delete coupon"
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-gray-400">Read-only</span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -511,7 +557,9 @@ export default function AdminMarketingPage() {
                       <td className="px-5 py-3 text-xs text-gray-600">
                         {offer.restaurant
                           ? `${offer.restaurant.name} (${offer.restaurant.city})`
-                          : 'Platform-Wide'}
+                          : offer.region
+                            ? `Region-Wide (${offer.region})`
+                            : 'Platform-Wide'}
                       </td>
                       <td className="px-5 py-3 font-bold text-orange-600">
                         <span className="inline-flex items-center gap-0.5">
@@ -529,9 +577,9 @@ export default function AdminMarketingPage() {
                       <td className="px-5 py-3">
                         <button
                           type="button"
-                          disabled={busyId === offer.id}
-                          onClick={() => toggleOfferActive(offer)}
-                          className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                          disabled={!canEdit || busyId === offer.id}
+                          onClick={() => canEdit && toggleOfferActive(offer)}
+                          className={`px-2.5 py-1 rounded-full text-xs font-semibold disabled:opacity-60 ${
                             isExpired(offer.endDate)
                               ? 'bg-red-100 text-red-700'
                               : offer.isActive
@@ -547,25 +595,29 @@ export default function AdminMarketingPage() {
                         </button>
                       </td>
                       <td className="px-5 py-3 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditOffer(offer)}
-                            aria-label="Edit offer"
-                            className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === offer.id}
-                            onClick={() => deleteOffer(offer.id)}
-                            aria-label="Delete offer"
-                            className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                        {canEdit ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditOffer(offer)}
+                              aria-label="Edit offer"
+                              className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === offer.id}
+                              onClick={() => deleteOffer(offer.id)}
+                              aria-label="Delete offer"
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-gray-400">Read-only</span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -620,7 +672,9 @@ export default function AdminMarketingPage() {
                     className="w-full px-3 py-2 border rounded-xl bg-white"
                   >
                     <option value="PERCENT">Percentage (%)</option>
-                    <option value="FIXED">Fixed (₺)</option>
+                    <option value="FIXED">
+                      Fixed Amount ({callerRegion ? `${callerRegion} currency` : 'Regional'})
+                    </option>
                   </select>
                 </div>
                 <div>
