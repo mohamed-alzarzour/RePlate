@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   XCircle,
+  PlayCircle,
   Leaf,
 } from 'lucide-react';
 import { OrderDetailModal } from '@/presentation/components/features/admin/OrderDetailModal';
@@ -81,15 +82,20 @@ export default function AdminOrdersPage() {
     return () => clearTimeout(t);
   }, [fetchOrders]);
 
-  const handleOrderAction = async (action: 'cancel_order' | 'refund_order', order: AdminOrder) => {
+  const handleOrderAction = async (
+    action: 'cancel_order' | 'reactivate_order' | 'refund_order',
+    order: AdminOrder
+  ) => {
     if (isReadOnlyOversight) return;
-    const reason =
-      prompt(
-        `Reason for ${action === 'refund_order' ? 'refunding' : 'cancelling'} order ${order.orderNumber}:`
-      ) || undefined;
-    if (reason === undefined && !confirm(`Confirm ${action.replace('_', ' ')} for ${order.orderNumber}?`)) {
-      return;
-    }
+    const actionVerb =
+      action === 'refund_order'
+        ? 'refunding'
+        : action === 'reactivate_order'
+          ? 'reactivating'
+          : 'cancelling';
+    const promptResult = prompt(`Reason for ${actionVerb} order ${order.orderNumber}:`);
+    if (promptResult === null) return;
+    const reason = promptResult.trim() || undefined;
 
     setActionLoading(order.id);
     setError(null);
@@ -274,6 +280,8 @@ export default function AdminOrdersPage() {
                 {filtered.map((o) => {
                   const canCancel =
                     o.status !== 'DELIVERED' && o.status !== 'CANCELLED' && o.status !== 'REFUNDED';
+                  const canReactivate =
+                    o.status === 'CANCELLED' && o.paymentStatus !== 'REFUNDED';
                   const canRefund = o.paymentStatus !== 'REFUNDED' && o.status !== 'REFUNDED';
                   return (
                     <tr key={o.id} className="hover:bg-gray-50/80">
@@ -334,6 +342,16 @@ export default function AdminOrdersPage() {
                               className="px-2.5 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-lg text-xs font-semibold hover:bg-amber-100 inline-flex items-center gap-1 disabled:opacity-50"
                             >
                               <XCircle className="w-3.5 h-3.5" /> Cancel
+                            </button>
+                          )}
+                          {!isReadOnlyOversight && canReactivate && (
+                            <button
+                              type="button"
+                              disabled={actionLoading === o.id}
+                              onClick={() => void handleOrderAction('reactivate_order', o)}
+                              className="px-2.5 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-semibold hover:bg-emerald-100 inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <PlayCircle className="w-3.5 h-3.5" /> Reactivate
                             </button>
                           )}
                           {!isReadOnlyOversight && canRefund && (

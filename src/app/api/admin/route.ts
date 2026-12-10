@@ -22,6 +22,7 @@ import { resolveAdminTier } from '@/lib/admin-hierarchy';
 import { andWhere } from '@/lib/admin-jurisdiction';
 import { paymentService } from '@/lib/payment';
 import { releaseOrderInventory } from '@/lib/services/order-inventory';
+import { emitOrderEvent } from '@/lib/services/order-status';
 
 export async function GET(request: NextRequest) {
   try {
@@ -419,6 +420,7 @@ const adminActionSchema = z.object({
     'suspend_restaurant',
     'reinstate_restaurant',
     'cancel_order',
+    'reactivate_order',
     'refund_order',
   ]),
   id: z.string().min(1, 'Target ID is required'),
@@ -615,7 +617,7 @@ export async function POST(request: NextRequest) {
       where: { id },
       include: {
         customer: { select: { id: true, name: true } },
-        restaurant: { select: { id: true, name: true, city: true } },
+        restaurant: { select: { id: true, name: true, city: true, ownerId: true } },
         items: { select: { menuItemId: true, nightlyRescueItemId: true, quantity: true } },
       },
     });
@@ -703,6 +705,108 @@ export async function POST(request: NextRequest) {
         success: true,
         message: 'Order cancelled',
         order: cancelledOrder,
+      });
+    }
+
+    if (action === 'reactivate_order') {
+      if (targetOrder.status !== 'CANCELLED') {
+        return NextResponse.json(
+          { error: `Only cancelled orders can be reactivated (current status: ${targetOrder.status})` },
+          { status: 400 }
+        );
+      }
+      if (targetOrder.paymentStatus === 'REFUNDED') {
+        return NextResponse.json(
+          { error: 'Refunded orders cannot be reactivated. Please ask the customer to place a new order.' },
+          { status: 400 }
+        );
+      }
+
+      const reactivateNote = reason
+        ? `Order reactivated by administrator: ${reason}`
+        : 'Order reactivated by administrator upon customer request';
+      const now = new Date();
+
+      const reactivatedOrder = await prisma.$transaction(async (tx) => {
+        const updated = await tx.order.update({
+          where: { id },
+          data: {
+            status: 'CONFIRMED',
+            cancelledAt: null,
+            cancelledBy: null,
+            cancellationReason: null,
+            courierId: null,
+            statusHistory: {
+              create: {
+                status: 'CONFIRMED',
+                note: reactivateNote,
+                changedBy: ctx.adminId,
+              },
+            },
+          },
+        });
+
+        await tx.notification.create({
+          data: {
+            userId: targetOrder.customerId,
+            type: 'ORDER_UPDATE',
+            title: `Order ${targetOrder.orderNumber} Reactivated`,
+            message: `Good news! Support reactivated your order ${targetOrder.orderNumber} from ${targetOrder.restaurant.name}. It is now CONFIRMED.`,
+            region: targetOrder.restaurant.city,
+            data: { orderId: id, status: 'CONFIRMED', url: `/tracking/${id}` },
+          },
+        });
+
+        if (targetOrder.restaurant.ownerId) {
+          await tx.notification.create({
+            data: {
+              userId: targetOrder.restaurant.ownerId,
+              type: 'ORDER_UPDATE',
+              title: `Order Reactivated — ${targetOrder.orderNumber}`,
+              message: `Administrator reactivated cancelled order ${targetOrder.orderNumber} (${reactivateNote}). Please resume preparation.`,
+              region: targetOrder.restaurant.city,
+              data: { orderId: id, status: 'CONFIRMED', url: '/restaurant/dashboard?tab=orders' },
+            },
+          });
+        }
+
+        return updated;
+      });
+
+      await createAuditLog({
+        action: 'ORDER_REACTIVATED',
+        adminId: ctx.adminId,
+        targetId: id,
+        targetType: 'ORDER',
+        details: buildRichAuditDetails({
+          summary: `Reactivated cancelled order ${reactivatedOrder.orderNumber} (₺${reactivatedOrder.total.toFixed(2)}) from "${targetOrder.restaurant.name}" for ${targetOrder.customer.name}`,
+          entityName: reactivatedOrder.orderNumber,
+          city: targetOrder.restaurant.city,
+          reason: reason ?? null,
+          changes: [{ field: 'status', label: 'Order Status', from: 'CANCELLED', to: 'CONFIRMED' }],
+          metadata: {
+            orderNumber: reactivatedOrder.orderNumber,
+            total: reactivatedOrder.total,
+            customerName: targetOrder.customer.name,
+            restaurantName: targetOrder.restaurant.name,
+          },
+        }),
+        ipAddress: clientIp,
+      });
+
+      emitOrderEvent({
+        type: 'status_updated',
+        orderId: reactivatedOrder.id,
+        restaurantId: targetOrder.restaurant.id,
+        status: 'CONFIRMED',
+        note: reactivateNote,
+        timestamp: now.toISOString(),
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: 'Order reactivated',
+        order: reactivatedOrder,
       });
     }
 

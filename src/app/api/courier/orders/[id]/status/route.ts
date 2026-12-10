@@ -1,4 +1,4 @@
-// API Route: PATCH /api/courier/orders/[id]/status - Courier delivery progression & not-delivered reporting
+// API Route: PATCH /api/courier/orders/[id]/status - Courier pre-pickup release, delivery progression & post-pickup not-delivered reporting
 import { NextRequest, NextResponse } from 'next/server';
 import { OrderStatus } from '@prisma/client';
 import { z } from 'zod';
@@ -7,14 +7,17 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { emitOrderEvent, isValidOrderTransition } from '@/lib/services/order-status';
 
 const courierStatusSchema = z.object({
-  status: z.enum(['PICKED_UP', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED']),
+  status: z.enum(['RELEASE', 'PICKED_UP', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED']),
   note: z.string().trim().max(300).optional(),
 });
 
-const NON_TERMINAL_FOR_COURIER_CANCEL = new Set<OrderStatus>([
+const PRE_PICKUP_STATUSES = new Set<OrderStatus>([
   'CONFIRMED',
   'PREPARING',
   'READY_FOR_PICKUP',
+]);
+
+const POST_PICKUP_STATUSES = new Set<OrderStatus>([
   'PICKED_UP',
   'ON_THE_WAY',
 ]);
@@ -42,10 +45,17 @@ export async function PATCH(
       );
     }
 
-    const nextStatus = parsed.data.status as OrderStatus;
+    const actionStatus = parsed.data.status;
     const note = parsed.data.note?.trim() || '';
 
-    if (nextStatus === 'CANCELLED' && note.length < 3) {
+    if (actionStatus === 'RELEASE' && note.length < 3) {
+      return NextResponse.json(
+        { error: 'Please provide a short reason for releasing this assignment.' },
+        { status: 400 }
+      );
+    }
+
+    if (actionStatus === 'CANCELLED' && note.length < 3) {
       return NextResponse.json(
         { error: 'Please provide a reason explaining why this order could not be delivered.' },
         { status: 400 }
@@ -70,9 +80,91 @@ export async function PATCH(
       );
     }
 
+    const now = new Date();
+
+    // Pre-pickup assignment release: keeps order active & returns it to available courier queue
+    if (actionStatus === 'RELEASE') {
+      if (!PRE_PICKUP_STATUSES.has(order.status)) {
+        return NextResponse.json(
+          {
+            error:
+              'Order has already been picked up and cannot be released back to the queue.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const releasedOrder = await prisma.$transaction(async (tx) => {
+        const updated = await tx.order.update({
+          where: { id: orderId },
+          data: {
+            courierId: null,
+            statusHistory: {
+              create: {
+                status: order.status,
+                note: `Courier released assignment before pickup: ${note}`,
+                changedBy: session.user.id,
+              },
+            },
+          },
+        });
+
+        if (order.restaurant.ownerId) {
+          await tx.notification.create({
+            data: {
+              userId: order.restaurant.ownerId,
+              type: 'ORDER_UPDATE',
+              title: `Courier Reassignment — Order ${order.orderNumber}`,
+              message: `Assigned courier released order ${order.orderNumber} before pickup (${note}). The order remains active and available for another courier.`,
+              region: order.restaurant.city,
+              data: {
+                orderId: order.id,
+                status: order.status,
+                url: '/restaurant/dashboard?tab=orders',
+              },
+            },
+          });
+        }
+
+        return updated;
+      });
+
+      emitOrderEvent({
+        type: 'status_updated',
+        orderId: releasedOrder.id,
+        restaurantId: order.restaurant.id,
+        status: releasedOrder.status,
+        note: `Courier released assignment before pickup: ${note}`,
+        timestamp: now.toISOString(),
+      });
+
+      return NextResponse.json({
+        success: true,
+        released: true,
+        order: {
+          id: releasedOrder.id,
+          status: releasedOrder.status,
+          courierId: null,
+        },
+      });
+    }
+
+    const nextStatus = actionStatus as OrderStatus;
+
+    // Courier cannot cancel an order they have not picked up yet
+    if (nextStatus === 'CANCELLED' && PRE_PICKUP_STATUSES.has(order.status)) {
+      return NextResponse.json(
+        {
+          error:
+            "You have not picked up this order yet. Use 'Release Order' so another courier can deliver it.",
+        },
+        { status: 400 }
+      );
+    }
+
     const valid =
       nextStatus === 'CANCELLED'
-        ? NON_TERMINAL_FOR_COURIER_CANCEL.has(order.status)
+        ? POST_PICKUP_STATUSES.has(order.status)
         : isValidOrderTransition(order.status, nextStatus) ||
           (order.status === 'PREPARING' && nextStatus === 'PICKED_UP');
 
@@ -83,7 +175,6 @@ export async function PATCH(
       );
     }
 
-    const now = new Date();
     const updatedOrder = await prisma.$transaction(async (tx) => {
       const updated = await tx.order.update({
         where: { id: orderId },
@@ -96,6 +187,7 @@ export async function PATCH(
           }),
           ...(nextStatus === 'CANCELLED' && {
             cancelledAt: now,
+            cancelledBy: session.user.id,
             cancellationReason: note,
           }),
           statusHistory: {
@@ -141,7 +233,7 @@ export async function PATCH(
             nextStatus === 'CANCELLED'
               ? `Order ${order.orderNumber} — Not Delivered`
               : `Order ${order.orderNumber} — ${nextStatus.replace(/_/g, ' ')}`,
-          message: notifMessages[parsed.data.status],
+          message: notifMessages[actionStatus],
           region: order.restaurant.city,
           data: { orderId: order.id, status: nextStatus, url: `/tracking/${order.id}` },
         },

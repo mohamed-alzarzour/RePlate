@@ -23,6 +23,7 @@ import {
   Clock,
   ChevronDown,
   X,
+  Undo2,
 } from 'lucide-react';
 
 interface CourierOrder {
@@ -124,10 +125,18 @@ const VEHICLES: Array<{ value: CourierProfile['vehicleType']; label: string }> =
   { value: 'WALKING', label: '🚶 On Foot' },
 ];
 
+const RELEASE_PRESETS = [
+  'Unable to reach restaurant in time',
+  'Vehicle issue before pickup',
+  'Long kitchen wait / need to unassign',
+  'Personal emergency before pickup',
+];
+
 const UNDELIVERABLE_PRESETS = [
   'Customer unreachable after multiple calls',
   'Incorrect or incomplete delivery address',
   'Customer refused order at door',
+  'Vehicle accident / damaged order after pickup',
   'Building access blocked / no answer',
 ];
 
@@ -153,7 +162,9 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
 
-  // Not-delivered reason modal
+  // Pre-pickup release modal & post-pickup not-delivered reason modal
+  const [releaseModalOrder, setReleaseModalOrder] = useState<CourierOrder | null>(null);
+  const [releaseReason, setReleaseReason] = useState('');
   const [failModalOrder, setFailModalOrder] = useState<CourierOrder | null>(null);
   const [failReason, setFailReason] = useState('');
 
@@ -375,7 +386,7 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
 
   const handleAdvanceStatus = async (
     orderId: string,
-    nextStatus: 'PICKED_UP' | 'ON_THE_WAY' | 'DELIVERED' | 'CANCELLED',
+    nextStatus: 'RELEASE' | 'PICKED_UP' | 'ON_THE_WAY' | 'DELIVERED' | 'CANCELLED',
     note?: string
   ) => {
     setBusyOrderId(orderId);
@@ -393,12 +404,16 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
         setFeedback({
           type: 'success',
           text:
-            nextStatus === 'DELIVERED'
-              ? 'Delivery completed! Recorded in your Delivery History.'
-              : nextStatus === 'CANCELLED'
-                ? 'Order marked as Not Delivered and logged in Delivery History.'
-                : `Status updated to ${nextStatus.replace(/_/g, ' ').toLowerCase()}.`,
+            nextStatus === 'RELEASE'
+              ? 'Assignment released! The order stays active and is available for other couriers.'
+              : nextStatus === 'DELIVERED'
+                ? 'Delivery completed! Recorded in your Delivery History.'
+                : nextStatus === 'CANCELLED'
+                  ? 'Order marked as Not Delivered and logged in Delivery History.'
+                  : `Status updated to ${nextStatus.replace(/_/g, ' ').toLowerCase()}.`,
         });
+        setReleaseModalOrder(null);
+        setReleaseReason('');
         setFailModalOrder(null);
         setFailReason('');
       }
@@ -744,20 +759,34 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
                           {order.items.map((i) => `${i.quantity}x ${i.name}`).join(' · ')}
                         </div>
 
-                        {/* Progression + Not Delivered CTA */}
+                        {/* Progression + Pre-Pickup Release / Post-Pickup Not Delivered CTA */}
                         <div className="pt-2 flex flex-wrap gap-2">
                           {(order.status === 'CONFIRMED' ||
                             order.status === 'PREPARING' ||
                             order.status === 'READY_FOR_PICKUP') && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleAdvanceStatus(order.id, 'PICKED_UP')}
-                              className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold text-sm hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2"
-                            >
-                              {isBusy && <Loader2 className="w-4 h-4 animate-spin" />}
-                              Confirm Pickup
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleAdvanceStatus(order.id, 'PICKED_UP')}
+                                className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold text-sm hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                              >
+                                {isBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                                Confirm Pickup
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setReleaseModalOrder(order);
+                                  setReleaseReason('');
+                                }}
+                                className="px-3.5 py-3 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl font-semibold text-xs hover:bg-amber-100 disabled:opacity-50 inline-flex items-center gap-1.5"
+                              >
+                                <Undo2 className="w-4 h-4" />
+                                Release Order
+                              </button>
+                            </>
                           )}
                           {order.status === 'PICKED_UP' && (
                             <button
@@ -771,32 +800,34 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
                             </button>
                           )}
                           {(order.status === 'PICKED_UP' || order.status === 'ON_THE_WAY') && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleAdvanceStatus(order.id, 'DELIVERED')}
-                              className="flex-1 py-3 bg-green-600 text-white rounded-xl font-bold text-sm hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2"
-                            >
-                              {isBusy ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="w-4 h-4" />
-                              )}
-                              Mark Delivered
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleAdvanceStatus(order.id, 'DELIVERED')}
+                                className="flex-1 py-3 bg-green-600 text-white rounded-xl font-bold text-sm hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="w-4 h-4" />
+                                )}
+                                Mark Delivered
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setFailModalOrder(order);
+                                  setFailReason('');
+                                }}
+                                className="px-3.5 py-3 bg-red-50 text-red-700 border border-red-200 rounded-xl font-semibold text-xs hover:bg-red-100 disabled:opacity-50 inline-flex items-center gap-1.5"
+                              >
+                                <XCircle className="w-4 h-4" />
+                                Not Delivered
+                              </button>
+                            </>
                           )}
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => {
-                              setFailModalOrder(order);
-                              setFailReason('');
-                            }}
-                            className="px-3.5 py-3 bg-red-50 text-red-700 border border-red-200 rounded-xl font-semibold text-xs hover:bg-red-100 disabled:opacity-50 inline-flex items-center gap-1.5"
-                          >
-                            <XCircle className="w-4 h-4" />
-                            Not Delivered
-                          </button>
                         </div>
                       </motion.div>
                     );
@@ -1121,7 +1152,80 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
         )}
       </div>
 
-      {/* Report Undeliverable / Not Delivered Modal */}
+      {/* Release Assignment Before Pickup Modal */}
+      {releaseModalOrder && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">Release Order Assignment</h3>
+                <p className="text-xs text-gray-500">Order #{releaseModalOrder.orderNumber}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReleaseModalOrder(null)}
+                className="p-1 hover:bg-gray-100 rounded-lg"
+              >
+                <X className="w-5 h-5 text-gray-400" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-sm">
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+                Because you have not picked up the food yet, releasing this assignment{' '}
+                <strong>will NOT cancel the customer&apos;s order</strong>. It immediately returns to
+                the queue so another courier can pick it up.
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {RELEASE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setReleaseReason(preset)}
+                    className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
+                      releaseReason === preset
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={3}
+                value={releaseReason}
+                onChange={(e) => setReleaseReason(e.target.value)}
+                placeholder="Briefly explain why you are releasing this pickup..."
+                className="w-full p-3 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 outline-none resize-none"
+              />
+            </div>
+            <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReleaseModalOrder(null)}
+                className="px-4 py-2 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-xl"
+              >
+                Keep Order
+              </button>
+              <button
+                type="button"
+                disabled={releaseReason.trim().length < 3 || busyOrderId === releaseModalOrder.id}
+                onClick={() =>
+                  handleAdvanceStatus(releaseModalOrder.id, 'RELEASE', releaseReason.trim())
+                }
+                className="px-4 py-2 bg-amber-600 text-white rounded-xl text-xs font-bold hover:bg-amber-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                {busyOrderId === releaseModalOrder.id && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                Release Back to Queue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Report Undeliverable / Not Delivered Modal (Post-Pickup Only) */}
       {failModalOrder && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
