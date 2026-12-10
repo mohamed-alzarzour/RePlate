@@ -64,8 +64,11 @@ model User {
   targetedAdminTickets  SupportTicket[]    @relation("TargetedAdminTickets")
   handledSupportTickets SupportTicket[]    @relation("HandledSupportTickets")
   ticketMessages        TicketMessage[]
-  auditLogs         AuditLog[]         @relation("AuditLogs")
-  couponUsages      CouponUsage[]
+  auditLogs                   AuditLog[]                  @relation("AuditLogs")
+  couponUsages                CouponUsage[]
+  courierApplications         CourierApplication[]        @relation("CourierApplications")
+  reviewedCourierApplications CourierApplication[]        @relation("ReviewedCourierApplications")
+  courierApplicationMessages  CourierApplicationMessage[] @relation("CourierApplicationMessages")
 
 
 
@@ -111,6 +114,58 @@ model CourierProfile {
   @@index([isAvailable])
   @@index([city])
   @@map("courier_profiles")
+}
+
+enum CourierApplicationStatus {
+  PENDING
+  MORE_INFO_REQUESTED
+  APPROVED
+  REJECTED
+}
+
+model CourierApplication {
+  id                String                   @id @default(cuid())
+  userId            String
+  city              String
+  phone             String
+  vehicleType       VehicleType              @default(MOTORCYCLE)
+  licensePlate      String?
+  licenseNumber     String?
+  nationalIdNumber  String?
+  licenseImageUrl   String?
+  vehicleImageUrl   String?
+  notes             String?
+  status            CourierApplicationStatus @default(PENDING)
+  reviewedByAdminId String?
+  reviewNote        String?
+  reviewedAt        DateTime?
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+
+  user            User                        @relation("CourierApplications", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedByAdmin User?                       @relation("ReviewedCourierApplications", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+  messages        CourierApplicationMessage[]
+
+  @@index([userId])
+  @@index([city, status])
+  @@index([status])
+  @@map("courier_applications")
+}
+
+model CourierApplicationMessage {
+  id            String   @id @default(cuid())
+  applicationId String
+  senderId      String
+  isFromAdmin   Boolean  @default(false)
+  content       String
+  attachmentUrl String?
+  createdAt     DateTime @default(now())
+
+  application CourierApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  sender      User               @relation("CourierApplicationMessages", fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, createdAt])
+  @@map("courier_application_messages")
 }
 
 enum VehicleType {

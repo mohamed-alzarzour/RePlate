@@ -9,7 +9,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 interface DualImageInputProps {
   value: string | null;
   onChange: (url: string | null) => void;
-  endpoint?: 'menuItemImage' | 'restaurantBanner' | 'profilePicture' | 'reviewImage';
+  endpoint?:
+    | 'menuItemImage'
+    | 'restaurantBanner'
+    | 'profilePicture'
+    | 'reviewImage'
+    | 'courierDocument';
   label?: string;
   className?: string;
 }
