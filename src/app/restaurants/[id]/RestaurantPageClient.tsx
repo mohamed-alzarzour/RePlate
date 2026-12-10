@@ -79,6 +79,9 @@ export interface RestaurantPageData {
   rescueStartTime?: string | null;
   rescueEndTime?: string | null;
   isOpen: boolean;
+  isClosedEarly?: boolean;
+  closedEarlyUntil?: string | null;
+  closedEarlyReason?: string | null;
   isRescueActive: boolean;
   deliveryTimeMin: number;
   deliveryTimeMax: number;
@@ -553,7 +556,11 @@ export function RestaurantPageClient({ restaurant }: RestaurantPageClientProps) 
                 restaurant.isOpen ? 'bg-green-500 text-white' : 'bg-red-500 text-white'
               }`}
             >
-              {restaurant.isOpen ? 'Open Now' : 'Currently Closed'}
+              {restaurant.isClosedEarly
+                ? 'Closed Early'
+                : restaurant.isOpen
+                  ? 'Open Now'
+                  : 'Currently Closed'}
             </span>
           </div>
           {restaurant.description && (
@@ -583,6 +590,23 @@ export function RestaurantPageClient({ restaurant }: RestaurantPageClientProps) 
           </div>
         </div>
       </div>
+
+      {/* Closed Early Banner */}
+      {restaurant.isClosedEarly && (
+        <div className="bg-red-50 border-b border-red-200">
+          <div className="container mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm text-red-800">
+            <p className="font-semibold">
+              This restaurant has closed early for today and is not accepting orders right now.
+              {restaurant.closedEarlyReason ? ` (${restaurant.closedEarlyReason})` : ''}
+            </p>
+            {restaurant.closedEarlyUntil && (
+              <span className="text-xs font-medium text-red-700">
+                Scheduled to reopen: {new Date(restaurant.closedEarlyUntil).toLocaleString()}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Info Bar */}
       <div className="bg-white border-b border-gray-100">

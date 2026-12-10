@@ -29,6 +29,8 @@ interface HomepageRestaurantRecord {
   cuisineTypes: string[];
   priceRange?: string | null;
   isRescueActive: boolean;
+  closedEarlyUntil?: Date | string | null;
+  closedEarlyReason?: string | null;
   operatingHours?: Array<{
     dayOfWeek: string;
     openTime: string;
@@ -73,7 +75,7 @@ export default async function Home() {
       ) || [],
     priceLevel: mapPriceRangeToLevel(r.priceRange),
     distance: undefined,
-    isOpen: isRestaurantOpenNow(r.operatingHours ?? [], now),
+    isOpen: isRestaurantOpenNow(r.operatingHours ?? [], now, r.closedEarlyUntil),
     hasRescueDeals: r.isRescueActive || Boolean(r.nightlyRescueItems?.length),
     isRescueActive: r.isRescueActive,
   });

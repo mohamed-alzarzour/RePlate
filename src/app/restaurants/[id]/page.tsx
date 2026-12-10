@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { RestaurantPageClient, type RestaurantPageData } from './RestaurantPageClient';
 import { getRestaurantBySlug } from '@/lib/data/cached-data';
-import { isRestaurantOpenNow } from '@/lib/search-params';
+import { isRestaurantClosedEarly, isRestaurantOpenNow } from '@/lib/search-params';
 import { buildRestaurantJsonLd, serializeJsonLd } from '@/lib/seo';
 import { toIsoString } from '@/lib/utils';
 
@@ -86,7 +86,16 @@ export default async function RestaurantPage({ params }: PageProps) {
       rescueHoursEntry?.rescueStartTime || (restaurantData.acceptsRescue ? '21:00' : null),
     rescueEndTime:
       rescueHoursEntry?.rescueEndTime || (restaurantData.acceptsRescue ? '02:00' : null),
-    isOpen: isRestaurantOpenNow(restaurantData.operatingHours, now),
+    isOpen: isRestaurantOpenNow(
+      restaurantData.operatingHours,
+      now,
+      restaurantData.closedEarlyUntil
+    ),
+    isClosedEarly: isRestaurantClosedEarly(restaurantData.closedEarlyUntil, now),
+    closedEarlyUntil: restaurantData.closedEarlyUntil
+      ? toIsoString(restaurantData.closedEarlyUntil)
+      : null,
+    closedEarlyReason: restaurantData.closedEarlyReason ?? null,
     isRescueActive: restaurantData.isRescueActive,
     deliveryTimeMin: restaurantData.estimatedPrepTime,
     deliveryTimeMax: restaurantData.estimatedPrepTime + 15,

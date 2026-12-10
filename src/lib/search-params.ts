@@ -171,8 +171,76 @@ export function mapPriceRangeToLevel(priceRange: string | null | undefined): num
 }
 
 /**
+ * Check whether a restaurant is currently closed early via owner override.
+ */
+export function isRestaurantClosedEarly(
+  closedEarlyUntil: Date | string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!closedEarlyUntil) return false;
+  const until =
+    closedEarlyUntil instanceof Date ? closedEarlyUntil : new Date(closedEarlyUntil);
+  if (Number.isNaN(until.getTime())) return false;
+  return until.getTime() > now.getTime();
+}
+
+const ISTANBUL_OFFSET_MS = 3 * 60 * 60 * 1000; // Europe/Istanbul is permanently UTC+3
+const DAYS_OF_WEEK_ORDER: DayOfWeek[] = [
+  'SUNDAY',
+  'MONDAY',
+  'TUESDAY',
+  'WEDNESDAY',
+  'THURSDAY',
+  'FRIDAY',
+  'SATURDAY',
+];
+
+/**
+ * Compute the next scheduled opening timestamp (UTC Date) after today in Europe/Istanbul
+ * so a restaurant that closes early automatically reopens at its next business day's opening time.
+ * Falls back to tomorrow 09:00 Europe/Istanbul if no operating hours are configured.
+ */
+export function computeNextOpeningDate(
+  operatingHours: Array<{
+    dayOfWeek: DayOfWeek | string;
+    openTime: string;
+    closeTime: string;
+    isClosed: boolean;
+  }> = [],
+  now: Date = new Date()
+): Date {
+  // Shift `now` into Istanbul wall-clock coordinates using UTC fields
+  const istanbulWall = new Date(now.getTime() + ISTANBUL_OFFSET_MS);
+  const baseYear = istanbulWall.getUTCFullYear();
+  const baseMonth = istanbulWall.getUTCMonth();
+  const baseDate = istanbulWall.getUTCDate();
+  const todayDayIdx = istanbulWall.getUTCDay();
+
+  const parseHHMM = (raw: string | undefined): { h: number; m: number } => {
+    const [hStr, mStr] = (raw || '09:00').split(':');
+    const h = Math.min(23, Math.max(0, Number.parseInt(hStr || '9', 10) || 0));
+    const m = Math.min(59, Math.max(0, Number.parseInt(mStr || '0', 10) || 0));
+    return { h, m };
+  };
+
+  for (let offset = 1; offset <= 7; offset += 1) {
+    const dayKey = DAYS_OF_WEEK_ORDER[(todayDayIdx + offset) % 7];
+    const entry = operatingHours.find((h) => h.dayOfWeek === dayKey);
+    if (entry && !entry.isClosed) {
+      const { h, m } = parseHHMM(entry.openTime);
+      const wallUtcMs = Date.UTC(baseYear, baseMonth, baseDate + offset, h, m, 0, 0);
+      return new Date(wallUtcMs - ISTANBUL_OFFSET_MS);
+    }
+  }
+
+  // Fallback: tomorrow at 09:00 Europe/Istanbul
+  const fallbackWallMs = Date.UTC(baseYear, baseMonth, baseDate + 1, 9, 0, 0, 0);
+  return new Date(fallbackWallMs - ISTANBUL_OFFSET_MS);
+}
+
+/**
  * Evaluate whether a restaurant is currently open in Europe/Istanbul timezone,
- * correctly supporting overnight shifts (e.g. 18:00 - 02:00).
+ * respecting any active owner early-close override and overnight shifts (e.g. 18:00 - 02:00).
  */
 export function isRestaurantOpenNow(
   operatingHours: Array<{
@@ -181,8 +249,10 @@ export function isRestaurantOpenNow(
     closeTime: string;
     isClosed: boolean;
   }>,
-  now: Date = new Date()
+  now: Date = new Date(),
+  closedEarlyUntil?: Date | string | null
 ): boolean {
+  if (isRestaurantClosedEarly(closedEarlyUntil, now)) return false;
   if (!operatingHours || operatingHours.length === 0) return true;
 
   const formatter = new Intl.DateTimeFormat('en-US', {

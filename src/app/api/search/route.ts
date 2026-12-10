@@ -117,6 +117,8 @@ export async function GET(request: NextRequest) {
         deliveryFee: true,
         minimumOrderAmount: true,
         isRescueActive: true,
+        closedEarlyUntil: true,
+        closedEarlyReason: true,
         operatingHours: {
           select: { dayOfWeek: true, openTime: true, closeTime: true, isClosed: true },
         },
@@ -163,7 +165,7 @@ export async function GET(request: NextRequest) {
         priceLevel: level,
         distance,
         deliveryRadius: r.deliveryRadius,
-        isOpen: isRestaurantOpenNow(r.operatingHours, now),
+        isOpen: isRestaurantOpenNow(r.operatingHours, now, r.closedEarlyUntil),
         hasRescueDeals: r.isRescueActive || hasActiveRescue,
         isRescueActive: r.isRescueActive,
       };

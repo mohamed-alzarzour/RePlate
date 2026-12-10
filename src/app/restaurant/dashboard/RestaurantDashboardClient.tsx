@@ -24,6 +24,9 @@ import {
   Clock,
   CheckCircle2,
   ShieldAlert,
+  Power,
+  DoorClosed,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
 import { RestaurantOverview } from '@/presentation/components/features/restaurant/RestaurantOverview';
@@ -96,6 +99,8 @@ interface Restaurant {
   isVerified?: boolean;
   isActive: boolean;
   isRescueActive: boolean;
+  closedEarlyUntil?: string | null;
+  closedEarlyReason?: string | null;
   enabledCategories: string[];
   cuisineTypes: string[];
   rating: number;
@@ -153,6 +158,10 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
   const [needsSetup, setNeedsSetup] = useState(false);
   const [showAddBranchWizard, setShowAddBranchWizard] = useState(false);
   const [isTogglingRescue, setIsTogglingRescue] = useState(false);
+  const [isTogglingEarlyClose, setIsTogglingEarlyClose] = useState(false);
+  const [earlyCloseModalOpen, setEarlyCloseModalOpen] = useState(false);
+  const [earlyCloseReason, setEarlyCloseReason] = useState('');
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
   const [hasNewOrders, setHasNewOrders] = useState(false);
   const [pendingOrderCount, setPendingOrderCount] = useState(0);
@@ -302,6 +311,53 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
     }
   };
 
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowTs(Date.now());
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const isClosedEarlyNow = Boolean(
+    restaurant?.closedEarlyUntil && new Date(restaurant.closedEarlyUntil).getTime() > nowTs
+  );
+
+  const handleEarlyCloseToggle = async (closeEarly: boolean, reason?: string) => {
+    if (!restaurant || isTogglingEarlyClose) return;
+    setIsTogglingEarlyClose(true);
+    try {
+      const response = await fetch('/api/restaurant/early-close', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          restaurantId: restaurant.id,
+          closeEarly,
+          reason: closeEarly ? reason?.trim() || undefined : undefined,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to update store closing status');
+      }
+      setRestaurant((prev) =>
+        prev
+          ? {
+              ...prev,
+              closedEarlyUntil: data.closedEarlyUntil,
+              closedEarlyReason: data.closedEarlyReason,
+            }
+          : null
+      );
+      setNowTs(Date.now());
+      setEarlyCloseModalOpen(false);
+      setEarlyCloseReason('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update store closing status');
+    } finally {
+      setIsTogglingEarlyClose(false);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="min-h-screen bg-gray-100 flex items-center justify-center">
@@ -399,7 +455,38 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              {restaurant && restaurant.isApproved && restaurant.isActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isClosedEarlyNow) {
+                      void handleEarlyCloseToggle(false);
+                    } else {
+                      setEarlyCloseReason('');
+                      setEarlyCloseModalOpen(true);
+                    }
+                  }}
+                  disabled={isTogglingEarlyClose}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl font-semibold text-sm transition-colors disabled:opacity-60 ${
+                    isClosedEarlyNow
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm'
+                      : 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                  }`}
+                >
+                  {isTogglingEarlyClose ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : isClosedEarlyNow ? (
+                    <Power className="w-4 h-4" />
+                  ) : (
+                    <DoorClosed className="w-4 h-4" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {isClosedEarlyNow ? 'Reopen Store Now' : 'Close Early Today'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={toggleRescueMode}
@@ -492,6 +579,30 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
                 Review Settings
               </button>
             </div>
+          ) : isClosedEarlyNow ? (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-sm text-red-900">
+              <div className="flex items-center gap-3">
+                <DoorClosed className="w-5 h-5 text-red-600 shrink-0" />
+                <span>
+                  <strong>Closed Early — Not Receiving Orders:</strong> Customers cannot place new
+                  orders until{' '}
+                  <strong>
+                    {restaurant.closedEarlyUntil
+                      ? new Date(restaurant.closedEarlyUntil).toLocaleString()
+                      : 'tomorrow'}
+                  </strong>
+                  {restaurant.closedEarlyReason ? ` (${restaurant.closedEarlyReason})` : ''}.
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={isTogglingEarlyClose}
+                onClick={() => void handleEarlyCloseToggle(false)}
+                className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 shrink-0"
+              >
+                Reopen Store Now
+              </button>
+            </div>
           ) : (
             <div className="px-3.5 py-2 bg-green-50/80 border border-green-200 rounded-xl flex items-center gap-2 text-xs text-green-800">
               <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
@@ -572,6 +683,77 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
           </motion.div>
         </AnimatePresence>
       </main>
+
+      {/* Close Early Confirmation Modal */}
+      {earlyCloseModalOpen && restaurant && (
+        <div
+          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+          onClick={() => !isTogglingEarlyClose && setEarlyCloseModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-red-100 text-red-700 rounded-xl">
+                  <DoorClosed className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-gray-900">Close Restaurant Early?</h3>
+                  <p className="text-xs text-gray-500">{restaurant.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isTogglingEarlyClose}
+                onClick={() => setEarlyCloseModalOpen(false)}
+                className="p-1.5 hover:bg-gray-100 rounded-lg"
+              >
+                <X className="w-5 h-5 text-gray-400" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-sm">
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+                Your store will immediately stop receiving new customer orders and display as{' '}
+                <strong>Closed Early</strong>. It will automatically reopen at your next scheduled
+                opening time — or you can click <strong>Reopen Store Now</strong> anytime.
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Optional Note for Customers
+                </label>
+                <input
+                  type="text"
+                  value={earlyCloseReason}
+                  onChange={(e) => setEarlyCloseReason(e.target.value)}
+                  placeholder="e.g., Sold out for today, kitchen maintenance..."
+                  className="w-full px-3 py-2 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-red-500 outline-none"
+                />
+              </div>
+            </div>
+            <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isTogglingEarlyClose}
+                onClick={() => setEarlyCloseModalOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-xl"
+              >
+                Stay Open
+              </button>
+              <button
+                type="button"
+                disabled={isTogglingEarlyClose}
+                onClick={() => void handleEarlyCloseToggle(true, earlyCloseReason)}
+                className="px-4 py-2 bg-red-600 text-white rounded-xl text-xs font-bold hover:bg-red-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                {isTogglingEarlyClose && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Close Early Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Additional Branch Modal */}
       {showAddBranchWizard && (

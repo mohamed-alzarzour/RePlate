@@ -27,6 +27,8 @@ export const getHomepageData = unstable_cache(
       estimatedPrepTime: true,
       deliveryRadius: true,
       isRescueActive: true,
+      closedEarlyUntil: true,
+      closedEarlyReason: true,
       operatingHours: true,
       nightlyRescueItems: {
         where: {
@@ -193,6 +195,9 @@ export const getRestaurantBySlug = unstable_cache(
       ...restaurant,
       createdAt: restaurant.createdAt.toISOString(),
       updatedAt: restaurant.updatedAt.toISOString(),
+      closedEarlyUntil: restaurant.closedEarlyUntil
+        ? restaurant.closedEarlyUntil.toISOString()
+        : null,
       offers: serializedOffers,
       reviews: serializedReviews,
       nightlyRescueItems: availableRescueItems,
