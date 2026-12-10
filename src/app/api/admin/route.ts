@@ -5,6 +5,7 @@ import { UserRole, type Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 import {
   requireAdmin,
   requireOperationalAdmin,
@@ -494,7 +495,16 @@ export async function POST(request: NextRequest) {
           adminId: ctx.adminId,
           targetId: id,
           targetType: 'RESTAURANT',
-          details: { restaurantName: approved.name, city: targetRestaurant.city },
+          details: buildRichAuditDetails({
+            summary: `Approved and published restaurant "${approved.name}" in ${targetRestaurant.city}`,
+            entityName: approved.name,
+            city: targetRestaurant.city,
+            changes: [
+              { field: 'isApproved', label: 'Approval Status', from: false, to: true },
+              { field: 'isVerified', label: 'Verified Badge', from: false, to: true },
+            ],
+            metadata: { restaurantName: approved.name },
+          }),
           ipAddress: clientIp,
         });
 
@@ -534,7 +544,14 @@ export async function POST(request: NextRequest) {
           adminId: ctx.adminId,
           targetId: id,
           targetType: 'RESTAURANT',
-          details: { restaurantName: rejected.name, reason: reason ?? null },
+          details: buildRichAuditDetails({
+            summary: `Rejected restaurant application "${rejected.name}" (${targetRestaurant.city})${reason ? ` — ${reason}` : ''}`,
+            entityName: rejected.name,
+            city: targetRestaurant.city,
+            reason: reason ?? null,
+            changes: [{ field: 'isActive', label: 'Store Active', from: true, to: false }],
+            metadata: { restaurantName: rejected.name },
+          }),
           ipAddress: clientIp,
         });
 
@@ -555,7 +572,14 @@ export async function POST(request: NextRequest) {
           adminId: ctx.adminId,
           targetId: id,
           targetType: 'RESTAURANT',
-          details: { restaurantName: suspended.name, reason: reason ?? null },
+          details: buildRichAuditDetails({
+            summary: `Suspended restaurant "${suspended.name}" (${targetRestaurant.city})${reason ? ` — ${reason}` : ''}`,
+            entityName: suspended.name,
+            city: targetRestaurant.city,
+            reason: reason ?? null,
+            changes: [{ field: 'isActive', label: 'Store Active', from: true, to: false }],
+            metadata: { restaurantName: suspended.name },
+          }),
           ipAddress: clientIp,
         });
         revalidateTag('homepage', 'default');
@@ -572,7 +596,13 @@ export async function POST(request: NextRequest) {
         adminId: ctx.adminId,
         targetId: id,
         targetType: 'RESTAURANT',
-        details: { restaurantName: reinstated.name },
+        details: buildRichAuditDetails({
+          summary: `Reinstated restaurant "${reinstated.name}" (${targetRestaurant.city})`,
+          entityName: reinstated.name,
+          city: targetRestaurant.city,
+          changes: [{ field: 'isActive', label: 'Store Active', from: false, to: true }],
+          metadata: { restaurantName: reinstated.name },
+        }),
         ipAddress: clientIp,
       });
       revalidateTag('homepage', 'default');
@@ -653,7 +683,19 @@ export async function POST(request: NextRequest) {
         adminId: ctx.adminId,
         targetId: id,
         targetType: 'ORDER',
-        details: { orderNumber: cancelledOrder.orderNumber, total: cancelledOrder.total, reason: reason ?? null },
+        details: buildRichAuditDetails({
+          summary: `Cancelled order ${cancelledOrder.orderNumber} (₺${cancelledOrder.total.toFixed(2)}) from "${targetOrder.restaurant.name}" for ${targetOrder.customer.name}`,
+          entityName: cancelledOrder.orderNumber,
+          city: targetOrder.restaurant.city,
+          reason: reason ?? null,
+          changes: [{ field: 'status', label: 'Order Status', from: targetOrder.status, to: 'CANCELLED' }],
+          metadata: {
+            orderNumber: cancelledOrder.orderNumber,
+            total: cancelledOrder.total,
+            customerName: targetOrder.customer.name,
+            restaurantName: targetOrder.restaurant.name,
+          },
+        }),
         ipAddress: clientIp,
       });
 
@@ -755,13 +797,23 @@ export async function POST(request: NextRequest) {
       adminId: ctx.adminId,
       targetId: id,
       targetType: 'ORDER',
-      details: {
-        orderNumber: refundedOrder.orderNumber,
-        total: refundedOrder.total,
-        stripeRefundId,
-        customerName: targetOrder.customer.name,
-        restaurantName: targetOrder.restaurant.name,
-      },
+      details: buildRichAuditDetails({
+        summary: `Refunded ₺${refundedOrder.total.toFixed(2)} for order ${refundedOrder.orderNumber} (${targetOrder.restaurant.name}) to ${targetOrder.customer.name}${stripeRefundId ? ` via Stripe ${stripeRefundId}` : ''}`,
+        entityName: refundedOrder.orderNumber,
+        city: targetOrder.restaurant.city,
+        reason: reason ?? null,
+        changes: [
+          { field: 'status', label: 'Order Status', from: targetOrder.status, to: 'REFUNDED' },
+          { field: 'paymentStatus', label: 'Payment Status', from: targetOrder.paymentStatus, to: 'REFUNDED' },
+        ],
+        metadata: {
+          orderNumber: refundedOrder.orderNumber,
+          total: refundedOrder.total,
+          stripeRefundId,
+          customerName: targetOrder.customer.name,
+          restaurantName: targetOrder.restaurant.name,
+        },
+      }),
       ipAddress: clientIp,
     });
 

@@ -11,6 +11,7 @@ import {
   buildScopedRestaurantWhere,
 } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails, computeFieldChanges } from '@/lib/audit-log-formatter';
 
 const createAdminOfferSchema = z.object({
   restaurantId: z.string().optional().nullable(),
@@ -144,11 +145,16 @@ export async function POST(request: NextRequest) {
       adminId: ctx.adminId,
       targetId: offer.id,
       targetType: 'OFFER',
-      details: {
-        title: offer.title,
-        discountPercentage: offer.discountPercentage,
-        restaurantId: offer.restaurantId,
-      },
+      details: buildRichAuditDetails({
+        summary: `Created ${offer.discountPercentage}% promotional offer "${offer.title}"`,
+        entityName: offer.title,
+        city: ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null,
+        metadata: {
+          title: offer.title,
+          discountPercentage: offer.discountPercentage,
+          restaurantId: offer.restaurantId,
+        },
+      }),
       ipAddress: getClientIP(request),
     });
 
@@ -228,12 +234,36 @@ export async function PATCH(request: NextRequest) {
       },
     });
 
+    const offerChanges = computeFieldChanges(
+      {
+        title: existing.title,
+        discountPercentage: existing.discountPercentage,
+        isActive: existing.isActive,
+      },
+      {
+        title: updated.title,
+        discountPercentage: updated.discountPercentage,
+        isActive: updated.isActive,
+      },
+      {
+        title: 'Offer Title',
+        discountPercentage: 'Discount %',
+        isActive: 'Active Status',
+      }
+    );
+
     await createAuditLog({
       action: 'OFFER_UPDATED',
       adminId: ctx.adminId,
       targetId: updated.id,
       targetType: 'OFFER',
-      details: { title: updated.title, isActive: updated.isActive },
+      details: buildRichAuditDetails({
+        summary: `Updated promotional offer "${updated.title}"${existing.restaurant?.city ? ` (${existing.restaurant.city})` : ''}`,
+        entityName: updated.title,
+        city: existing.restaurant?.city ?? null,
+        changes: offerChanges,
+        metadata: { title: updated.title, isActive: updated.isActive },
+      }),
       ipAddress: getClientIP(request),
     });
 
@@ -296,7 +326,12 @@ export async function DELETE(request: NextRequest) {
       adminId: ctx.adminId,
       targetId: offerId,
       targetType: 'OFFER',
-      details: { title: existing.title },
+      details: buildRichAuditDetails({
+        summary: `Deleted promotional offer "${existing.title}"${existing.restaurant?.city ? ` (${existing.restaurant.city})` : ''}`,
+        entityName: existing.title,
+        city: existing.restaurant?.city ?? null,
+        metadata: { title: existing.title },
+      }),
       ipAddress: getClientIP(request),
     });
 

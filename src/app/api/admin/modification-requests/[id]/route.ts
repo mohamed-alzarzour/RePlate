@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireAdmin, requireOperationalAdmin, canAdminAccessCity } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const modRequestActionSchema = z.object({
   action: z.enum(['CLAIM', 'APPROVE', 'REJECT', 'REQUEST_CHANGES']),
@@ -270,7 +271,13 @@ export async function PATCH(
         adminId: ctx.adminId,
         targetId: requestId,
         targetType: 'MOD_REQUEST',
-        details: { reason: note, type: modRequest.type, restaurantId: modRequest.restaurantId },
+        details: buildRichAuditDetails({
+          summary: `Rejected ${modRequest.type.replace(/_/g, ' ').toLowerCase()} request for "${modRequest.restaurant.name}" (${modRequest.restaurant.city})`,
+          entityName: modRequest.restaurant.name,
+          city: modRequest.restaurant.city,
+          reason: note,
+          metadata: { type: modRequest.type, restaurantId: modRequest.restaurantId },
+        }),
         ipAddress: clientIp,
       });
 
@@ -305,7 +312,13 @@ export async function PATCH(
         adminId: ctx.adminId,
         targetId: requestId,
         targetType: 'MOD_REQUEST',
-        details: { feedback: note, type: modRequest.type, restaurantId: modRequest.restaurantId },
+        details: buildRichAuditDetails({
+          summary: `Requested revisions on ${modRequest.type.replace(/_/g, ' ').toLowerCase()} for "${modRequest.restaurant.name}" (${modRequest.restaurant.city})`,
+          entityName: modRequest.restaurant.name,
+          city: modRequest.restaurant.city,
+          reason: note,
+          metadata: { type: modRequest.type, restaurantId: modRequest.restaurantId },
+        }),
         ipAddress: clientIp,
       });
 
@@ -404,12 +417,35 @@ export async function PATCH(
       });
     });
 
+    const origData =
+      modRequest.originalData &&
+      typeof modRequest.originalData === 'object' &&
+      !Array.isArray(modRequest.originalData)
+        ? (modRequest.originalData as Record<string, unknown>)
+        : {};
+    const modChanges = Object.keys(rawData)
+      .filter((k) => k !== 'operatingHours')
+      .slice(0, 12)
+      .map((field) => ({
+        field,
+        label: field.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()),
+        from: origData[field] ?? null,
+        to: rawData[field] ?? null,
+      }));
+
     await createAuditLog({
       action: 'MOD_REQUEST_APPROVED',
       adminId: ctx.adminId,
       targetId: requestId,
       targetType: 'MOD_REQUEST',
-      details: { type: modRequest.type, restaurantId: modRequest.restaurantId },
+      details: buildRichAuditDetails({
+        summary: `Approved ${modRequest.type.replace(/_/g, ' ').toLowerCase()} for "${modRequest.restaurant.name}" (${modRequest.restaurant.city}) — published changes live`,
+        entityName: modRequest.restaurant.name,
+        city: modRequest.restaurant.city,
+        reason: note || null,
+        changes: modChanges,
+        metadata: { type: modRequest.type, restaurantId: modRequest.restaurantId },
+      }),
       ipAddress: clientIp,
     });
 

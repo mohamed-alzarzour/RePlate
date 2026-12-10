@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails, computeFieldChanges } from '@/lib/audit-log-formatter';
 import {
   MAX_CITY_ADMIN_CITIES,
   getVisibleLogAdminIds,
@@ -312,23 +313,24 @@ export async function POST(request: NextRequest) {
     });
 
     await createAuditLog({
-      action: 'USER_ROLE_CHANGED',
+      action: 'ADMIN_CREATED',
       adminId: authResult.user.id,
       targetId: newAdmin.id,
       targetType: 'USER',
-      details: {
-        event: 'create_admin',
-        name: fullName,
-        surname: surname ?? null,
-        email,
-        phone: phone ?? null,
-        employeeNumber: employeeNumber ?? null,
-        department: department ?? null,
-        adminTier: effectiveTier,
-        adminScopeRegion: finalScopeRegion,
-        supervisorId: finalSupervisorId,
-        jurisdiction: finalJurisdictions,
-      },
+      details: buildRichAuditDetails({
+        summary: `Created ${effectiveTier === 'GLOBAL' ? 'Super Admin (Global)' : effectiveTier === 'REGION' ? `Regional Admin (${finalScopeRegion})` : `City Admin (${finalJurisdictions.join(', ')})`} account for ${fullName} (${email})`,
+        entityName: fullName,
+        city: finalJurisdictions[0] || finalScopeRegion || null,
+        metadata: {
+          email,
+          phone: phone ?? null,
+          employeeNumber: employeeNumber ?? null,
+          department: department ?? null,
+          adminTier: effectiveTier,
+          adminScopeRegion: finalScopeRegion,
+          jurisdiction: finalJurisdictions,
+        },
+      }),
       ipAddress: getClientIP(request),
     });
 
@@ -384,9 +386,15 @@ export async function PATCH(request: NextRequest) {
         role: true,
         name: true,
         surname: true,
+        email: true,
+        phone: true,
         employeeNumber: true,
+        department: true,
+        jobTitle: true,
+        isActive: true,
         adminTier: true,
         adminScopeRegion: true,
+        supervisorId: true,
         adminJurisdiction: true,
       },
     });
@@ -502,21 +510,62 @@ export async function PATCH(request: NextRequest) {
       select: ADMIN_PUBLIC_SELECT,
     });
 
-    await createAuditLog({
-      action: input.isActive === false ? 'USER_BANNED' : 'USER_ROLE_CHANGED',
-      adminId: authResult.user.id,
-      targetId: updated.id,
-      targetType: 'USER',
-      details: {
-        event: 'update_admin_profile',
+    const adminChanges = computeFieldChanges(
+      {
+        name: target.name,
+        phone: target.phone,
+        employeeNumber: target.employeeNumber,
+        department: target.department,
+        jobTitle: target.jobTitle,
+        adminTier: target.adminTier,
+        adminScopeRegion: target.adminScopeRegion,
+        adminJurisdiction: target.adminJurisdiction,
+        isActive: target.isActive,
+      },
+      {
         name: updated.name,
+        phone: updated.phone,
         employeeNumber: updated.employeeNumber,
+        department: updated.department,
+        jobTitle: updated.jobTitle,
         adminTier: updated.adminTier,
         adminScopeRegion: updated.adminScopeRegion,
-        supervisorId: updated.supervisorId,
         adminJurisdiction: updated.adminJurisdiction,
         isActive: updated.isActive,
       },
+      {
+        name: 'Full Name',
+        phone: 'Phone',
+        employeeNumber: 'Employee #',
+        department: 'Department',
+        jobTitle: 'Job Title',
+        adminTier: 'Admin Tier',
+        adminScopeRegion: 'Scope Region',
+        adminJurisdiction: 'Assigned Cities',
+        isActive: 'Account Active',
+      }
+    );
+
+    await createAuditLog({
+      action: input.isActive === false ? 'USER_BANNED' : 'ADMIN_UPDATED',
+      adminId: authResult.user.id,
+      targetId: updated.id,
+      targetType: 'USER',
+      details: buildRichAuditDetails({
+        summary:
+          input.isActive === false
+            ? `Deactivated administrator ${updated.name} (${updated.email})`
+            : `Updated administrator ${updated.name} (${adminChanges.length} field${adminChanges.length === 1 ? '' : 's'} changed)`,
+        entityName: updated.name,
+        city: updated.adminJurisdiction[0] || updated.adminScopeRegion || null,
+        changes: adminChanges,
+        metadata: {
+          email: updated.email,
+          employeeNumber: updated.employeeNumber,
+          adminTier: updated.adminTier,
+          adminScopeRegion: updated.adminScopeRegion,
+        },
+      }),
       ipAddress: getClientIP(request),
     });
 
@@ -558,7 +607,7 @@ export async function DELETE(request: NextRequest) {
 
     const target = await prisma.user.findUnique({
       where: { id: adminId },
-      select: { id: true, role: true },
+      select: { id: true, name: true, email: true, role: true, adminTier: true, adminScopeRegion: true },
     });
     if (!target || target.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Admin not found' }, { status: 404 });
@@ -577,11 +626,19 @@ export async function DELETE(request: NextRequest) {
     });
 
     await createAuditLog({
-      action: 'USER_ROLE_CHANGED',
+      action: 'ADMIN_REVOKED',
       adminId: authResult.user.id,
       targetId: adminId,
       targetType: 'USER',
-      details: { previousRole: 'ADMIN', newRole: 'CUSTOMER' },
+      details: buildRichAuditDetails({
+        summary: `Revoked administrator privileges for ${target.name} (${target.email}) and converted account to CUSTOMER`,
+        entityName: target.name,
+        city: target.adminScopeRegion || null,
+        changes: [
+          { field: 'role', label: 'Account Role', from: 'ADMIN', to: 'CUSTOMER' },
+        ],
+        metadata: { email: target.email, previousTier: target.adminTier },
+      }),
       ipAddress: getClientIP(request),
     });
 

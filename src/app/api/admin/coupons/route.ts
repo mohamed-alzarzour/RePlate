@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireAdmin, requireOperationalAdmin } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails, computeFieldChanges } from '@/lib/audit-log-formatter';
 
 const createCouponSchema = z.object({
   code: z
@@ -123,7 +124,17 @@ export async function POST(request: NextRequest) {
       adminId: authRes.ctx.adminId,
       targetId: coupon.id,
       targetType: 'COUPON',
-      details: { code: coupon.code, discountType: coupon.discountType, value: coupon.value },
+      details: buildRichAuditDetails({
+        summary: `Created discount coupon ${coupon.code} (${coupon.discountType === 'PERCENT' ? `${coupon.value}% off` : `₺${coupon.value} off`}, expires ${coupon.expirationDate.toISOString().slice(0, 10)})`,
+        entityName: coupon.code,
+        city: authRes.ctx.adminJurisdiction[0] || authRes.ctx.adminScopeRegion || null,
+        metadata: {
+          code: coupon.code,
+          discountType: coupon.discountType,
+          value: coupon.value,
+          minOrderAmount: coupon.minOrderAmount,
+        },
+      }),
       ipAddress: getClientIP(request),
     });
 
@@ -184,12 +195,42 @@ export async function PATCH(request: NextRequest) {
       },
     });
 
+    const couponChanges = computeFieldChanges(
+      {
+        discountType: existing.discountType,
+        value: existing.value,
+        isActive: existing.isActive,
+        minOrderAmount: existing.minOrderAmount,
+        usageLimit: existing.usageLimit,
+      },
+      {
+        discountType: updated.discountType,
+        value: updated.value,
+        isActive: updated.isActive,
+        minOrderAmount: updated.minOrderAmount,
+        usageLimit: updated.usageLimit,
+      },
+      {
+        discountType: 'Discount Type',
+        value: 'Discount Value',
+        isActive: 'Active Status',
+        minOrderAmount: 'Min Order (₺)',
+        usageLimit: 'Usage Limit',
+      }
+    );
+
     await createAuditLog({
       action: 'COUPON_UPDATED',
       adminId: authRes.ctx.adminId,
       targetId: updated.id,
       targetType: 'COUPON',
-      details: { code: updated.code, isActive: updated.isActive, value: updated.value },
+      details: buildRichAuditDetails({
+        summary: `Updated coupon ${updated.code} (${couponChanges.length} field${couponChanges.length === 1 ? '' : 's'} changed)`,
+        entityName: updated.code,
+        city: authRes.ctx.adminJurisdiction[0] || authRes.ctx.adminScopeRegion || null,
+        changes: couponChanges,
+        metadata: { code: updated.code, isActive: updated.isActive, value: updated.value },
+      }),
       ipAddress: getClientIP(request),
     });
 
@@ -226,7 +267,12 @@ export async function DELETE(request: NextRequest) {
       adminId: authRes.ctx.adminId,
       targetId: deleted.id,
       targetType: 'COUPON',
-      details: { code: deleted.code },
+      details: buildRichAuditDetails({
+        summary: `Deleted discount coupon ${deleted.code}`,
+        entityName: deleted.code,
+        city: authRes.ctx.adminJurisdiction[0] || authRes.ctx.adminScopeRegion || null,
+        metadata: { code: deleted.code },
+      }),
       ipAddress: getClientIP(request),
     });
 

@@ -11,6 +11,7 @@ import {
   type AdminHierarchyNode,
 } from '@/lib/admin-hierarchy';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const createInternalTicketSchema = z.object({
   targetAdminId: z.string().trim().min(1, 'Please select a specific administrator to contact'),
@@ -163,13 +164,17 @@ export async function POST(request: NextRequest) {
       adminId: ctx.adminId,
       targetId: ticket.id,
       targetType: 'TICKET',
-      details: {
-        event: 'admin_internal_support_created',
-        subject,
-        targetAdminId: targetNode.id,
-        targetAdminName: targetNode.name,
-        priority: priority ?? TicketPriority.MEDIUM,
-      },
+      details: buildRichAuditDetails({
+        summary: `Sent direct admin support ticket "${subject}" to ${targetNode.name} (${targetNode.adminTier === 'GLOBAL' ? 'Super Admin' : 'Regional Admin'})`,
+        entityName: subject,
+        city: senderRegion,
+        metadata: {
+          channel: 'ADMIN_INTERNAL',
+          targetAdminId: targetNode.id,
+          targetAdminName: targetNode.name,
+          priority: priority ?? TicketPriority.MEDIUM,
+        },
+      }),
       ipAddress: getClientIP(request),
     });
 

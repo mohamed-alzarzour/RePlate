@@ -9,6 +9,7 @@ import {
   isUserInAdminScope,
 } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 export async function GET(
   _request: NextRequest,
@@ -168,7 +169,7 @@ export async function PATCH(
 
     const target = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, role: true, isActive: true, email: true },
+      select: { id: true, name: true, role: true, isActive: true, email: true },
     });
 
     if (!target) {
@@ -213,7 +214,18 @@ export async function PATCH(
         adminId: ctx.adminId,
         targetId: userId,
         targetType: 'USER',
-        details: { email: target.email, reason: parsed.data.reason ?? null },
+        details: buildRichAuditDetails({
+          summary: parsed.data.isActive
+            ? `Reinstated user account ${target.name || target.email} (${target.email})`
+            : `Banned user account ${target.name || target.email} (${target.email})${parsed.data.reason ? ` — ${parsed.data.reason}` : ''}`,
+          entityName: target.name || target.email,
+          city: ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null,
+          reason: parsed.data.reason ?? null,
+          changes: [
+            { field: 'isActive', label: 'Account Active', from: target.isActive, to: parsed.data.isActive },
+          ],
+          metadata: { email: target.email },
+        }),
         ipAddress: clientIp,
       });
     }
@@ -224,7 +236,16 @@ export async function PATCH(
         adminId: ctx.adminId,
         targetId: userId,
         targetType: 'USER',
-        details: { email: target.email, from: target.role, to: parsed.data.role },
+        details: buildRichAuditDetails({
+          summary: `Changed role of ${target.name || target.email} (${target.email}) from ${target.role} to ${parsed.data.role}`,
+          entityName: target.name || target.email,
+          city: ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null,
+          reason: parsed.data.reason ?? null,
+          changes: [
+            { field: 'role', label: 'Account Role', from: target.role, to: parsed.data.role },
+          ],
+          metadata: { email: target.email, from: target.role, to: parsed.data.role },
+        }),
         ipAddress: clientIp,
       });
     }

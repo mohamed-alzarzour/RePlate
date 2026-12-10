@@ -10,6 +10,7 @@ import {
   GLOBAL_READ_ONLY_ERROR,
 } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const postMessageSchema = z.object({
   content: z.string().trim().min(1, 'Message content is required').max(2000),
@@ -263,6 +264,26 @@ export async function POST(
       return created;
     });
 
+    if (isAdmin && actingAdminId) {
+      const excerpt =
+        parsed.data.content.length > 140
+          ? `${parsed.data.content.slice(0, 140)}…`
+          : parsed.data.content;
+      await createAuditLog({
+        action: 'TICKET_MESSAGE_SENT',
+        adminId: actingAdminId,
+        targetId: id,
+        targetType: 'TICKET',
+        details: buildRichAuditDetails({
+          summary: `Replied to ${ticket.channel === 'ADMIN_INTERNAL' ? 'direct admin ticket' : 'customer support ticket'} "${ticket.subject}": "${excerpt}"`,
+          entityName: ticket.subject,
+          city: ticket.region ?? null,
+          metadata: { channel: ticket.channel, newStatus: nextStatus },
+        }),
+        ipAddress: getClientIP(request),
+      });
+    }
+
     return NextResponse.json({ success: true, message });
   } catch (error) {
     console.error('[SupportDetail POST] Error:', error instanceof Error ? error.message : 'Unknown');
@@ -300,6 +321,8 @@ export async function PATCH(
         targetAdminId: true,
         region: true,
         subject: true,
+        status: true,
+        priority: true,
       },
     });
     if (!existing) {
@@ -342,24 +365,37 @@ export async function PATCH(
       data: updateData,
     });
 
-    if (status) {
+    if (status || priority) {
       const auditAction =
         status === 'RESOLVED'
           ? 'TICKET_RESOLVED'
           : status === 'CLOSED'
             ? 'TICKET_CLOSED'
             : 'TICKET_ASSIGNED';
+      const ticketChanges = [
+        ...(status && status !== existing.status
+          ? [{ field: 'status', label: 'Ticket Status', from: existing.status, to: status }]
+          : []),
+        ...(priority && priority !== existing.priority
+          ? [{ field: 'priority', label: 'Priority', from: existing.priority, to: priority }]
+          : []),
+      ];
       await createAuditLog({
         action: auditAction,
         adminId: ctx.adminId,
         targetId: id,
         targetType: 'TICKET',
-        details: {
-          channel: existing.channel,
-          newStatus: status,
-          priority: priority ?? ticket.priority,
-          subject: ticket.subject,
-        },
+        details: buildRichAuditDetails({
+          summary: `Updated ${existing.channel === 'ADMIN_INTERNAL' ? 'admin' : 'customer'} ticket "${ticket.subject}"${status ? ` status to ${status}` : ''}${priority ? ` (priority ${priority})` : ''}`,
+          entityName: ticket.subject,
+          city: existing.region ?? null,
+          changes: ticketChanges,
+          metadata: {
+            channel: existing.channel,
+            newStatus: status ?? ticket.status,
+            priority: priority ?? ticket.priority,
+          },
+        }),
         ipAddress: getClientIP(request),
       });
     }
