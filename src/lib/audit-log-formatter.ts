@@ -48,6 +48,7 @@ const ACTION_HEADLINES: Record<string, string> = {
   USER_REINSTATED: 'User Account Reinstated',
   ORDER_REFUNDED: 'Order Refunded',
   ORDER_CANCELLED: 'Order Cancelled by Admin',
+  ORDER_REACTIVATED: 'Cancelled Order Reactivated by Admin',
   ORDER_EDITED: 'Order Updated by Admin',
   ORDER_STATUS_CHANGED: 'Order Status Updated',
   RESTAURANT_APPROVED: 'Restaurant Approved & Published',
@@ -76,6 +77,9 @@ const ACTION_HEADLINES: Record<string, string> = {
   COURIER_APPLICATION_APPROVED: 'Courier Application Approved',
   COURIER_APPLICATION_REJECTED: 'Courier Application Rejected',
   COURIER_APPLICATION_INFO_REQUESTED: 'More Info Requested from Courier Applicant',
+  COURIER_SUSPENDED: 'Courier Account Suspended',
+  COURIER_REINSTATED: 'Courier Account Reinstated',
+  DELIVERY_PRICING_UPDATED: 'Regional Delivery Pricing Updated',
   SETTINGS_CHANGED: 'Platform Settings Changed',
 };
 

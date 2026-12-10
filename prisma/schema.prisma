@@ -69,6 +69,7 @@ model User {
   courierApplications         CourierApplication[]        @relation("CourierApplications")
   reviewedCourierApplications CourierApplication[]        @relation("ReviewedCourierApplications")
   courierApplicationMessages  CourierApplicationMessage[] @relation("CourierApplicationMessages")
+  deliveryPricingUpdates      DeliveryPricingRule[]       @relation("DeliveryPricingUpdates")
 
 
 
@@ -121,6 +122,7 @@ enum CourierApplicationStatus {
   MORE_INFO_REQUESTED
   APPROVED
   REJECTED
+  SUSPENDED
 }
 
 model CourierApplication {
@@ -223,9 +225,11 @@ model Restaurant {
   // Status
   isActive            Boolean  @default(true)
   isVerified          Boolean  @default(false)
-  isApproved          Boolean  @default(false)  // Admin approval required to be public
-  acceptsRescue       Boolean  @default(true)   // Participates in Nightly Rescue
-  isRescueActive      Boolean  @default(false)  // Is rescue mode currently active
+  isApproved          Boolean   @default(false)  // Admin approval required to be public
+  acceptsRescue       Boolean   @default(true)   // Participates in Nightly Rescue
+  isRescueActive      Boolean   @default(false)  // Is rescue mode currently active
+  closedEarlyUntil    DateTime?                  // When in future, store closed early until next scheduled opening
+  closedEarlyReason   String?                    // Optional owner-entered early closure reason
   
   // Settings
   minimumOrderAmount  Float    @default(0)
@@ -1181,4 +1185,31 @@ model OrderGroup {
   
   @@index([customerId])
   @@map("order_groups")
+}
+
+// =============================================================================
+// REGIONAL DISTANCE-BASED DELIVERY PRICING RULES
+// =============================================================================
+
+model DeliveryPricingRule {
+  id               String   @id @default(cuid())
+  region           String   // e.g., "Turkey", "Europe", "Tunisia"
+  city             String   @default("") // "" = region default; non-empty = specific city override
+  currencyCode     String   @default("TRY")
+  currencySymbol   String   @default("₺")
+  tiers            Json     // Array<{ maxKm: number; fee: number; label: string }>
+  maxDistanceKm    Float    @default(20)
+  outOfRangePolicy String   @default("SURCHARGE") // "SURCHARGE" | "BLOCK"
+  overflowFee      Float    @default(80)
+  isActive         Boolean  @default(true)
+  updatedByAdminId String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  updatedByAdmin User? @relation("DeliveryPricingUpdates", fields: [updatedByAdminId], references: [id], onDelete: SetNull)
+
+  @@unique([region, city])
+  @@index([region])
+  @@index([city])
+  @@map("delivery_pricing_rules")
 }
