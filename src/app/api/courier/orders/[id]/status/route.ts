@@ -1,14 +1,19 @@
-// API Route: PATCH /api/courier/orders/[id]/status - Courier pre-pickup release, delivery progression & post-pickup not-delivered reporting
+// API Route: PATCH /api/courier/orders/[id]/status - Courier pre-pickup release, PIN-verified rescue delivery & post-pickup dispute reporting
 import { NextRequest, NextResponse } from 'next/server';
 import { OrderStatus } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { emitOrderEvent, isValidOrderTransition } from '@/lib/services/order-status';
+import { recomputeOrderGroupStatus } from '@/lib/services/order-cancellation';
+import { normalizePickupCode } from '@/lib/rescue-utils';
+import { areCitiesMatching } from '@/lib/city-match';
+import { getEffectiveAdminCities, resolveAdminTier } from '@/lib/admin-hierarchy';
 
 const courierStatusSchema = z.object({
   status: z.enum(['RELEASE', 'PICKED_UP', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED']),
   note: z.string().trim().max(300).optional(),
+  handoffPin: z.string().trim().max(16).optional(),
 });
 
 const PRE_PICKUP_STATUSES = new Set<OrderStatus>([
@@ -47,6 +52,7 @@ export async function PATCH(
 
     const actionStatus = parsed.data.status;
     const note = parsed.data.note?.trim() || '';
+    const rawHandoffPin = parsed.data.handoffPin?.trim() || '';
 
     if (actionStatus === 'RELEASE' && note.length < 3) {
       return NextResponse.json(
@@ -99,6 +105,7 @@ export async function PATCH(
           where: { id: orderId },
           data: {
             courierId: null,
+            courierAssignedAt: null,
             statusHistory: {
               create: {
                 status: order.status,
@@ -175,6 +182,86 @@ export async function PATCH(
       );
     }
 
+    // PIN-Verified Nightly Rescue Delivery Gate:
+    // Couriers MUST enter the customer's 6-digit handoff PIN to complete a Nightly Rescue delivery (zero courier self-bypass).
+    let verifiedRescuePin: string | null = null;
+    if (nextStatus === 'DELIVERED' && order.isRescueOrder && session.user.role !== 'ADMIN') {
+      if (!rawHandoffPin) {
+        return NextResponse.json(
+          {
+            error:
+              'Customer 6-digit Rescue PIN is required to complete delivery of a Nightly Rescue order. Ask the customer for their PIN or contact City Admin support if their phone is unavailable.',
+          },
+          { status: 400 }
+        );
+      }
+      const normalizedSubmitted = normalizePickupCode(rawHandoffPin);
+      if (!normalizedSubmitted) {
+        return NextResponse.json(
+          { error: 'Invalid Rescue PIN format. Expected 6 digits (e.g. RP-482910 or 482910).' },
+          { status: 400 }
+        );
+      }
+
+      let expectedRaw = order.handoffPin || null;
+      if (!expectedRaw) {
+        const claimDelegate = prisma.nightlyRescueClaim as
+          | { findFirst?: typeof prisma.nightlyRescueClaim.findFirst }
+          | undefined;
+        if (claimDelegate?.findFirst) {
+          const fallbackClaim = await claimDelegate.findFirst({
+            where: { orderId: order.id, pickupCode: { not: null } },
+            select: { pickupCode: true },
+          });
+          expectedRaw = fallbackClaim?.pickupCode ?? null;
+        }
+      }
+
+      const normalizedExpected = expectedRaw ? normalizePickupCode(expectedRaw) : null;
+      if (!normalizedExpected || normalizedSubmitted !== normalizedExpected) {
+        return NextResponse.json(
+          {
+            error:
+              'Incorrect Customer Rescue PIN. Please double-check the 6-digit PIN with the customer.',
+          },
+          { status: 400 }
+        );
+      }
+      verifiedRescuePin = normalizedSubmitted;
+    }
+
+    // Lookup local City/Regional Admins to notify on post-pickup delivery dispute (best-effort)
+    let disputeAdminIds: string[] = [];
+    if (nextStatus === 'CANCELLED') {
+      const userFindMany = (prisma.user as { findMany?: typeof prisma.user.findMany } | undefined)
+        ?.findMany;
+      if (userFindMany) {
+        const allAdmins = await userFindMany({
+          where: { role: 'ADMIN', isActive: true },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            adminTier: true,
+            adminScopeRegion: true,
+            supervisorId: true,
+            adminJurisdiction: true,
+            isActive: true,
+          },
+        });
+        if (Array.isArray(allAdmins)) {
+          disputeAdminIds = allAdmins
+            .filter((adm) => {
+              const tier = resolveAdminTier(adm);
+              if (tier === 'GLOBAL') return false;
+              const cities = getEffectiveAdminCities(adm, allAdmins, 'region');
+              return cities.some((c) => areCitiesMatching(c, order.restaurant.city));
+            })
+            .map((a) => a.id);
+        }
+      }
+    }
+
     const updatedOrder = await prisma.$transaction(async (tx) => {
       const updated = await tx.order.update({
         where: { id: orderId },
@@ -189,25 +276,49 @@ export async function PATCH(
             cancelledAt: now,
             cancelledBy: session.user.id,
             cancellationReason: note,
+            disputeStatus: 'PENDING_REVIEW',
           }),
           statusHistory: {
             create: {
               status: nextStatus,
-              note:
-                note ||
-                `Courier marked order ${nextStatus.replace(/_/g, ' ').toLowerCase()}`,
+              note: verifiedRescuePin
+                ? `Nightly Rescue delivery verified via customer PIN ${verifiedRescuePin}`
+                : note ||
+                  `Courier marked order ${nextStatus.replace(/_/g, ' ').toLowerCase()}`,
               changedBy: session.user.id,
             },
           },
         },
       });
 
+      // Mark rescue claims PICKED_UP on PIN-verified delivery, or CANCELLED on failed delivery
+      const claimDelegate = tx.nightlyRescueClaim as
+        | { updateMany?: typeof tx.nightlyRescueClaim.updateMany }
+        | undefined;
+      if (order.isRescueOrder && claimDelegate?.updateMany) {
+        if (nextStatus === 'DELIVERED') {
+          await claimDelegate.updateMany({
+            where: { orderId: order.id, status: { in: ['PENDING', 'CONFIRMED'] } },
+            data: { status: 'PICKED_UP', pickedUpAt: now },
+          });
+        } else if (nextStatus === 'CANCELLED') {
+          await claimDelegate.updateMany({
+            where: { orderId: order.id, status: { in: ['PENDING', 'CONFIRMED'] } },
+            data: {
+              status: 'CANCELLED',
+              cancelledAt: now,
+              cancellationReason: note || 'Courier could not complete delivery',
+            },
+          });
+        }
+      }
+
+      // Increment totalDeliveries WITHOUT overwriting courierProfile.city!
       if (nextStatus === 'DELIVERED') {
         await tx.courierProfile.upsert({
           where: { userId: session.user.id },
           update: {
             totalDeliveries: { increment: 1 },
-            ...(order.restaurant.city ? { city: order.restaurant.city } : {}),
           },
           create: {
             userId: session.user.id,
@@ -221,8 +332,10 @@ export async function PATCH(
       const notifMessages: Record<'PICKED_UP' | 'ON_THE_WAY' | 'DELIVERED' | 'CANCELLED', string> = {
         PICKED_UP: `Your courier picked up your order from ${order.restaurant.name}.`,
         ON_THE_WAY: `Your order from ${order.restaurant.name} is on the way! Watch live on the map.`,
-        DELIVERED: `Your order from ${order.restaurant.name} has been delivered. Enjoy your meal!`,
-        CANCELLED: `Delivery could not be completed for order ${order.orderNumber}: ${note}`,
+        DELIVERED: verifiedRescuePin
+          ? `Your Nightly Rescue order from ${order.restaurant.name} has been delivered and PIN-verified. Enjoy your meal!`
+          : `Your order from ${order.restaurant.name} has been delivered. Enjoy your meal!`,
+        CANCELLED: `Delivery could not be completed for order ${order.orderNumber}: ${note}. Local City Admin support has been alerted to review and assist you.`,
       };
 
       await tx.notification.create({
@@ -231,7 +344,7 @@ export async function PATCH(
           type: 'ORDER_UPDATE',
           title:
             nextStatus === 'CANCELLED'
-              ? `Order ${order.orderNumber} — Not Delivered`
+              ? `Order ${order.orderNumber} — Not Delivered (Under Review)`
               : `Order ${order.orderNumber} — ${nextStatus.replace(/_/g, ' ')}`,
           message: notifMessages[actionStatus],
           region: order.restaurant.city,
@@ -252,6 +365,22 @@ export async function PATCH(
         });
       }
 
+      // Notify area City/Regional Admins immediately so post-pickup failed deliveries enter dispute review
+      for (const adminId of disputeAdminIds) {
+        await tx.notification.create({
+          data: {
+            userId: adminId,
+            type: 'SYSTEM',
+            title: `Delivery Dispute Review Needed — #${order.orderNumber}`,
+            message: `Courier reported post-pickup delivery failure for #${order.orderNumber} (${order.restaurant.name}, ${order.restaurant.city}): ${note}`,
+            region: order.restaurant.city,
+            data: { orderId: order.id, disputeStatus: 'PENDING_REVIEW', url: '/admin/orders' },
+          },
+        });
+      }
+
+      await recomputeOrderGroupStatus(tx, order.orderGroupId);
+
       return updated;
     });
 
@@ -260,7 +389,9 @@ export async function PATCH(
       orderId: updatedOrder.id,
       restaurantId: order.restaurant.id,
       status: nextStatus,
-      note: note || undefined,
+      note: verifiedRescuePin
+        ? `PIN-verified rescue delivery (${verifiedRescuePin})`
+        : note || undefined,
       timestamp: now.toISOString(),
     });
 

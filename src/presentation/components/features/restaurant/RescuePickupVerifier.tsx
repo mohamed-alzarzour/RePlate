@@ -1,15 +1,19 @@
-// Partner Nightly Rescue Pickup PIN Verifier Component
+// Partner Nightly Rescue Pickup PIN Verifier Component (with Audited Manual Counter Override)
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { QrCode, CheckCircle2, AlertCircle, Loader2, Leaf, Clock } from 'lucide-react';
+import { QrCode, CheckCircle2, AlertCircle, Loader2, Leaf, Clock, ShieldCheck } from 'lucide-react';
+import { formatMoney } from '@/lib/currency';
 
 interface RescueClaimSummary {
   id: string;
-  pickupCode: string;
+  pinMasked?: string;
   status: string;
   quantity: number;
   totalPrice: number;
+  currency?: string;
+  deliveryType?: 'DELIVERY' | 'PICKUP';
+  orderNumber?: string | null;
   itemName: string;
   customerName: string;
   customerPhone: string | null;
@@ -25,6 +29,10 @@ interface RescuePickupVerifierProps {
 export function RescuePickupVerifier({ restaurantId }: RescuePickupVerifierProps) {
   const [pinInput, setPinInput] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
+  const [showManualOverride, setShowManualOverride] = useState(false);
+  const [overrideOrderNumber, setOverrideOrderNumber] = useState('');
+  const [overridePhoneLast4, setOverridePhoneLast4] = useState('');
+  const [overrideReason, setOverrideReason] = useState('Customer phone battery died at counter');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
@@ -82,7 +90,10 @@ export function RescuePickupVerifier({ restaurantId }: RescuePickupVerifierProps
       const res = await fetch('/api/restaurant/rescue/verify-pickup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pickupCode: pinInput.trim() }),
+        body: JSON.stringify({
+          pickupCode: pinInput.trim(),
+          ...(restaurantId ? { restaurantId } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -103,7 +114,41 @@ export function RescuePickupVerifier({ restaurantId }: RescuePickupVerifierProps
     }
   };
 
-  const pendingClaims = claims.filter((c) => c.status === 'CONFIRMED' || c.status === 'PENDING');
+  const handleManualOverride = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsVerifying(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/restaurant/rescue/verify-pickup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(restaurantId ? { restaurantId } : {}),
+          manualOverride: {
+            orderNumber: overrideOrderNumber.trim(),
+            phoneLast4: overridePhoneLast4.trim(),
+            reason: overrideReason.trim(),
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: 'error', message: data.error || 'Manual override failed.' });
+        return;
+      }
+      setFeedback({ type: 'success', message: data.message });
+      setOverrideOrderNumber('');
+      setOverridePhoneLast4('');
+      setShowManualOverride(false);
+      await loadClaims();
+    } catch {
+      setFeedback({ type: 'error', message: 'Network error while completing manual override.' });
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
+  const pendingClaims = claims.filter((c) => c.status === 'CONFIRMED');
   const pickedUpCount = claims.filter((c) => c.status === 'PICKED_UP').length;
 
   return (
@@ -124,6 +169,16 @@ export function RescuePickupVerifier({ restaurantId }: RescuePickupVerifierProps
               Enter the customer&apos;s 6-digit PIN (e.g. <code className="font-mono">RP-482910</code> or{' '}
               <code className="font-mono">482910</code>) to hand off their rescued meal.
             </p>
+            <button
+              type="button"
+              onClick={() => setShowManualOverride((v) => !v)}
+              className="mt-1 text-[11px] font-semibold text-orange-700 hover:text-orange-900 underline inline-flex items-center gap-1"
+            >
+              <ShieldCheck className="w-3 h-3" />
+              {showManualOverride
+                ? 'Hide manual counter override'
+                : 'Customer phone dead? Manual counter override'}
+            </button>
           </div>
         </div>
 
@@ -150,6 +205,58 @@ export function RescuePickupVerifier({ restaurantId }: RescuePickupVerifierProps
           </button>
         </form>
       </div>
+
+      {showManualOverride && (
+        <form
+          onSubmit={handleManualOverride}
+          className="mt-4 p-4 bg-white/90 border border-orange-200 rounded-xl grid sm:grid-cols-4 gap-2.5 items-end"
+        >
+          <div>
+            <label className="block text-[11px] font-bold text-gray-700 mb-1">Order Number</label>
+            <input
+              type="text"
+              required
+              value={overrideOrderNumber}
+              onChange={(e) => setOverrideOrderNumber(e.target.value)}
+              placeholder="RP-..."
+              className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-bold text-gray-700 mb-1">
+              Customer Phone Last 4
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={4}
+              pattern="\d{4}"
+              value={overridePhoneLast4}
+              onChange={(e) => setOverridePhoneLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="1234"
+              className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-bold text-gray-700 mb-1">Override Reason</label>
+            <input
+              type="text"
+              required
+              minLength={5}
+              value={overrideReason}
+              onChange={(e) => setOverrideReason(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-200 rounded-lg text-xs"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={isVerifying}
+            className="px-4 py-2 bg-gray-900 text-white rounded-lg text-xs font-bold hover:bg-gray-800 disabled:opacity-50"
+          >
+            Confirm Manual Handoff
+          </button>
+        </form>
+      )}
 
       {feedback && (
         <div
@@ -184,11 +291,14 @@ export function RescuePickupVerifier({ restaurantId }: RescuePickupVerifierProps
                   <p className="font-bold text-gray-900 truncate">
                     {claim.quantity}x {claim.itemName}
                   </p>
-                  <p className="text-gray-500 truncate">{claim.customerName}</p>
+                  <p className="text-gray-500 truncate">
+                    {claim.customerName}
+                    {claim.orderNumber ? ` · #${claim.orderNumber.slice(0, 10)}` : ''}
+                  </p>
                 </div>
                 <span className="inline-flex items-center gap-1 px-2 py-1 bg-green-50 text-green-700 font-semibold rounded-lg flex-shrink-0">
                   <Leaf className="w-3 h-3" />
-                  ₺{claim.totalPrice.toFixed(0)}
+                  {formatMoney(claim.totalPrice, claim.currency || 'TRY')}
                 </span>
               </div>
             ))}

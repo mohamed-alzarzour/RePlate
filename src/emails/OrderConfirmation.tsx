@@ -35,6 +35,7 @@ interface OrderConfirmationEmailProps {
   discount?: number;
   total: number;
   currency?: string;
+  handoffPin?: string | null;
   deliveryAddress: string;
   estimatedDelivery: string;
   trackingUrl?: string;
@@ -53,6 +54,7 @@ export function OrderConfirmationEmail({
   discount = 0,
   total = 0,
   currency = 'TRY',
+  handoffPin = null,
   deliveryAddress = '',
   estimatedDelivery = '30-45 min',
   trackingUrl,
@@ -190,6 +192,47 @@ export function OrderConfirmationEmail({
             <Text style={labelText}>Delivery / Pickup Details</Text>
             <Text style={addressText}>{deliveryAddress}</Text>
           </Section>
+
+          {handoffPin && (
+            <Section
+              style={{
+                backgroundColor: '#ecfdf5',
+                border: '1px solid #a7f3d0',
+                borderRadius: '12px',
+                padding: '16px',
+                margin: '16px 24px',
+                textAlign: 'center' as const,
+              }}
+            >
+              <Text
+                style={{
+                  color: '#065f46',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                  margin: '0 0 4px',
+                  textTransform: 'uppercase' as const,
+                }}
+              >
+                Your Nightly Rescue Handoff PIN
+              </Text>
+              <Text
+                style={{
+                  color: '#047857',
+                  fontSize: '24px',
+                  fontWeight: 'bold',
+                  letterSpacing: '3px',
+                  margin: '4px 0',
+                  fontFamily: 'monospace',
+                }}
+              >
+                {handoffPin}
+              </Text>
+              <Text style={{ color: '#065f46', fontSize: '12px', margin: '4px 0 0' }}>
+                Share this 6-digit PIN with your courier at the door or restaurant staff at pickup
+                to confirm meal handoff.
+              </Text>
+            </Section>
+          )}
 
           {trackingUrl && (
             <Section style={buttonSection}>

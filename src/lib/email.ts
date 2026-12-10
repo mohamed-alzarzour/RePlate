@@ -94,6 +94,7 @@ export async function sendOrderConfirmationEmail(
     discount?: number;
     total: number;
     currency?: string;
+    handoffPin?: string | null;
     deliveryAddress: string;
     estimatedDelivery?: string;
   }

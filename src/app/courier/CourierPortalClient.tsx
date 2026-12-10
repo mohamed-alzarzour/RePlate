@@ -2,6 +2,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import Link from 'next/link';
 import { motion } from 'framer-motion';
 import {
   Bike,
@@ -24,15 +25,21 @@ import {
   ChevronDown,
   X,
   Undo2,
+  Leaf,
+  KeyRound,
+  LifeBuoy,
 } from 'lucide-react';
+import { formatMoney } from '@/lib/currency';
 
 interface CourierOrder {
   id: string;
   orderNumber: string;
   status: string;
   total: number;
+  currency?: string;
   tip: number;
   deliveryFee: number;
+  isRescueOrder?: boolean;
   paymentMethod: string;
   paymentStatus: string;
   deliveryAddress: string | null;
@@ -162,11 +169,15 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
 
-  // Pre-pickup release modal & post-pickup not-delivered reason modal
+  // Pre-pickup release modal, post-pickup not-delivered modal & Rescue PIN modal
   const [releaseModalOrder, setReleaseModalOrder] = useState<CourierOrder | null>(null);
   const [releaseReason, setReleaseReason] = useState('');
   const [failModalOrder, setFailModalOrder] = useState<CourierOrder | null>(null);
   const [failReason, setFailReason] = useState('');
+  const [rescuePinModalOrder, setRescuePinModalOrder] = useState<CourierOrder | null>(null);
+  const [rescuePinInput, setRescuePinInput] = useState('');
+  const [rescuePinError, setRescuePinError] = useState<string | null>(null);
+  const cityInitializedRef = useRef(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
@@ -187,7 +198,10 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
       const data = await res.json();
       if (data.success) {
         setProfile(data.profile);
-        if (data.profile?.city) setCityDraft(data.profile.city);
+        if (!cityInitializedRef.current && data.profile?.city) {
+          setCityDraft(data.profile.city);
+          cityInitializedRef.current = true;
+        }
         setActiveOrders(data.activeOrders || []);
         setAvailableOrders(data.availableOrders || []);
         setCompletedToday(data.completedToday || 0);
@@ -241,7 +255,10 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
         if (!active) return;
         if (availData?.success) {
           setProfile(availData.profile);
-          if (availData.profile?.city) setCityDraft(availData.profile.city);
+          if (!cityInitializedRef.current && availData.profile?.city) {
+            setCityDraft(availData.profile.city);
+            cityInitializedRef.current = true;
+          }
           setActiveOrders(availData.activeOrders || []);
           setAvailableOrders(availData.availableOrders || []);
           setCompletedToday(availData.completedToday || 0);
@@ -387,19 +404,29 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
   const handleAdvanceStatus = async (
     orderId: string,
     nextStatus: 'RELEASE' | 'PICKED_UP' | 'ON_THE_WAY' | 'DELIVERED' | 'CANCELLED',
-    note?: string
+    note?: string,
+    handoffPin?: string
   ) => {
     setBusyOrderId(orderId);
     setFeedback(null);
+    setRescuePinError(null);
     try {
       const res = await fetch(`/api/courier/orders/${encodeURIComponent(orderId)}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: nextStatus, note }),
+        body: JSON.stringify({
+          status: nextStatus,
+          ...(note ? { note } : {}),
+          ...(handoffPin ? { handoffPin } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setFeedback({ type: 'error', text: data.error || 'Failed to update status.' });
+        if (handoffPin !== undefined && rescuePinModalOrder?.id === orderId) {
+          setRescuePinError(data.error || 'Incorrect Rescue PIN.');
+        } else {
+          setFeedback({ type: 'error', text: data.error || 'Failed to update status.' });
+        }
       } else {
         setFeedback({
           type: 'success',
@@ -409,13 +436,16 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
               : nextStatus === 'DELIVERED'
                 ? 'Delivery completed! Recorded in your Delivery History.'
                 : nextStatus === 'CANCELLED'
-                  ? 'Order marked as Not Delivered and logged in Delivery History.'
+                  ? 'Order marked as Not Delivered and logged in Delivery History for City Admin review.'
                   : `Status updated to ${nextStatus.replace(/_/g, ' ').toLowerCase()}.`,
         });
         setReleaseModalOrder(null);
         setReleaseReason('');
         setFailModalOrder(null);
         setFailReason('');
+        setRescuePinModalOrder(null);
+        setRescuePinInput('');
+        setRescuePinError(null);
       }
       await Promise.all([fetchOrders(true), fetchHistory(historyFilter)]);
     } finally {
@@ -664,17 +694,22 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
                         className="bg-white rounded-2xl shadow-sm border-2 border-blue-200 p-5 space-y-4"
                       >
                         <div className="flex items-start justify-between gap-3">
-                          <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full">
                               #{order.orderNumber}
                             </span>
-                            <span className="ml-2 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
+                            <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
                               {order.status.replace(/_/g, ' ')}
                             </span>
+                            {order.isRescueOrder && (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
+                                <Leaf className="w-3 h-3" /> Rescue · PIN Required
+                              </span>
+                            )}
                           </div>
                           <div className="text-right">
                             <p className="text-lg font-extrabold text-gray-900">
-                              ₺{order.total.toFixed(2)}
+                              {formatMoney(order.total, order.currency || 'TRY')}
                             </p>
                             {order.paymentMethod === 'CASH' && order.paymentStatus !== 'COMPLETED' && (
                               <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
@@ -804,15 +839,25 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => handleAdvanceStatus(order.id, 'DELIVERED')}
+                                onClick={() => {
+                                  if (order.isRescueOrder) {
+                                    setRescuePinModalOrder(order);
+                                    setRescuePinInput('');
+                                    setRescuePinError(null);
+                                  } else {
+                                    void handleAdvanceStatus(order.id, 'DELIVERED');
+                                  }
+                                }}
                                 className="flex-1 py-3 bg-green-600 text-white rounded-xl font-bold text-sm hover:bg-green-700 disabled:opacity-50 flex items-center justify-center gap-2"
                               >
                                 {isBusy ? (
                                   <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : order.isRescueOrder ? (
+                                  <KeyRound className="w-4 h-4" />
                                 ) : (
                                   <CheckCircle2 className="w-4 h-4" />
                                 )}
-                                Mark Delivered
+                                {order.isRescueOrder ? 'Verify PIN & Deliver' : 'Mark Delivered'}
                               </button>
                               <button
                                 type="button"
@@ -826,6 +871,14 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
                                 <XCircle className="w-4 h-4" />
                                 Not Delivered
                               </button>
+                              <Link
+                                href={`/profile/support?orderId=${encodeURIComponent(order.id)}`}
+                                className="px-3 py-3 bg-gray-100 text-gray-700 border border-gray-200 rounded-xl font-semibold text-xs hover:bg-gray-200 inline-flex items-center gap-1"
+                                title="Contact City Admin Support"
+                              >
+                                <LifeBuoy className="w-4 h-4" />
+                                Help
+                              </Link>
                             </>
                           )}
                         </div>
@@ -1291,6 +1344,99 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
                 Confirm Not Delivered
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Enter Customer Rescue PIN Modal (Required for Nightly Rescue Delivery Handoff) */}
+      {rescuePinModalOrder && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-emerald-100 text-emerald-700 rounded-xl">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-gray-900">Enter Customer Rescue PIN</h3>
+                  <p className="text-xs text-gray-500">Order #{rescuePinModalOrder.orderNumber}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRescuePinModalOrder(null)}
+                className="p-1 hover:bg-gray-100 rounded-lg"
+                aria-label="Close PIN modal"
+              >
+                <X className="w-5 h-5 text-gray-400" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!rescuePinInput.trim()) return;
+                void handleAdvanceStatus(
+                  rescuePinModalOrder.id,
+                  'DELIVERED',
+                  undefined,
+                  rescuePinInput.trim()
+                );
+              }}
+            >
+              <div className="p-5 space-y-4">
+                <p className="text-xs text-gray-600">
+                  Ask <strong>{rescuePinModalOrder.customerName || 'the customer'}</strong> for
+                  their 6-digit Nightly Rescue handoff PIN (e.g.{' '}
+                  <code className="font-mono font-semibold">RP-482910</code> or{' '}
+                  <code className="font-mono font-semibold">482910</code>). Delivery cannot be
+                  completed without it.
+                </p>
+                <input
+                  type="text"
+                  autoFocus
+                  required
+                  maxLength={12}
+                  value={rescuePinInput}
+                  onChange={(e) => setRescuePinInput(e.target.value.toUpperCase())}
+                  placeholder="RP-482910"
+                  className="w-full px-4 py-3 text-center text-xl font-mono font-extrabold tracking-widest border-2 border-emerald-200 rounded-xl focus:border-emerald-500 focus:outline-none"
+                />
+                {rescuePinError && (
+                  <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{rescuePinError}</span>
+                  </div>
+                )}
+                <div className="p-3 bg-gray-50 border border-gray-200 rounded-xl flex items-center justify-between gap-2 text-xs text-gray-600">
+                  <span>Customer&apos;s phone died or PIN unavailable?</span>
+                  <Link
+                    href={`/profile/support?orderId=${encodeURIComponent(rescuePinModalOrder.id)}`}
+                    className="font-bold text-blue-600 hover:underline whitespace-nowrap"
+                  >
+                    Contact City Admin
+                  </Link>
+                </div>
+              </div>
+              <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRescuePinModalOrder(null)}
+                  className="px-4 py-2 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-xl"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!rescuePinInput.trim() || busyOrderId === rescuePinModalOrder.id}
+                  className="px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  {busyOrderId === rescuePinModalOrder.id && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  Verify PIN &amp; Complete Delivery
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -39,6 +39,7 @@ interface QueuedConfirmationEmail {
     discount: number;
     total: number;
     currency?: string;
+    handoffPin?: string | null;
     deliveryAddress: string;
   };
 }
@@ -223,6 +224,7 @@ export async function POST(request: NextRequest) {
                   discount: order.discount,
                   total: order.total,
                   currency: order.currency || 'TRY',
+                  handoffPin: order.isRescueOrder ? (order.handoffPin ?? null) : null,
                   deliveryAddress: displayAddress,
                 },
               });

@@ -44,10 +44,17 @@ export async function GET(request: NextRequest) {
   const getOrderCounts = async () => {
     const [pendingCount, latestOrder] = await Promise.all([
       prisma.order.count({
-        where: { restaurantId: restaurant.id, status: 'PENDING' },
+        where: {
+          restaurantId: restaurant.id,
+          status: 'PENDING',
+          paymentStatus: { not: 'PROCESSING' },
+        },
       }),
       prisma.order.findFirst({
-        where: { restaurantId: restaurant.id },
+        where: {
+          restaurantId: restaurant.id,
+          paymentStatus: { not: 'PROCESSING' },
+        },
         orderBy: { createdAt: 'desc' },
         select: { id: true, orderNumber: true, status: true, total: true, createdAt: true },
       }),

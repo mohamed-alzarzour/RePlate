@@ -760,6 +760,7 @@ export async function POST(request: NextRequest) {
         discount: number;
         total: number;
         currency?: string;
+        handoffPin?: string | null;
         deliveryAddress: string;
       }> = [];
 
@@ -773,6 +774,8 @@ export async function POST(request: NextRequest) {
       // 4. Persist each restaurant Order, OrderItems, RescueClaims, and CASH Notifications
       for (const { prep, breakdown } of pricedOrders) {
         const orderNumber = generateOrderNumber();
+        // Single 6-digit handoff PIN per rescue order shared by all claims in that order
+        const orderHandoffPin = prep.isRescueOrder ? generatePickupCode() : null;
 
         const order = await tx.order.create({
           data: {
@@ -802,6 +805,7 @@ export async function POST(request: NextRequest) {
             paymentMethod: payload.paymentMethod,
             paymentStatus: isCardPayment ? 'PROCESSING' : 'PENDING',
             isRescueOrder: prep.isRescueOrder,
+            handoffPin: orderHandoffPin,
             items: {
               create: prep.lines.map((line) => ({
                 menuItemId: line.menuItemId,
@@ -831,20 +835,22 @@ export async function POST(request: NextRequest) {
 
         for (const line of prep.lines) {
           if (line.nightlyRescueItemId) {
-            const pickupCode = generatePickupCode();
             await tx.nightlyRescueClaim.create({
               data: {
                 rescueItemId: line.nightlyRescueItemId,
                 userId: session.user.id,
                 orderId: order.id,
-                pickupCode,
+                pickupCode: orderHandoffPin,
                 quantity: line.quantity,
                 totalPrice: line.totalPrice,
                 status: isCardPayment ? 'PENDING' : 'CONFIRMED',
               },
             });
-            pickupCodes.push(pickupCode);
           }
+        }
+        // Only reveal pickup/handoff PIN immediately for CASH orders; card orders withhold until Stripe confirms payment
+        if (orderHandoffPin && !isCardPayment) {
+          pickupCodes.push(orderHandoffPin);
         }
 
         // Only notify kitchen immediately for CASH orders; card orders notify upon Stripe webhook confirmation
@@ -895,6 +901,7 @@ export async function POST(request: NextRequest) {
           discount: breakdown.discount,
           total: breakdown.total,
           currency: prep.currency,
+          handoffPin: !isCardPayment ? orderHandoffPin : null,
           deliveryAddress: displayAddress,
         });
       }
@@ -988,7 +995,8 @@ export async function POST(request: NextRequest) {
           orderCount: restaurantIds.length,
           orderNumbers: result.orderNumbers,
           orderIds: result.orderIds,
-          pickupCodes: result.pickupCodes,
+          // Never expose handoff PIN while card payment is still PROCESSING
+          pickupCodes: [],
         });
       } catch (stripeErr) {
         // Roll back created unpaid orders & restore reserved inventory and coupon usage cleanly

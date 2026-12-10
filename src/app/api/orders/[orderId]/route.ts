@@ -114,12 +114,32 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    // Fetch any rescue pickup PINs linked to this order (only if order is rescue/pickup)
-    const rescueClaims = order.isRescueOrder
+    // Payment-gated & role-gated Rescue Handoff PIN exposure:
+    // ONLY visible to the Customer (and authorized Admin), NEVER to the Courier or Restaurant staff,
+    // and NEVER exposed until payment is COMPLETED (or CASH) and order is non-terminal-negative.
+    const canRevealRescuePin =
+      order.isRescueOrder &&
+      (isCustomer || isAuthorizedAdmin) &&
+      (order.paymentMethod === 'CASH' || order.paymentStatus === 'COMPLETED') &&
+      order.status !== 'CANCELLED' &&
+      order.status !== 'REFUNDED';
+
+    const rescueClaims = canRevealRescuePin
       ? await prisma.nightlyRescueClaim.findMany({
           where: { orderId: order.id },
           select: { pickupCode: true, status: true, quantity: true },
         })
+      : [];
+
+    const uniquePickupCodes = canRevealRescuePin
+      ? Array.from(
+          new Set(
+            [
+              order.handoffPin,
+              ...rescueClaims.map((c) => c.pickupCode),
+            ].filter((code): code is string => Boolean(code))
+          )
+        )
       : [];
 
     return NextResponse.json({
@@ -152,9 +172,8 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
         cancellationReason: order.cancellationReason,
         cancelledAt: order.cancelledAt,
         isRescueOrder: order.isRescueOrder,
-        pickupCodes: rescueClaims
-          .map((c) => c.pickupCode)
-          .filter((code): code is string => Boolean(code)),
+        handoffPin: canRevealRescuePin ? (order.handoffPin ?? uniquePickupCodes[0] ?? null) : null,
+        pickupCodes: uniquePickupCodes,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
         restaurant: {

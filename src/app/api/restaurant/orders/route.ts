@@ -28,7 +28,11 @@ export async function GET(request: NextRequest) {
     }
 
     const orders = await prisma.order.findMany({
-      where: { restaurantId: restaurant.id },
+      where: {
+        restaurantId: restaurant.id,
+        // Never surface unpaid Stripe card drafts to the live kitchen dashboard
+        paymentStatus: { not: 'PROCESSING' },
+      },
       include: {
         items: {
           include: {
@@ -59,6 +63,7 @@ export async function GET(request: NextRequest) {
       discount: order.discount,
       deliveryFee: order.deliveryFee,
       total: order.total,
+      currency: order.currency || 'TRY',
       createdAt: order.createdAt.toISOString(),
       isRescueOrder: order.isRescueOrder,
       items: order.items.map((item) => ({

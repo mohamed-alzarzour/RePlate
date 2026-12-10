@@ -90,6 +90,13 @@ export async function GET(request: NextRequest) {
       date: order.createdAt,
       createdAt: order.createdAt,
       isRescueOrder: order.isRescueOrder,
+      handoffPin:
+        order.isRescueOrder &&
+        (order.paymentMethod === 'CASH' || order.paymentStatus === 'COMPLETED') &&
+        order.status !== 'CANCELLED' &&
+        order.status !== 'REFUNDED'
+          ? (order.handoffPin ?? null)
+          : null,
     }));
 
     return NextResponse.json({
