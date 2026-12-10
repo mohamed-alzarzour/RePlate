@@ -1,7 +1,7 @@
 # RePlate — Stage 1: Publish-Ready Functional Completeness & Zero-Dead-End Design Specification
 
 **Date:** 2026-12-10  
-**Status:** Draft for User Review (Stage 1 of 2 — Functional & Logical Completeness; Stage 2 will define Mass-Scale Technical Architecture for Millions of Users)  
+**Status:** Approved (Stage 1 of 2 — Functional & Logical Completeness; Stage 2 defines Mass-Scale Technical Architecture for Millions of Users)  
 **Source Audit:** Complete codebase scan across Customer, Checkout/Payments, Multi-Currency, Nightly Rescue, Partner, Courier, Support, Reviews, Auth, and the 3-Tier Admin Governance Matrix.
 
 ---
@@ -25,7 +25,7 @@ Bring RePlate to **100% functional, publish-ready completeness** where:
 | **Uncovered Cities & Null-Region Tickets** | **Governance Radar + Triage Override:** Global Super Admin sees a live radar of uncovered cities & `region: null` tickets, can assign a city/region to unrouted tickets, unclaim orphaned items, and assign Regional/City Admins (daily operations stay in Tier 2/3). |
 | **Paid Order Cancellations & Failed Deliveries** | **Auto-refund on restaurant cancel; dispute review on post-pickup courier failure:** Restaurant cancellation of a paid Stripe order automatically refunds Stripe (and clears/notifies pre-pickup courier). Post-pickup courier `Not Delivered` flags the order for City Admin dispute resolution (with new Reassign Courier, Force-Resolve, and Partial Refund tools). |
 | **Tier-2 Regional Commercial Authority** | **Regional Admin owns all commercial levers:** Regional Coupons, Region-Wide Offers, Regional Currency, Distance Pricing, Regional Service Fee % & Tax %, Featured Restaurants, and City SLA Supervision. City Admins handle local daily operations and review moderation. |
-| **Nightly Rescue & Unpaid Checkouts** | **Pickup-only Rescue + Strict Payment Gating + 15-Min Expiry:** Nightly Rescue is `PICKUP`-only; Pickup PINs are withheld until payment succeeds; unpaid card checkouts auto-expire after 15 minutes (releasing stock/rescue/coupons); missed pickup windows auto-mark `NO_SHOW` (non-refundable by default, admin can override). |
+| **Nightly Rescue & Unpaid Checkouts** | **PIN-Verified Delivery + Self-Pickup + Strict Payment Gating + 15-Min Expiry:** Nightly Rescue supports BOTH `DELIVERY` and `PICKUP` with **1 single 6-digit handoff PIN (`RP-XXXXXX`) per order**. For `PICKUP`, staff verifies the PIN at the counter; for `DELIVERY`, the courier must enter the customer's PIN inside `/courier` to complete `Mark Delivered` (no courier self-bypass; City Admin can force-resolve if customer's phone died). PINs are withheld until card payment succeeds; unpaid card checkouts auto-expire after 15 min; `NO_SHOW` auto-expiration applies strictly to uncollected `PICKUP` rescue orders (non-refundable by default, admin can override). |
 
 ---
 
@@ -70,16 +70,18 @@ Bring RePlate to **100% functional, publish-ready completeness** where:
 
 ## 4. Workstream B — Nightly Rescue Hardening, Automated Cron & Partner Operations
 
-### B.1 Nightly Rescue Security & Pickup-Only Enforcement
-- **Pickup-Only Enforcement:** `POST /api/checkout` rejects `deliveryType === 'DELIVERY'` whenever any cart item has `nightlyRescueItemId` (and `/cart` automatically locks to `PICKUP` with an explanatory badge for rescue baskets).
-- **Payment-Gated PIN Issuance & Verification:**
-  - For card orders (`PROCESSING`), do **not** return `pickupCodes` in `POST /api/checkout` response and mask `pickupCode` in `GET /api/orders/[orderId]` until `claim.status === 'CONFIRMED'` (after Stripe webhook confirms payment).
-  - In `POST /api/restaurant/rescue/verify-pickup`: strictly require `claim.status === 'CONFIRMED'` (reject `PENDING`, `CANCELLED`, `PICKED_UP`, `NO_SHOW`, and expired windows), verify `claim.rescueItem.restaurantId === selectedRestaurantId` (branch check for multi-branch owners), and mark the parent `Order` `DELIVERED` **only when all claims on that `orderId` are `PICKED_UP`**.
-  - Add a retry loop (up to 5 attempts) around `generatePickupCode()` to handle unique `P2002` collisions cleanly, and emit SSE `status_updated` upon verification.
-- **Lost-PIN Fallback & Customer Access (Without Leaking PINs):**
+### B.1 Nightly Rescue Security — PIN-Verified Delivery & Self-Pickup
+- **Delivery AND Self-Pickup Both Supported:** Customers can order Nightly Rescue meals as either **`DELIVERY`** or **`PICKUP`** — never forced to walk outside late at night (`21:00–02:00`).
+- **One Single Handoff PIN Per Rescue Order:** Store one shared 6-digit verification PIN (`RP-XXXXXX`) per rescue `Order` (`Order.handoffPin` / shared across all `NightlyRescueClaim` rows on that `orderId`, replacing per-line `@unique` PIN collisions with a retry-safe order-level PIN) so multi-dish rescue orders require only ONE PIN at the counter or door.
+- **Payment-Gated PIN Issuance:** For card orders (`PROCESSING`), do **not** return `pickupCodes` / `handoffPin` in `POST /api/checkout` response and mask the PIN in `GET /api/orders/[orderId]` until `claim.status === 'CONFIRMED'` (after Stripe webhook confirms payment).
+- **Two Verified Handoff Flows:**
+  1. **Self-Pickup (`deliveryType === 'PICKUP'`):** Customer reads the PIN at the restaurant counter → Staff verifies via `POST /api/restaurant/rescue/verify-pickup`, which strictly requires `claim.status === 'CONFIRMED'` (rejecting `PENDING`, `CANCELLED`, `PICKED_UP`, `NO_SHOW`, and expired windows), verifies branch ownership (`restaurantId`), atomically marks all claims on that `orderId` `PICKED_UP`, marks the `Order` `DELIVERED`, and emits SSE `status_updated`.
+  2. **Delivery (`deliveryType === 'DELIVERY'`):** Restaurant hands the order to the courier (`PICKED_UP` → `ON_THE_WAY`). At the customer's door, the courier asks the customer for the `RP-XXXXXX` PIN and enters it in the `/courier` **"Confirm Delivery PIN"** modal. `PATCH /api/courier/orders/[id]/status` with `status: 'DELIVERED'` **mandates the matching PIN on the server** whenever `order.isRescueOrder === true` (rejecting missing/wrong PINs with HTTP `400`), and on match atomically marks all `NightlyRescueClaim`s `PICKED_UP` (`pickedUpAt = now`), marks `Order` `DELIVERED`, marks `CASH` orders `COMPLETED`, and emits SSE `status_updated`.
+- **Lost-PIN / Dead-Phone Escape Hatches (Zero Dead Ends, Zero Courier Fraud):**
   - Remove plaintext `pickupCode` from `GET /api/restaurant/rescue/verify-pickup` list responses.
-  - Display confirmed Pickup PINs in `/profile/orders` (`GET /api/user/orders`) and in the `OrderConfirmation` email, plus a **Resend PIN** button on `/tracking/[orderId]`.
-  - Add an authenticated **Manual Counter Handoff Override** in `RescuePickupVerifier.tsx` (verify by `orderNumber` + last 4 digits of customer phone + mandatory staff note, recorded in `OrderStatusHistory`).
+  - Display confirmed PINs in **Confirmation Email**, **`/profile/orders`** (`GET /api/user/orders`), and **`/tracking/[orderId]`** (with a **Resend PIN** button).
+  - **At Counter (`PICKUP`):** Partner can use an audited **Manual Counter Override** (Order # + last 4 digits of customer phone + mandatory staff note, recorded in `OrderStatusHistory`).
+  - **At Door (`DELIVERY`):** Couriers **cannot** self-bypass the PIN (preventing fake deliveries). If the customer's phone died, the courier taps **Contact City Admin** → **City Admin** verifies the customer and executes **Force-Resolve Delivered** (audit-logged).
   - Sync `NightlyRescueClaim.status = 'PICKED_UP'` whenever a partner completes a rescue `PICKUP` order via `OrdersManagement.tsx` too.
 
 ### B.2 Automated Cron Reaper & Rescue Lifecycle (`src/app/api/cron/rescue-lifecycle/route.ts`)
@@ -88,9 +90,9 @@ Bring RePlate to **100% functional, publish-ready completeness** where:
    - Atomically cancel Stripe PaymentIntent, mark order `CANCELLED` (`paymentStatus = 'FAILED'`, `cancellationReason = 'Payment not completed within 15 minutes'`), release stock/rescue/coupon usage, and notify customer.
    - Exclude `paymentStatus = 'PROCESSING'` orders from `GET /api/restaurant/orders` and `GET /api/restaurant/orders/stream` so kitchens never see or cook unpaid drafts.
    - In `webhooks/stripe/route.ts`, keep card orders in `PENDING` (`paymentStatus: 'COMPLETED'`) on `payment_intent.succeeded` (sending high-priority kitchen notification + SSE chime) instead of auto-confirming without kitchen consent, and add a **30-minute unaccepted-order alert** to City Admin SLA health.
-2. **Rescue Pickup Reminder & `NO_SHOW` Expiration:**
-   - 30 minutes before `pickupWindowEnd`: send `RESCUE_EXPIRING` notification to customers with `CONFIRMED` unpicked claims (deduplicated).
-   - After `pickupWindowEnd`: transition uncollected `CONFIRMED` claims to `ClaimStatus.NO_SHOW`, close rescue-only orders as `CANCELLED` (`cancellationReason: 'Missed rescue pickup window (No-Show)'`, non-refundable by default, admin can override via Refund), and exclude `NO_SHOW` claims from `GET /api/rescue/impact` and profile CO₂ stats.
+2. **Rescue Pickup Reminder & `NO_SHOW` Expiration (`PICKUP` Orders Only):**
+   - 30 minutes before `pickupWindowEnd`: send `RESCUE_EXPIRING` notification to customers with `CONFIRMED` unpicked **`PICKUP`** claims (deduplicated).
+   - After `pickupWindowEnd`: transition uncollected `CONFIRMED` **`PICKUP`** claims to `ClaimStatus.NO_SHOW`, close rescue-only `PICKUP` orders as `CANCELLED` (`cancellationReason: 'Missed rescue pickup window (No-Show)'`, non-refundable by default, admin can override via Refund), and exclude `NO_SHOW` claims from `GET /api/rescue/impact` and profile CO₂ stats. (`DELIVERY` rescue orders are NEVER auto-expired as counter `NO_SHOW`s — they follow normal delivery tracking and SLA alerts.)
 3. **Cron & Bulk Rescue Bug Fixes:**
    - Fix `computeWindowWithOptionalOverride()` in `src/app/api/restaurant/rescue-bulk/route.ts` for post-midnight (`00:00–02:00`) saves so `listingStartTime` anchors to the active night shift rather than 20.5 hours in the future; validate `quantityAvailable >= quantityClaimed`; block unapproved (`approvalStatus !== 'APPROVED'`) menu items from `rescue-bulk`; warn/notify before disabling an item with active claims.
    - In cron Step 1, skip `isActive: false`, `isApproved: false`, or `closedEarlyUntil > now` restaurants.
@@ -221,7 +223,7 @@ Bring RePlate to **100% functional, publish-ready completeness** where:
 
 1. **Phase F1 (P0 Financial & Security Blockers):** Cart coupons + release, `OrderGroup` partial refund isolation, `cancelOrderWithRefund()` for Restaurant/Customer/Admin, unpaid Rescue PIN block + 15-min Checkout Reaper + hide `PROCESSING` orders from kitchens, reject unsupported payment methods, checkout validation guards.
 2. **Phase F2 (Multi-Currency & Regional Commercial Levers):** Regional currency + service fee % + tax % end-to-end across Stripe, Cart, Tracking, Emails, and Dashboards; Region-scoped Coupons & Region-wide Offers; Featured Restaurants; custom-country Regional Admin fix.
-3. **Phase F3 (Courier Dispatch, Appeals & Partner Moderation):** Courier city isolation + anti-hoarding, post-pickup failed delivery dispute pipeline, courier appeal query/city fixes + mid-delivery support, rejected/changes-requested menu resubmission fixes, Early Close safety & overnight fix, Rescue `NO_SHOW` cron + lost-PIN fallback.
+3. **Phase F3 (Courier Dispatch, Rescue Delivery PIN, Appeals & Partner Moderation):** Courier city isolation + anti-hoarding, Courier Portal Rescue PIN entry modal & server verification (`DELIVERED`), post-pickup failed delivery dispute pipeline, courier appeal query/city fixes + mid-delivery support, rejected/changes-requested menu resubmission fixes, Early Close safety & overnight fix, Rescue `PICKUP`-only `NO_SHOW` cron + lost-PIN counter override.
 4. **Phase F4 (City Admin Intervention, Support, Reviews & Auth Recovery):** City Admin Reassign/Force-Resolve/Partial-Refund (`OrderDetailModal`), Review Moderation & customer edit/delete/repeat-order reviews, Zero-Black-Hole Support routing + `?orderId=`/`?restaurantId=` + reopen, Email verification UI + safe ban/self-delete + user-scoped `addressStore` & international geocoding.
 5. **Phase F5 (Global Governance Radar, Atomic Cleanup, Settings & RBAC Hardening):** Live Governance Health Radar, atomic admin deactivation cleanup, deadlock-breaking overrides, `/admin/settings` + Broadcasts, City SLA Health table, and closing all cross-tier non-admin route bypasses.
 
