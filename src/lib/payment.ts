@@ -2,6 +2,11 @@
 // Lazily initializes the Stripe SDK so builds and non-card environments never crash at import time.
 import 'server-only';
 import Stripe from 'stripe';
+import {
+  fromMinorUnits,
+  normalizeCurrencyCode,
+  toMinorUnits,
+} from '@/lib/currency';
 
 export class PaymentConfigurationError extends Error {
   constructor(message = 'Online card payments are not configured on this server.') {
@@ -43,21 +48,17 @@ export interface RefundPaymentResult {
 }
 
 /**
- * Convert major currency units (e.g. 279.25 TRY) into minor units (27925 kuruş)
- * safely without IEEE-754 floating-point drift.
+ * Convert major currency units into ISO minor units (0/2/3 decimals) without floating-point drift.
  */
-export function toStripeMinorUnits(amountMajor: number): number {
-  if (!Number.isFinite(amountMajor) || amountMajor < 0) {
-    throw new Error('Payment amount must be a non-negative finite number');
-  }
-  return Math.round((amountMajor + Number.EPSILON) * 100);
+export function toStripeMinorUnits(amountMajor: number, currencyCode: string = 'TRY'): number {
+  return toMinorUnits(amountMajor, currencyCode);
 }
 
 /**
- * Convert minor units (kuruş) back into major TRY units rounded to 2 decimals.
+ * Convert ISO minor units back into major currency units.
  */
-export function fromStripeMinorUnits(amountMinor: number): number {
-  return Math.round(amountMinor) / 100;
+export function fromStripeMinorUnits(amountMinor: number, currencyCode: string = 'TRY'): number {
+  return fromMinorUnits(amountMinor, currencyCode);
 }
 
 class StripePaymentProvider {
@@ -101,12 +102,13 @@ class StripePaymentProvider {
 
   async createPaymentIntent(params: CreatePaymentIntentParams): Promise<CreatedPaymentIntent> {
     const stripe = this.getClient();
-    const amountMinor = toStripeMinorUnits(params.amountTry);
-    if (amountMinor < 50) {
-      throw new Error('Card payment amount must be at least ₺0.50');
+    const currencyUpper = normalizeCurrencyCode(params.currency || 'TRY');
+    const currency = currencyUpper.toLowerCase();
+    const amountMinor = toStripeMinorUnits(params.amountTry, currencyUpper);
+    if (amountMinor < 1) {
+      throw new Error('Card payment amount must be positive');
     }
 
-    const currency = (params.currency || 'try').toLowerCase();
     const intent = await stripe.paymentIntents.create(
       {
         amount: amountMinor,
@@ -146,11 +148,12 @@ class StripePaymentProvider {
 
   async refundPayment(params: RefundPaymentParams): Promise<RefundPaymentResult> {
     const stripe = this.getClient();
+    const currencyUpper = normalizeCurrencyCode(params.currency || 'TRY');
     const refund = await stripe.refunds.create(
       {
         payment_intent: params.paymentIntentId,
         ...(params.amountTry !== undefined
-          ? { amount: toStripeMinorUnits(params.amountTry) }
+          ? { amount: toStripeMinorUnits(params.amountTry, currencyUpper) }
           : {}),
         reason: params.reason ?? 'requested_by_customer',
         ...(params.metadata ? { metadata: params.metadata } : {}),
@@ -158,11 +161,12 @@ class StripePaymentProvider {
       params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined
     );
 
+    const resolvedCurrency = normalizeCurrencyCode(refund.currency || currencyUpper);
     return {
       refundId: refund.id,
       status: refund.status,
-      amountTry: fromStripeMinorUnits(refund.amount),
-      currency: refund.currency.toUpperCase(),
+      amountTry: fromStripeMinorUnits(refund.amount, resolvedCurrency),
+      currency: resolvedCurrency,
     };
   }
 

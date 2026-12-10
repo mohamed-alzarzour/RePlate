@@ -184,7 +184,6 @@ export function isRestaurantClosedEarly(
   return until.getTime() > now.getTime();
 }
 
-const ISTANBUL_OFFSET_MS = 3 * 60 * 60 * 1000; // Europe/Istanbul is permanently UTC+3
 const DAYS_OF_WEEK_ORDER: DayOfWeek[] = [
   'SUNDAY',
   'MONDAY',
@@ -195,10 +194,87 @@ const DAYS_OF_WEEK_ORDER: DayOfWeek[] = [
   'SATURDAY',
 ];
 
+function resolveSafeTimezone(timezone?: string | null): string {
+  const candidate = (timezone || '').trim() || 'Europe/Istanbul';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch {
+    return 'Europe/Istanbul';
+  }
+}
+
+export function getZonedDateParts(
+  date: Date,
+  timezone: string = 'Europe/Istanbul'
+): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  weekday: DayOfWeek;
+  dayIndex: number;
+} {
+  const safeTz = resolveSafeTimezone(timezone);
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: safeTz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
+
+  const year = Number(get('year') ?? date.getUTCFullYear());
+  const month = Number(get('month') ?? date.getUTCMonth() + 1);
+  const day = Number(get('day') ?? date.getUTCDate());
+  const rawHour = Number(get('hour') ?? '0');
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(get('minute') ?? '0');
+  const weekday = ((get('weekday') ?? 'MONDAY').toUpperCase() as DayOfWeek);
+  const dayIndex = Math.max(0, DAYS_OF_WEEK_ORDER.indexOf(weekday));
+
+  return { year, month, day, hour, minute, weekday, dayIndex };
+}
+
 /**
- * Compute the next scheduled opening timestamp (UTC Date) after today in Europe/Istanbul
- * so a restaurant that closes early automatically reopens at its next business day's opening time.
- * Falls back to tomorrow 09:00 Europe/Istanbul if no operating hours are configured.
+ * Convert a wall-clock local date/time in any IANA timezone (DST-aware) to a UTC Date.
+ */
+export function zonedWallTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  timezone: string = 'Europe/Istanbul'
+): Date {
+  const safeTz = resolveSafeTimezone(timezone);
+  const targetAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  let guess = targetAsUtc;
+
+  for (let i = 0; i < 2; i += 1) {
+    const z = getZonedDateParts(new Date(guess), safeTz);
+    const renderedAsUtc = Date.UTC(z.year, z.month - 1, z.day, z.hour, z.minute, 0, 0);
+    const diff = renderedAsUtc - targetAsUtc;
+    if (diff === 0) break;
+    guess -= diff;
+  }
+
+  return new Date(guess);
+}
+
+/**
+ * Compute the next scheduled opening timestamp (UTC Date) in the restaurant's IANA timezone
+ * so a restaurant that closes early automatically reopens at its next shift.
+ *
+ * Overnight shift handling: if `now` falls inside yesterday's post-midnight overnight spillover
+ * (e.g., 00:30 during a 18:00–02:00 shift), checks TODAY's upcoming opening (18:00 today) first!
+ * Falls back to tomorrow 09:00 local time if no operating hours are configured.
  */
 export function computeNextOpeningDate(
   operatingHours: Array<{
@@ -207,39 +283,61 @@ export function computeNextOpeningDate(
     closeTime: string;
     isClosed: boolean;
   }> = [],
-  now: Date = new Date()
+  now: Date = new Date(),
+  timezone: string = 'Europe/Istanbul'
 ): Date {
-  // Shift `now` into Istanbul wall-clock coordinates using UTC fields
-  const istanbulWall = new Date(now.getTime() + ISTANBUL_OFFSET_MS);
-  const baseYear = istanbulWall.getUTCFullYear();
-  const baseMonth = istanbulWall.getUTCMonth();
-  const baseDate = istanbulWall.getUTCDate();
-  const todayDayIdx = istanbulWall.getUTCDay();
+  const safeTz = resolveSafeTimezone(timezone);
+  const local = getZonedDateParts(now, safeTz);
+  const currentMins = local.hour * 60 + local.minute;
 
-  const parseHHMM = (raw: string | undefined): { h: number; m: number } => {
+  const parseHHMM = (raw: string | undefined): { h: number; m: number; total: number } => {
     const [hStr, mStr] = (raw || '09:00').split(':');
     const h = Math.min(23, Math.max(0, Number.parseInt(hStr || '9', 10) || 0));
     const m = Math.min(59, Math.max(0, Number.parseInt(mStr || '0', 10) || 0));
-    return { h, m };
+    return { h, m, total: h * 60 + m };
   };
 
-  for (let offset = 1; offset <= 7; offset += 1) {
-    const dayKey = DAYS_OF_WEEK_ORDER[(todayDayIdx + offset) % 7];
-    const entry = operatingHours.find((h) => h.dayOfWeek === dayKey);
-    if (entry && !entry.isClosed) {
-      const { h, m } = parseHHMM(entry.openTime);
-      const wallUtcMs = Date.UTC(baseYear, baseMonth, baseDate + offset, h, m, 0, 0);
-      return new Date(wallUtcMs - ISTANBUL_OFFSET_MS);
+  // Detect whether we are currently inside yesterday's post-midnight overnight spillover
+  const prevDayKey = DAYS_OF_WEEK_ORDER[(local.dayIndex + 6) % 7];
+  const yesterdayEntry = operatingHours.find((h) => h.dayOfWeek === prevDayKey);
+  let inYesterdayOvernightSpillover = false;
+  if (yesterdayEntry && !yesterdayEntry.isClosed) {
+    const yOpen = parseHHMM(yesterdayEntry.openTime).total;
+    const yClose = parseHHMM(yesterdayEntry.closeTime).total;
+    if (yClose < yOpen && currentMins <= yClose) {
+      inYesterdayOvernightSpillover = true;
     }
   }
 
-  // Fallback: tomorrow at 09:00 Europe/Istanbul
-  const fallbackWallMs = Date.UTC(baseYear, baseMonth, baseDate + 1, 9, 0, 0, 0);
-  return new Date(fallbackWallMs - ISTANBUL_OFFSET_MS);
+  // When closing early during yesterday's overnight shift (e.g. 00:30), today's upcoming shift
+  // (e.g. 18:00 today) IS the next scheduled opening!
+  const startOffset = inYesterdayOvernightSpillover ? 0 : 1;
+
+  for (let offset = startOffset; offset <= 7; offset += 1) {
+    const dayKey = DAYS_OF_WEEK_ORDER[(local.dayIndex + offset) % 7];
+    const entry = operatingHours.find((h) => h.dayOfWeek === dayKey);
+    if (entry && !entry.isClosed) {
+      const parsedOpen = parseHHMM(entry.openTime);
+      if (offset === 0 && parsedOpen.total <= currentMins) {
+        continue;
+      }
+      return zonedWallTimeToUtc(
+        local.year,
+        local.month,
+        local.day + offset,
+        parsedOpen.h,
+        parsedOpen.m,
+        safeTz
+      );
+    }
+  }
+
+  // Fallback: tomorrow at 09:00 local time
+  return zonedWallTimeToUtc(local.year, local.month, local.day + 1, 9, 0, safeTz);
 }
 
 /**
- * Evaluate whether a restaurant is currently open in Europe/Istanbul timezone,
+ * Evaluate whether a restaurant is currently open in its IANA timezone,
  * respecting any active owner early-close override and overnight shifts (e.g. 18:00 - 02:00).
  */
 export function isRestaurantOpenNow(
@@ -250,36 +348,16 @@ export function isRestaurantOpenNow(
     isClosed: boolean;
   }>,
   now: Date = new Date(),
-  closedEarlyUntil?: Date | string | null
+  closedEarlyUntil?: Date | string | null,
+  timezone: string = 'Europe/Istanbul'
 ): boolean {
   if (isRestaurantClosedEarly(closedEarlyUntil, now)) return false;
   if (!operatingHours || operatingHours.length === 0) return true;
 
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Europe/Istanbul',
-    weekday: 'long',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-
-  const parts = formatter.formatToParts(now);
-  const weekday = (parts.find((p) => p.type === 'weekday')?.value ?? 'MONDAY').toUpperCase();
-  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '12');
-  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
-  const currentMins = (hour === 24 ? 0 : hour) * 60 + minute;
-
-  const DAYS: DayOfWeek[] = [
-    'SUNDAY',
-    'MONDAY',
-    'TUESDAY',
-    'WEDNESDAY',
-    'THURSDAY',
-    'FRIDAY',
-    'SATURDAY',
-  ];
-  const todayIdx = DAYS.indexOf(weekday as DayOfWeek);
-  const prevDay = DAYS[(todayIdx + 6) % 7];
+  const local = getZonedDateParts(now, timezone);
+  const currentMins = local.hour * 60 + local.minute;
+  const weekday = local.weekday;
+  const prevDay = DAYS_OF_WEEK_ORDER[(local.dayIndex + 6) % 7];
 
   const toMinutes = (hhmm: string): number => {
     const [h, m] = hhmm.split(':').map(Number);

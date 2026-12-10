@@ -16,6 +16,7 @@ import {
 } from '@/lib/admin-hierarchy';
 import { areCitiesMatching, normalizeCityName } from '@/lib/city-match';
 import { WORLD_CITY_REGIONS, normalizeJurisdictionCities } from '@/lib/world-cities';
+import { WORLD_COUNTRIES } from '@/lib/world-countries';
 import { normalizeEmail, strongPasswordSchema } from '@/lib/security';
 
 const optionalTrimmed = (max: number) =>
@@ -125,9 +126,20 @@ function findCityOutsideRegionalScope(
   }
 
   // Fallback for custom non-preset regions with no direct cities yet:
-  // disallow cities known to belong to another preset region.
+  // disallow cities known to belong to another preset country or world region.
   const callerRegionKey = normalizeCityName(callerNode.adminScopeRegion);
   for (const city of requestedCities) {
+    for (const country of WORLD_COUNTRIES) {
+      const countryMatchesCity = country.cities.some((c) => areCitiesMatching(c, city));
+      if (
+        countryMatchesCity &&
+        normalizeCityName(country.name) !== callerRegionKey &&
+        !country.aliases.some((alias) => normalizeCityName(alias) === callerRegionKey) &&
+        normalizeCityName(country.regionLabel) !== callerRegionKey
+      ) {
+        return city;
+      }
+    }
     for (const preset of WORLD_CITY_REGIONS) {
       const presetMatchesCity = preset.cities.some((c) => areCitiesMatching(c, city));
       if (
@@ -398,7 +410,7 @@ export async function POST(request: NextRequest) {
             : effectiveTier === 'REGION'
               ? 'Regional Operations Admin'
               : 'City Operations Admin'),
-        adminNotes: adminNotes ?? null,
+        adminNotes: callerTier === 'GLOBAL' ? (adminNotes ?? null) : null,
         adminTier: effectiveTier,
         adminScopeRegion: finalScopeRegion,
         supervisorId: finalSupervisorId,
@@ -576,7 +588,9 @@ export async function PATCH(request: NextRequest) {
     if (input.employeeNumber !== undefined) updateData.employeeNumber = input.employeeNumber;
     if (input.department !== undefined) updateData.department = input.department;
     if (input.jobTitle !== undefined) updateData.jobTitle = input.jobTitle;
-    if (input.adminNotes !== undefined) updateData.adminNotes = input.adminNotes;
+    if (callerTier === 'GLOBAL' && input.adminNotes !== undefined) {
+      updateData.adminNotes = input.adminNotes;
+    }
 
     const currentTier = resolveAdminTier({
       adminTier: target.adminTier,

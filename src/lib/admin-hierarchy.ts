@@ -1,5 +1,6 @@
 import { isGlobalAdmin } from '@/lib/admin-jurisdiction';
 import { WORLD_CITY_REGIONS } from '@/lib/world-cities';
+import { getCountryPresetCities } from '@/lib/world-countries';
 import { normalizeCityName } from '@/lib/city-match';
 
 export type AdminTier = 'GLOBAL' | 'REGION' | 'CITY';
@@ -65,7 +66,8 @@ export function resolveAdminTier(node: {
 }
 
 /**
- * Returns preset cities (canonical casing) belonging to a named world region (e.g. "Turkey", "Europe").
+ * Returns preset cities (canonical casing) belonging to a named country or world region
+ * (e.g. "Turkey", "Germany", "Tunisia", "Europe").
  */
 export function getPresetCitiesForRegion(regionName: string | null | undefined): string[] {
   const target = norm(regionName);
@@ -73,8 +75,8 @@ export function getPresetCitiesForRegion(regionName: string | null | undefined):
   const match = WORLD_CITY_REGIONS.find(
     (r) => norm(r.label) === target || norm(r.id) === target
   );
-  if (!match) return [];
-  return [...match.cities];
+  if (match) return [...match.cities];
+  return getCountryPresetCities(regionName);
 }
 
 function getCitiesSetForPresetRegion(regionName: string | null | undefined): Set<string> {

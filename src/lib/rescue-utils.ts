@@ -1,11 +1,17 @@
-// Pure Nightly Food Rescue time-window (Europe/Istanbul), pickup PIN & sustainability helpers
+// Pure Nightly Food Rescue time-window (per-IANA timezone), pickup PIN & sustainability helpers
+import { getZonedDateParts, zonedWallTimeToUtc } from '@/lib/search-params';
 
-export interface IstanbulRescueWindow {
+export interface RescueWindowResult {
   isActive: boolean;
-  istanbulHour: number;
+  localHour: number;
+  timezone: string;
   isDailyResetHour: boolean;
   windowStart: Date;
   windowEnd: Date;
+}
+
+export interface IstanbulRescueWindow extends RescueWindowResult {
+  istanbulHour: number;
 }
 
 export interface RescueImpactClaimInput {
@@ -25,33 +31,15 @@ export interface RescueImpactStats {
 
 const DEFAULT_FOOD_KG_PER_PORTION = 0.5;
 const DEFAULT_CO2_KG_PER_PORTION = 1.4;
-const ISTANBUL_OFFSET_MS = 3 * 60 * 60 * 1000; // Turkey observes UTC+3 year-round since 2016
-
-function getIstanbulDateParts(now: Date): {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-} {
-  const shifted = new Date(now.getTime() + ISTANBUL_OFFSET_MS);
-  return {
-    year: shifted.getUTCFullYear(),
-    month: shifted.getUTCMonth(),
-    day: shifted.getUTCDate(),
-    hour: shifted.getUTCHours(),
-  };
-}
-
-function makeIstanbulTimestamp(year: number, month: number, day: number, hour: number, minute = 0): Date {
-  const utcMs = Date.UTC(year, month, day, hour, minute, 0, 0) - ISTANBUL_OFFSET_MS;
-  return new Date(utcMs);
-}
 
 /**
- * Evaluates the nightly 21:00–02:00 rescue window strictly in Europe/Istanbul (UTC+3).
+ * Evaluates the nightly 21:00–02:00 rescue window in any IANA timezone (DST-aware).
  */
-export function getIstanbulRescueWindow(now: Date = new Date()): IstanbulRescueWindow {
-  const { year, month, day, hour } = getIstanbulDateParts(now);
+export function getRescueWindowForTimezone(
+  now: Date = new Date(),
+  timezone: string = 'Europe/Istanbul'
+): RescueWindowResult {
+  const { year, month, day, hour } = getZonedDateParts(now, timezone);
   const isActive = hour >= 21 || hour < 2;
   const isDailyResetHour = hour === 4;
 
@@ -59,25 +47,37 @@ export function getIstanbulRescueWindow(now: Date = new Date()): IstanbulRescueW
   let windowEnd: Date;
 
   if (hour >= 21) {
-    // 21:00 today -> 02:00 tomorrow (Istanbul)
-    windowStart = makeIstanbulTimestamp(year, month, day, 21, 0);
-    windowEnd = makeIstanbulTimestamp(year, month, day + 1, 2, 0);
+    // 21:00 today -> 02:00 tomorrow (local time)
+    windowStart = zonedWallTimeToUtc(year, month, day, 21, 0, timezone);
+    windowEnd = zonedWallTimeToUtc(year, month, day + 1, 2, 0, timezone);
   } else if (hour < 2) {
-    // 21:00 yesterday -> 02:00 today (Istanbul)
-    windowStart = makeIstanbulTimestamp(year, month, day - 1, 21, 0);
-    windowEnd = makeIstanbulTimestamp(year, month, day, 2, 0);
+    // 21:00 yesterday -> 02:00 today (local time)
+    windowStart = zonedWallTimeToUtc(year, month, day - 1, 21, 0, timezone);
+    windowEnd = zonedWallTimeToUtc(year, month, day, 2, 0, timezone);
   } else {
-    // Next nightly window: 21:00 today -> 02:00 tomorrow (Istanbul)
-    windowStart = makeIstanbulTimestamp(year, month, day, 21, 0);
-    windowEnd = makeIstanbulTimestamp(year, month, day + 1, 2, 0);
+    // Next nightly window: 21:00 today -> 02:00 tomorrow (local time)
+    windowStart = zonedWallTimeToUtc(year, month, day, 21, 0, timezone);
+    windowEnd = zonedWallTimeToUtc(year, month, day + 1, 2, 0, timezone);
   }
 
   return {
     isActive,
-    istanbulHour: hour,
+    localHour: hour,
+    timezone,
     isDailyResetHour,
     windowStart,
     windowEnd,
+  };
+}
+
+/**
+ * Evaluates the nightly 21:00–02:00 rescue window in Europe/Istanbul (backward-compatible helper).
+ */
+export function getIstanbulRescueWindow(now: Date = new Date()): IstanbulRescueWindow {
+  const res = getRescueWindowForTimezone(now, 'Europe/Istanbul');
+  return {
+    ...res,
+    istanbulHour: res.localHour,
   };
 }
 

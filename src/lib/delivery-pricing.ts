@@ -14,6 +14,10 @@ export interface DeliveryPricingConfig {
   city: string; // "" = region default, non-empty = city-level override
   currencyCode: string;
   currencySymbol: string;
+  timezone?: string;
+  serviceFeeRate?: number;
+  taxRate?: number;
+  minOrderFloor?: number;
   tiers: DeliveryPricingTier[];
   maxDistanceKm: number;
   outOfRangePolicy: OutOfRangePolicy;
@@ -42,6 +46,10 @@ export const DEFAULT_TURKEY_PRICING_CONFIG: DeliveryPricingConfig = {
   city: '',
   currencyCode: 'TRY',
   currencySymbol: '₺',
+  timezone: 'Europe/Istanbul',
+  serviceFeeRate: 0.05,
+  taxRate: 0.08,
+  minOrderFloor: 0,
   tiers: [
     { maxKm: 3, fee: 20, label: 'Same Neighborhood (0–3 km)' },
     { maxKm: 7, fee: 40, label: 'Nearby District (3–7 km)' },
