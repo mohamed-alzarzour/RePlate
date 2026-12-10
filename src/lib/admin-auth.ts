@@ -28,6 +28,9 @@ export type AdminAuthResult =
 export const GLOBAL_READ_ONLY_ERROR =
   'Global Super Admins have read-only oversight on operational resources; city and regional admins handle local operations.';
 
+export const REGIONAL_ONLY_RESTAURANT_ERROR =
+  'Only Tier-2 Regional Admins can directly create or edit restaurants without partner modification requests.';
+
 export function parseAdminScopeMode(raw: string | null | undefined): AdminScopeMode {
   return raw === 'direct' ? 'direct' : 'region';
 }
@@ -37,6 +40,15 @@ export function requireOperationalAdmin(
 ): { ok: true } | { ok: false; status: 403; error: string } {
   if (ctx.isGlobal) {
     return { ok: false, status: 403, error: GLOBAL_READ_ONLY_ERROR };
+  }
+  return { ok: true };
+}
+
+export function requireRegionalAdmin(
+  ctx: AdminContext
+): { ok: true } | { ok: false; status: 403; error: string } {
+  if (ctx.adminTier !== 'REGION') {
+    return { ok: false, status: 403, error: REGIONAL_ONLY_RESTAURANT_ERROR };
   }
   return { ok: true };
 }

@@ -18,7 +18,13 @@ import {
   MapPin,
   RefreshCw,
   Star,
+  Plus,
+  Pencil,
 } from 'lucide-react';
+import {
+  RegionalCreateRestaurantModal,
+  RegionalDirectEditRestaurantModal,
+} from './RegionalRestaurantModals';
 
 interface AdminRestaurant {
   id: string;
@@ -45,7 +51,10 @@ export default function AdminRestaurantsPage() {
   const [adminTier, setAdminTier] = useState<'GLOBAL' | 'REGION' | 'CITY'>('CITY');
   const [adminScopeRegion, setAdminScopeRegion] = useState<string | null>(null);
   const [directCities, setDirectCities] = useState<string[]>([]);
+  const [effectiveCities, setEffectiveCities] = useState<string[]>([]);
   const [scopeMode, setScopeMode] = useState<'region' | 'direct'>('region');
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [editingRestaurantId, setEditingRestaurantId] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'active' | 'suspended'>('all');
   const [search, setSearch] = useState('');
@@ -70,6 +79,7 @@ export default function AdminRestaurantsPage() {
       setAdminTier(data.adminTier || 'CITY');
       setAdminScopeRegion(data.adminScopeRegion ?? null);
       setDirectCities(data.directCities || []);
+      setEffectiveCities(data.effectiveCities || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load restaurants');
     } finally {
@@ -174,6 +184,16 @@ export default function AdminRestaurantsPage() {
                 <MapPin className="w-3.5 h-3.5" /> My Direct Cities ({directCities.length})
               </button>
             </div>
+          )}
+
+          {adminTier === 'REGION' && (
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(true)}
+              className="px-3.5 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <Plus className="w-4 h-4" /> Add Restaurant
+            </button>
           )}
 
           <button
@@ -327,6 +347,15 @@ export default function AdminRestaurantsPage() {
                         >
                           <ExternalLink className="w-3.5 h-3.5" /> Storefront
                         </Link>
+                        {adminTier === 'REGION' && (
+                          <button
+                            type="button"
+                            onClick={() => setEditingRestaurantId(r.id)}
+                            className="px-2.5 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold hover:bg-indigo-100 inline-flex items-center gap-1"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> Edit Directly
+                          </button>
+                        )}
                         {!isReadOnlyOversight && (
                           <>
                             {!r.isApproved && r.isActive && (
@@ -380,6 +409,24 @@ export default function AdminRestaurantsPage() {
           </div>
         )}
       </div>
+
+      {adminTier === 'REGION' && (
+        <>
+          <RegionalCreateRestaurantModal
+            isOpen={createModalOpen}
+            onClose={() => setCreateModalOpen(false)}
+            onCreated={() => void fetchRestaurants()}
+            allowedCities={effectiveCities.length > 0 ? effectiveCities : directCities}
+            regionLabel={adminScopeRegion}
+          />
+          <RegionalDirectEditRestaurantModal
+            restaurantId={editingRestaurantId}
+            onClose={() => setEditingRestaurantId(null)}
+            onUpdated={() => void fetchRestaurants()}
+            allowedCities={effectiveCities.length > 0 ? effectiveCities : directCities}
+          />
+        </>
+      )}
     </div>
   );
 }
