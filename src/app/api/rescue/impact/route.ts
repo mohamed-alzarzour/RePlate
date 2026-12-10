@@ -29,7 +29,15 @@ export async function GET() {
         where: { isActive: true, isApproved: true, acceptsRescue: true },
       }),
       prisma.nightlyRescueItem.count({
-        where: { status: 'ACTIVE', listingEndTime: { gt: now } },
+        where: {
+          status: 'ACTIVE',
+          listingEndTime: { gt: now },
+          restaurant: {
+            isActive: true,
+            isApproved: true,
+            OR: [{ closedEarlyUntil: null }, { closedEarlyUntil: { lte: now } }],
+          },
+        },
       }),
     ]);
 

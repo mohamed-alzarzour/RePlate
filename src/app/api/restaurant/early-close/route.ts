@@ -47,6 +47,7 @@ export async function POST(request: NextRequest) {
         ownerId: true,
         name: true,
         slug: true,
+        timezone: true,
         operatingHours: {
           select: {
             dayOfWeek: true,
@@ -71,14 +72,31 @@ export async function POST(request: NextRequest) {
 
     const now = new Date();
     const nextReopenAt = closeEarly
-      ? computeNextOpeningDate(restaurant.operatingHours, now)
+      ? computeNextOpeningDate(
+          restaurant.operatingHours,
+          now,
+          restaurant.timezone || 'Europe/Istanbul'
+        )
       : null;
+
+    // Count active orders so partner UI clearly warns if orders still need fulfillment
+    const activeOrderCount =
+      typeof prisma.order?.count === 'function'
+        ? await prisma.order.count({
+            where: {
+              restaurantId,
+              paymentStatus: { not: 'PROCESSING' },
+              status: { in: ['PENDING', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'] },
+            },
+          })
+        : 0;
 
     const updated = await prisma.restaurant.update({
       where: { id: restaurantId },
       data: {
         closedEarlyUntil: nextReopenAt,
         closedEarlyReason: closeEarly ? reason || 'Closed early for today' : null,
+        ...(closeEarly ? { isRescueActive: false } : {}),
       },
       select: {
         id: true,
@@ -89,16 +107,34 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    revalidateTag('homepage', 'default');
-    revalidateTag('restaurants', 'default');
-    revalidateTag('restaurant-menu', 'default');
-    revalidateTag(`restaurant-${updated.slug}`, 'default');
+    let hiddenRescueListings = 0;
+    if (closeEarly && typeof prisma.nightlyRescueItem?.updateMany === 'function') {
+      const res = await prisma.nightlyRescueItem.updateMany({
+        where: {
+          restaurantId,
+          status: { in: ['ACTIVE', 'SCHEDULED'] },
+        },
+        data: { status: 'CANCELLED' },
+      });
+      hiddenRescueListings = res?.count ?? 0;
+    }
+
+    try {
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+      revalidateTag('restaurant-menu', 'default');
+      revalidateTag(`restaurant-${updated.slug}`, 'default');
+    } catch {
+      // Ignore outside Next.js request cache context (e.g., unit tests)
+    }
 
     return NextResponse.json({
       success: true,
       isClosedEarly: closeEarly,
       closedEarlyUntil: updated.closedEarlyUntil ? updated.closedEarlyUntil.toISOString() : null,
       closedEarlyReason: updated.closedEarlyReason ?? null,
+      activeOrderCount,
+      hiddenRescueListings,
     });
   } catch (error) {
     console.error('[Restaurant EarlyClose POST] Error:', error instanceof Error ? error.message : 'Unknown');

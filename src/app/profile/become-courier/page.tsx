@@ -137,7 +137,7 @@ export default function BecomeCourierPage() {
       setCurrentRole(data.currentRole || 'CUSTOMER');
       setApplication(data.application || null);
       if (data.userDefaults) {
-        setCity((prev) => prev || data.userDefaults.city || 'Karabük');
+        setCity((prev) => prev || data.userDefaults.city || '');
         setPhone((prev) => prev || data.userDefaults.phone || '');
       }
       setError(null);
@@ -156,11 +156,43 @@ export default function BecomeCourierPage() {
         const data = await res.json();
         if (cancelled) return;
         if (!res.ok) throw new Error(data.error || 'Failed to load courier application');
-        setCurrentRole(data.currentRole || 'CUSTOMER');
-        setApplication(data.application || null);
-        if (data.userDefaults) {
-          setCity((prev) => prev || data.userDefaults.city || 'Karabük');
+        const nextRole = data.currentRole || 'CUSTOMER';
+        const nextApp: CourierApplicationRecord | null = data.application || null;
+        setCurrentRole(nextRole);
+        setApplication(nextApp);
+
+        // Prefill form from previous REJECTED application so user doesn't re-enter everything
+        if (nextApp && nextApp.status === 'REJECTED') {
+          setCity((prev) => prev || nextApp.city || data.userDefaults?.city || '');
+          setPhone((prev) => prev || nextApp.phone || data.userDefaults?.phone || '');
+          setVehicleType(nextApp.vehicleType || 'MOTORCYCLE');
+          setLicensePlate((prev) => prev || nextApp.licensePlate || '');
+          setLicenseNumber((prev) => prev || nextApp.licenseNumber || '');
+          setNationalIdNumber((prev) => prev || nextApp.nationalIdNumber || '');
+          setLicenseImageUrl((prev) => prev ?? nextApp.licenseImageUrl ?? null);
+          setVehicleImageUrl((prev) => prev ?? nextApp.vehicleImageUrl ?? null);
+          setNotes((prev) => prev || nextApp.notes || '');
+        } else if (data.userDefaults) {
+          setCity((prev) => prev || data.userDefaults.city || '');
           setPhone((prev) => prev || data.userDefaults.phone || '');
+        }
+
+        // Auto-activate fresh JWT role & jump to /courier when redirected with ?activate=1
+        const wantsActivate =
+          typeof window !== 'undefined' &&
+          new URLSearchParams(window.location.search).get('activate') === '1';
+        if (wantsActivate && nextRole === 'COURIER') {
+          setActivatingPortal(true);
+          try {
+            await updateSession();
+          } catch {
+            // Proceed anyway
+          }
+          if (!cancelled) {
+            router.replace('/courier');
+            router.refresh();
+          }
+          return;
         }
         setError(null);
       } catch (err) {
@@ -174,7 +206,7 @@ export default function BecomeCourierPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [router, updateSession]);
 
   const handleSubmitApplication = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { RescueReason } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { getIstanbulRescueWindow } from '@/lib/rescue-utils';
+import { getRescueWindowForTimezone } from '@/lib/rescue-utils';
+import { getZonedDateParts, zonedWallTimeToUtc } from '@/lib/search-params';
 
 const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -38,33 +39,35 @@ const bulkRescueSchema = z.object({
 
 function computeWindowWithOptionalOverride(
   now: Date,
+  timezone: string = 'Europe/Istanbul',
   pickupStart?: string,
   pickupEnd?: string
 ) {
-  const istanbul = getIstanbulRescueWindow(now);
-  const listingDate = new Date(now);
-  listingDate.setHours(0, 0, 0, 0);
+  const tzWindow = getRescueWindowForTimezone(now, timezone);
+  const { year, month, day, hour, minute } = getZonedDateParts(now, timezone);
+  const listingDate = zonedWallTimeToUtc(year, month, day, 0, 0, timezone);
 
-  let startTime = istanbul.windowStart;
-  let endTime = istanbul.windowEnd;
+  let startTime = tzWindow.windowStart;
+  let endTime = tzWindow.windowEnd;
 
   if (pickupStart && pickupEnd) {
     const [sh, sm] = pickupStart.split(':').map(Number);
     const [eh, em] = pickupEnd.split(':').map(Number);
-    const IST_OFFSET = 3 * 60 * 60 * 1000;
-    const shifted = new Date(now.getTime() + IST_OFFSET);
-    const y = shifted.getUTCFullYear();
-    const m = shifted.getUTCMonth();
-    const d = shifted.getUTCDate();
+    const crossesMidnight = eh < sh || (eh === sh && em <= sm);
+    const isCurrentlyInPostMidnightTail =
+      crossesMidnight && (hour < eh || (hour === eh && minute < em));
 
-    const customStart = new Date(Date.UTC(y, m, d, sh, sm, 0, 0) - IST_OFFSET);
-    let customEnd = new Date(Date.UTC(y, m, d, eh, em, 0, 0) - IST_OFFSET);
-    if (customEnd <= customStart) {
-      // Crosses midnight (e.g., 21:00 -> 02:00)
-      customEnd = new Date(customEnd.getTime() + 24 * 60 * 60 * 1000);
+    if (isCurrentlyInPostMidnightTail) {
+      // Currently past midnight inside tonight's active overnight window (e.g., 00:30 for 21:00-02:00)
+      startTime = zonedWallTimeToUtc(year, month, day - 1, sh, sm, timezone);
+      endTime = zonedWallTimeToUtc(year, month, day, eh, em, timezone);
+    } else if (crossesMidnight) {
+      startTime = zonedWallTimeToUtc(year, month, day, sh, sm, timezone);
+      endTime = zonedWallTimeToUtc(year, month, day + 1, eh, em, timezone);
+    } else {
+      startTime = zonedWallTimeToUtc(year, month, day, sh, sm, timezone);
+      endTime = zonedWallTimeToUtc(year, month, day, eh, em, timezone);
     }
-    startTime = customStart;
-    endTime = customEnd;
   }
 
   const isCurrentlyActive = now >= startTime && now < endTime;
@@ -73,7 +76,7 @@ function computeWindowWithOptionalOverride(
     listingDate,
     startTime,
     endTime,
-    status: isCurrentlyActive || istanbul.isActive ? ('ACTIVE' as const) : ('SCHEDULED' as const),
+    status: isCurrentlyActive ? ('ACTIVE' as const) : ('SCHEDULED' as const),
   };
 }
 
@@ -154,7 +157,7 @@ export async function POST(request: NextRequest) {
 
     const restaurant = await prisma.restaurant.findUnique({
       where: { id: restaurantId },
-      select: { id: true, ownerId: true },
+      select: { id: true, ownerId: true, timezone: true },
     });
 
     if (!restaurant || (restaurant.ownerId !== session.user.id && session.user.role !== 'ADMIN')) {
@@ -162,13 +165,18 @@ export async function POST(request: NextRequest) {
     }
 
     const now = new Date();
-    const window = computeWindowWithOptionalOverride(now, pickupStart, pickupEnd);
+    const window = computeWindowWithOptionalOverride(
+      now,
+      restaurant.timezone || 'Europe/Istanbul',
+      pickupStart,
+      pickupEnd
+    );
 
     await prisma.$transaction(async (tx) => {
       for (const item of items) {
         const menuItem = await tx.menuItem.findFirst({
           where: { id: item.menuItemId, restaurantId },
-          select: { id: true, price: true, maxDailyQuantity: true },
+          select: { id: true, name: true, price: true, maxDailyQuantity: true, approvalStatus: true },
         });
 
         if (!menuItem) {
@@ -185,6 +193,12 @@ export async function POST(request: NextRequest) {
             data: { status: 'CANCELLED' },
           });
           continue;
+        }
+
+        if (menuItem.approvalStatus && menuItem.approvalStatus !== 'APPROVED') {
+          throw new Error(
+            `UNAPPROVED_ITEM:Menu item "${menuItem.name || menuItem.id}" must be approved by an administrator before listing in Nightly Food Rescue.`
+          );
         }
 
         const effectiveQty = item.quantity ?? menuItem.maxDailyQuantity ?? 10;
@@ -205,6 +219,11 @@ export async function POST(request: NextRequest) {
         });
 
         if (existingRescue) {
+          if (effectiveQty < existingRescue.quantityClaimed) {
+            throw new Error(
+              `CLAIMED_LIMIT:Quantity (${effectiveQty}) cannot be lower than the ${existingRescue.quantityClaimed} portion(s) already claimed tonight.`
+            );
+          }
           await tx.nightlyRescueItem.update({
             where: { id: existingRescue.id },
             data: {
@@ -278,6 +297,12 @@ export async function POST(request: NextRequest) {
     }
     if (msg.startsWith('STOCK_LIMIT:')) {
       return NextResponse.json({ error: msg.slice('STOCK_LIMIT:'.length) }, { status: 400 });
+    }
+    if (msg.startsWith('UNAPPROVED_ITEM:')) {
+      return NextResponse.json({ error: msg.slice('UNAPPROVED_ITEM:'.length) }, { status: 400 });
+    }
+    if (msg.startsWith('CLAIMED_LIMIT:')) {
+      return NextResponse.json({ error: msg.slice('CLAIMED_LIMIT:'.length) }, { status: 400 });
     }
     console.error('[RescueBulk POST] Error:', msg || 'Unknown');
     return NextResponse.json({ error: 'Failed to update rescue items' }, { status: 500 });

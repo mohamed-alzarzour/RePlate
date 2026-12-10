@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { getIstanbulRescueWindow } from '@/lib/rescue-utils';
 import { calculateDistanceKm } from '@/lib/search-params';
+import { areCitiesMatching } from '@/lib/city-match';
 import type { RescueItem, RescueReason, RescueResponse } from '@/types/rescue';
 
 export async function GET(request: NextRequest) {
@@ -38,7 +39,7 @@ export async function GET(request: NextRequest) {
       items: [],
     };
 
-    // Fetch genuinely active, in-window rescue listings from approved active restaurants
+    // Fetch genuinely active, in-window rescue listings from open, approved, active restaurants
     const rawItems = await prisma.nightlyRescueItem.findMany({
       where: {
         status: 'ACTIVE',
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
         restaurant: {
           isActive: true,
           isApproved: true,
-          ...(cityFilter ? { city: { equals: cityFilter, mode: 'insensitive' } } : {}),
+          OR: [{ closedEarlyUntil: null }, { closedEarlyUntil: { lte: now } }],
         },
       },
       include: {
@@ -55,6 +56,7 @@ export async function GET(request: NextRequest) {
           select: {
             id: true,
             name: true,
+            city: true,
             slug: true,
             imageUrl: true,
             latitude: true,
@@ -74,11 +76,14 @@ export async function GET(request: NextRequest) {
         },
       },
       orderBy: [{ discountPercent: 'desc' }, { listingEndTime: 'asc' }],
-      take: 100,
+      take: 150,
     });
 
     const mappedItems: RescueItem[] = [];
     for (const item of rawItems) {
+      if (cityFilter && !areCitiesMatching(item.restaurant.city, cityFilter)) {
+        continue;
+      }
       const quantityLeft = item.quantityAvailable - item.quantityClaimed;
       if (quantityLeft <= 0) continue;
 
@@ -99,6 +104,7 @@ export async function GET(request: NextRequest) {
         id: item.id,
         restaurantId: item.restaurant.id,
         restaurantName: item.restaurant.name,
+        restaurantCity: item.restaurant.city,
         restaurantSlug: item.restaurant.slug,
         restaurantImage: item.restaurant.imageUrl || '/images/placeholder-restaurant.svg',
         restaurantDeliveryFee: item.restaurant.deliveryFee,

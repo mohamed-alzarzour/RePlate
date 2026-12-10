@@ -73,6 +73,7 @@ export async function GET(request: NextRequest) {
         where: {
           restaurantId,
           createdAt: { gte: from, lte: to },
+          paymentStatus: { not: 'PROCESSING' },
           status: { notIn: ['CANCELLED', 'REFUNDED'] },
         },
         include: {
@@ -85,6 +86,7 @@ export async function GET(request: NextRequest) {
         where: {
           restaurantId,
           createdAt: { gte: from, lte: to },
+          paymentStatus: { not: 'PROCESSING' },
         },
         select: {
           id: true,
@@ -92,6 +94,7 @@ export async function GET(request: NextRequest) {
           status: true,
           total: true,
           subtotal: true,
+          currency: true,
           isRescueOrder: true,
           createdAt: true,
           items: { select: { name: true, quantity: true } },
@@ -109,7 +112,8 @@ export async function GET(request: NextRequest) {
       }),
     ]);
 
-    // Real financial breakdown
+    // Real financial breakdown + COD (CASH) vs Stripe Card settlement split
+    const currency = orders[0]?.currency || allOrders[0]?.currency || 'TRY';
     const grossRevenue = round2(orders.reduce((sum, o) => sum + (o.subtotal || 0), 0));
     const discounts = round2(orders.reduce((sum, o) => sum + (o.discount || 0), 0));
     const deliveryAndTax = round2(
@@ -123,6 +127,18 @@ export async function GET(request: NextRequest) {
     const commission = round2(grossRevenue * commissionRate);
     const netPayout = round2(Math.max(0, grossRevenue - discounts - commission));
     const totalOrders = orders.length;
+
+    const codOrders = orders.filter((o) => o.paymentMethod === 'CASH');
+    const cardOrders = orders.filter((o) => o.paymentMethod !== 'CASH');
+    const codRevenue = round2(codOrders.reduce((s, o) => s + (o.subtotal || 0), 0));
+    const codCustomerTotal = round2(codOrders.reduce((s, o) => s + (o.total || 0), 0));
+    const codCommissionOwed = round2(codRevenue * commissionRate);
+    const cardRevenue = round2(cardOrders.reduce((s, o) => s + (o.subtotal || 0), 0));
+    const cardDiscounts = round2(cardOrders.reduce((s, o) => s + (o.discount || 0), 0));
+    const cardCustomerTotal = round2(cardOrders.reduce((s, o) => s + (o.total || 0), 0));
+    const cardCommission = round2(cardRevenue * commissionRate);
+    const cardNetPayout = round2(Math.max(0, cardRevenue - cardDiscounts - cardCommission));
+    const netPlatformSettlement = round2(cardNetPayout - codCommissionOwed);
 
     // Overview KPIs (today & 7-day rolling windows)
     const todayStart = startOfDay(now);
@@ -237,6 +253,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       period: { from: from.toISOString(), to: to.toISOString() },
+      currency,
       sales: {
         gross: grossRevenue,
         net: netPayout,
@@ -248,6 +265,15 @@ export async function GET(request: NextRequest) {
         tips,
         customerTotal,
         count: totalOrders,
+        codRevenue,
+        codCustomerTotal,
+        codOrdersCount: codOrders.length,
+        codCommissionOwed,
+        cardRevenue,
+        cardCustomerTotal,
+        cardOrdersCount: cardOrders.length,
+        cardNetPayout,
+        netPlatformSettlement,
       },
       rescue: rescueEfficiency,
       topItems: { byRevenue: topByRevenue, byQuantity: topByQuantity },

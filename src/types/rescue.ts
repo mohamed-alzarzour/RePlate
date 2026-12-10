@@ -4,6 +4,7 @@ export interface RescueItem {
   id: string;
   restaurantId: string;
   restaurantName: string;
+  restaurantCity?: string;
   restaurantSlug: string;
   restaurantImage: string;
   restaurantDeliveryFee: number;

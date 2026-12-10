@@ -190,6 +190,20 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'End date must be after start date' }, { status: 400 });
     }
 
+    // Strict ownership check when changing target menuItemId on an existing offer
+    if (updates.menuItemId) {
+      const targetItem = await prisma.menuItem.findUnique({
+        where: { id: updates.menuItemId },
+        select: { id: true, restaurantId: true },
+      });
+      if (!targetItem || targetItem.restaurantId !== existing.restaurantId) {
+        return NextResponse.json(
+          { error: 'Menu item does not belong to this restaurant' },
+          { status: 400 }
+        );
+      }
+    }
+
     const offer = await prisma.offer.update({
       where: { id },
       data: {

@@ -30,7 +30,11 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { RestaurantOverview } from '@/presentation/components/features/restaurant/RestaurantOverview';
-import { MenuManagement, type MenuItem } from '@/presentation/components/features/restaurant/MenuManagement';
+import {
+  MenuManagement,
+  type MenuItem,
+  type MenuModRequestFeedback,
+} from '@/presentation/components/features/restaurant/MenuManagement';
 import { RestaurantSettings } from '@/presentation/components/features/restaurant/RestaurantSettings';
 import { OrdersManagement } from '@/presentation/components/features/restaurant/OrdersManagement';
 import { RescuePickupVerifier } from '@/presentation/components/features/restaurant/RescuePickupVerifier';
@@ -154,6 +158,7 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
   const [ownedRestaurants, setOwnedRestaurants] = useState<OwnedRestaurantSummary[]>([]);
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [pendingRequest, setPendingRequest] = useState<PendingModReq | null>(null);
+  const [menuModificationRequests, setMenuModificationRequests] = useState<MenuModRequestFeedback[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [showAddBranchWizard, setShowAddBranchWizard] = useState(false);
@@ -188,6 +193,7 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
 
       setOwnedRestaurants(data.restaurants || []);
       setPendingRequest(data.pendingRequest || null);
+      setMenuModificationRequests(data.menuModificationRequests || []);
 
       if (data.needsSetup || !data.restaurant) {
         setNeedsSetup(true);
@@ -221,6 +227,7 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
 
         setOwnedRestaurants(data.restaurants || []);
         setPendingRequest(data.pendingRequest || null);
+        setMenuModificationRequests(data.menuModificationRequests || []);
 
         if (data.needsSetup || !data.restaurant) {
           setNeedsSetup(true);
@@ -345,6 +352,7 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
               ...prev,
               closedEarlyUntil: data.closedEarlyUntil,
               closedEarlyReason: data.closedEarlyReason,
+              ...(closeEarly ? { isRescueActive: false } : {}),
             }
           : null
       );
@@ -643,6 +651,7 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
                 restaurantId={restaurant?.id}
                 initialItems={restaurant?.menuItems}
                 availableCategories={restaurant?.enabledCategories || []}
+                menuModificationRequests={menuModificationRequests}
                 onUpdate={() => fetchRestaurant(restaurant?.id)}
               />
             )}
@@ -715,10 +724,18 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
             </div>
             <div className="p-5 space-y-3 text-sm">
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-                Your store will immediately stop receiving new customer orders and display as{' '}
-                <strong>Closed Early</strong>. It will automatically reopen at your next scheduled
-                opening time — or you can click <strong>Reopen Store Now</strong> anytime.
+                Your store will immediately stop receiving new customer orders, hide active Nightly
+                Food Rescue listings, and display as <strong>Closed Early</strong>. It will
+                automatically reopen at your next scheduled opening time — or you can click{' '}
+                <strong>Reopen Store Now</strong> anytime.
               </div>
+              {pendingOrderCount > 0 && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 font-medium">
+                  Heads up: You currently have <strong>{pendingOrderCount}</strong> active order
+                  {pendingOrderCount === 1 ? '' : 's'} in your queue. Closing early prevents new
+                  orders, but you must still prepare, hand over, or cancel existing orders.
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">
                   Optional Note for Customers

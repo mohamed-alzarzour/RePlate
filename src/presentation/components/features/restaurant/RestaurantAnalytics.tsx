@@ -28,9 +28,11 @@ import {
   Legend,
 } from 'recharts';
 import { subDays } from 'date-fns';
+import { formatMoney } from '@/lib/currency';
 
 interface AnalyticsData {
   period: { from: string; to: string };
+  currency?: string;
   sales: {
     gross: number;
     net: number;
@@ -41,6 +43,15 @@ interface AnalyticsData {
     deliveryAndTax: number;
     customerTotal: number;
     count: number;
+    codRevenue?: number;
+    codCustomerTotal?: number;
+    codOrdersCount?: number;
+    codCommissionOwed?: number;
+    cardRevenue?: number;
+    cardCustomerTotal?: number;
+    cardOrdersCount?: number;
+    cardNetPayout?: number;
+    netPlatformSettlement?: number;
   };
   rescue: { listed: number; sold: number; rate: number };
   topItems: {
@@ -201,9 +212,12 @@ export function RestaurantAnalytics({ restaurantId }: RestaurantAnalyticsProps =
             <span className="text-sm font-medium text-gray-500">True Net Payout</span>
             <DollarSign className="w-4 h-4 text-green-600" />
           </div>
-          <h3 className="text-2xl font-bold text-green-600">₺{data.sales.netPayout.toFixed(2)}</h3>
+          <h3 className="text-2xl font-bold text-green-600">
+            {formatMoney(data.sales.netPayout, data.currency || 'TRY')}
+          </h3>
           <p className="text-xs text-gray-500 mt-1">
-            Gross: ₺{data.sales.gross.toFixed(2)} • Discounts: -₺{data.sales.discounts.toFixed(2)}
+            Gross: {formatMoney(data.sales.gross, data.currency || 'TRY')} • Discounts: -
+            {formatMoney(data.sales.discounts, data.currency || 'TRY')}
           </p>
         </motion.div>
 
@@ -219,9 +233,11 @@ export function RestaurantAnalytics({ restaurantId }: RestaurantAnalyticsProps =
             </span>
             <Percent className="w-4 h-4 text-purple-600" />
           </div>
-          <h3 className="text-2xl font-bold text-gray-900">₺{data.sales.commission.toFixed(2)}</h3>
+          <h3 className="text-2xl font-bold text-gray-900">
+            {formatMoney(data.sales.commission, data.currency || 'TRY')}
+          </h3>
           <p className="text-xs text-gray-500 mt-1">
-            Delivery &amp; Tax: ₺{data.sales.deliveryAndTax.toFixed(2)}
+            Delivery &amp; Tax: {formatMoney(data.sales.deliveryAndTax, data.currency || 'TRY')}
           </p>
         </motion.div>
 
@@ -257,6 +273,46 @@ export function RestaurantAnalytics({ restaurantId }: RestaurantAnalyticsProps =
           </p>
         </motion.div>
       </div>
+
+      {/* COD vs. Stripe Card Payout Reconciliation */}
+      {typeof data.sales.cardRevenue === 'number' && typeof data.sales.codRevenue === 'number' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
+            <p className="text-xs font-semibold uppercase tracking-wide text-blue-600 mb-1">
+              Stripe Card Sales ({data.sales.cardOrdersCount ?? 0} orders)
+            </p>
+            <p className="text-xl font-bold text-gray-900">
+              {formatMoney(data.sales.cardRevenue, data.currency || 'TRY')}
+            </p>
+            <p className="text-xs text-gray-500 mt-1">
+              Net Card Payout: {formatMoney(data.sales.cardNetPayout ?? 0, data.currency || 'TRY')}
+            </p>
+          </div>
+          <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
+            <p className="text-xs font-semibold uppercase tracking-wide text-amber-600 mb-1">
+              Cash on Delivery / Pickup ({data.sales.codOrdersCount ?? 0} orders)
+            </p>
+            <p className="text-xl font-bold text-gray-900">
+              {formatMoney(data.sales.codRevenue, data.currency || 'TRY')}
+            </p>
+            <p className="text-xs text-gray-500 mt-1">
+              Commission on Cash: -
+              {formatMoney(data.sales.codCommissionOwed ?? 0, data.currency || 'TRY')}
+            </p>
+          </div>
+          <div className="bg-emerald-50/70 p-5 rounded-2xl shadow-sm border border-emerald-200">
+            <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700 mb-1">
+              Net Platform Settlement
+            </p>
+            <p className="text-xl font-bold text-emerald-800">
+              {formatMoney(data.sales.netPlatformSettlement ?? 0, data.currency || 'TRY')}
+            </p>
+            <p className="text-xs text-emerald-700 mt-1">
+              Card Net Payout minus Cash Commission Owed
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

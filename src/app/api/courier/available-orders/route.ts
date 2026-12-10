@@ -1,9 +1,10 @@
 // API Route: GET /api/courier/available-orders
-// Returns courier profile, active assigned deliveries, available delivery pickups, and completed count.
+// Returns courier profile, active assigned deliveries, city-scoped available pickups, and completed count.
 import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { calculateDistanceKm } from '@/lib/search-params';
+import { areCitiesMatching } from '@/lib/city-match';
 
 export async function GET() {
   try {
@@ -15,35 +16,44 @@ export async function GET() {
       return NextResponse.json({ error: 'Forbidden — Courier role required' }, { status: 403 });
     }
 
-    const [profile, availableOrders, myActiveOrders, completedToday] = await Promise.all([
-      prisma.courierProfile.upsert({
-        where: { userId: session.user.id },
-        update: {},
-        create: { userId: session.user.id, vehicleType: 'MOTORCYCLE', isAvailable: true },
-      }),
-      prisma.order.findMany({
-        where: {
-          deliveryType: 'DELIVERY',
-          courierId: null,
-          status: { in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'] },
-        },
-        include: {
-          restaurant: {
-            select: {
-              id: true,
-              name: true,
-              address: true,
-              city: true,
-              latitude: true,
-              longitude: true,
-              phone: true,
+    const isAdmin = session.user.role === 'ADMIN';
+
+    const profile = await prisma.courierProfile.upsert({
+      where: { userId: session.user.id },
+      update: {},
+      create: { userId: session.user.id, vehicleType: 'MOTORCYCLE', isAvailable: true },
+    });
+
+    const courierCity = profile.city?.trim() || '';
+    const canViewAvailable = isAdmin || (Boolean(courierCity) && profile.isAvailable);
+
+    const [rawAvailableOrders, myActiveOrders, completedToday] = await Promise.all([
+      canViewAvailable
+        ? prisma.order.findMany({
+            where: {
+              deliveryType: 'DELIVERY',
+              courierId: null,
+              paymentStatus: { not: 'PROCESSING' },
+              status: { in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'] },
             },
-          },
-          items: { select: { id: true, name: true, quantity: true } },
-        },
-        orderBy: [{ status: 'desc' }, { createdAt: 'asc' }],
-        take: 30,
-      }),
+            include: {
+              restaurant: {
+                select: {
+                  id: true,
+                  name: true,
+                  address: true,
+                  city: true,
+                  latitude: true,
+                  longitude: true,
+                  phone: true,
+                },
+              },
+              items: { select: { id: true, name: true, quantity: true } },
+            },
+            orderBy: [{ status: 'desc' }, { createdAt: 'asc' }],
+            take: 100,
+          })
+        : Promise.resolve([]),
       prisma.order.findMany({
         where: {
           courierId: session.user.id,
@@ -75,7 +85,17 @@ export async function GET() {
       }),
     ]);
 
-    const formatOrder = (o: (typeof availableOrders)[number]) => {
+    // Strict city isolation for couriers (admins can view all cities)
+    const availableOrders = isAdmin
+      ? rawAvailableOrders.slice(0, 30)
+      : rawAvailableOrders
+          .filter((o) => {
+            const targetCity = o.restaurant?.city || o.deliveryCity;
+            return Boolean(targetCity) && areCitiesMatching(targetCity, courierCity);
+          })
+          .slice(0, 30);
+
+    const formatOrder = (o: (typeof rawAvailableOrders)[number]) => {
       const distanceKm =
         o.deliveryLatitude && o.deliveryLongitude
           ? calculateDistanceKm(
@@ -91,8 +111,10 @@ export async function GET() {
         orderNumber: o.orderNumber,
         status: o.status,
         total: o.total,
+        currency: o.currency || 'TRY',
         tip: o.tip,
         deliveryFee: o.deliveryFee,
+        isRescueOrder: Boolean(o.isRescueOrder),
         paymentMethod: o.paymentMethod,
         paymentStatus: o.paymentStatus,
         deliveryAddress: o.deliveryAddress,
@@ -113,6 +135,7 @@ export async function GET() {
       success: true,
       profile,
       completedToday,
+      requiresCitySetup: !isAdmin && !courierCity,
       availableOrders: availableOrders.map(formatOrder),
       activeOrders: myActiveOrders.map((o) => ({
         ...formatOrder(o),

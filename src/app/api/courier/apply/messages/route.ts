@@ -52,14 +52,19 @@ export async function POST(request: NextRequest) {
     const d = parsed.data;
     const app = await prisma.courierApplication.findUnique({
       where: { id: d.applicationId },
-      include: { user: { select: { name: true } } },
+      include: { user: { select: { name: true, role: true } } },
     });
 
     if (!app || app.userId !== session.user.id) {
       return NextResponse.json({ error: 'Application not found' }, { status: 404 });
     }
 
-    if (app.status === 'APPROVED' || app.status === 'REJECTED') {
+    // Auto-detect legacy suspended courier whose app was still APPROVED while account was reverted from COURIER
+    const isLegacySuspendedAppeal =
+      app.status === 'APPROVED' && app.user.role !== 'COURIER';
+    const isSuspendedAppeal = app.status === 'SUSPENDED' || isLegacySuspendedAppeal;
+
+    if (app.status === 'REJECTED' || (app.status === 'APPROVED' && !isLegacySuspendedAppeal)) {
       return NextResponse.json(
         { error: 'This application has already been finalized.' },
         { status: 400 }
@@ -77,8 +82,6 @@ export async function POST(request: NextRequest) {
         },
         include: { sender: { select: { id: true, name: true, role: true } } },
       });
-
-      const isSuspendedAppeal = app.status === 'SUSPENDED';
 
       await tx.courierApplication.update({
         where: { id: app.id },
@@ -125,7 +128,6 @@ export async function POST(request: NextRequest) {
     }
 
     if (notifyAdminIds.size > 0) {
-      const isSuspendedAppeal = app.status === 'SUSPENDED';
       await prisma.notification.createMany({
         data: Array.from(notifyAdminIds).map((adminId) => ({
           userId: adminId,

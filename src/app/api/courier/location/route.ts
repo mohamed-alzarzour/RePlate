@@ -35,7 +35,40 @@ export async function POST(request: NextRequest) {
 
     const { latitude, longitude, isAvailable, vehicleType, city } = parsed.data;
     const now = new Date();
-    const cleanCity = city !== undefined ? (city && city.length > 0 ? city : null) : undefined;
+
+    // Prevent clearing operating city to empty/null, and prevent changing city mid-delivery
+    let cleanCity: string | undefined;
+    if (city !== undefined) {
+      const trimmed = (city || '').trim();
+      if (!trimmed) {
+        return NextResponse.json(
+          { error: 'Operating city cannot be empty. Enter a valid city name.' },
+          { status: 400 }
+        );
+      }
+      const existingProfile = await prisma.courierProfile.findUnique({
+        where: { userId: session.user.id },
+        select: { city: true },
+      });
+      if (existingProfile?.city && existingProfile.city.trim().toLowerCase() !== trimmed.toLowerCase()) {
+        const activeCount = await prisma.order.count({
+          where: {
+            courierId: session.user.id,
+            status: { in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP', 'ON_THE_WAY'] },
+          },
+        });
+        if (activeCount > 0) {
+          return NextResponse.json(
+            {
+              error:
+                'Finish or release your active deliveries before switching your operating city.',
+            },
+            { status: 409 }
+          );
+        }
+      }
+      cleanCity = trimmed;
+    }
 
     const profile = await prisma.courierProfile.upsert({
       where: { userId: session.user.id },

@@ -196,6 +196,12 @@ export async function PUT(
           where: { id: itemId },
           data: { isAvailable: input.isAvailable },
         });
+        try {
+          revalidateTag('restaurant-menu', 'default');
+          revalidateTag('restaurants', 'default');
+        } catch {
+          // Ignore outside Next.js cache context
+        }
       }
 
       return NextResponse.json({
@@ -227,7 +233,8 @@ export async function PUT(
     if (input.dietaryTags !== undefined) dataToUpdate.dietaryTags = input.dietaryTags;
     if (input.isAvailable !== undefined) dataToUpdate.isAvailable = input.isAvailable;
 
-    if (menuItem.approvalStatus === 'REJECTED' && hasApprovalGatedEdits) {
+    const isResubmittingRejected = menuItem.approvalStatus === 'REJECTED' && hasApprovalGatedEdits;
+    if (isResubmittingRejected) {
       dataToUpdate.approvalStatus = 'PENDING';
     }
 
@@ -255,13 +262,79 @@ export async function PUT(
       include: { itemOptions: { include: { choices: true } } },
     });
 
+    // Zero-limbo guarantee: editing a REJECTED or PENDING/CHANGES_REQUESTED item ensures an active PENDING ModificationRequest exists!
+    let resubmittedModId: string | null = null;
+    if (
+      hasApprovalGatedEdits &&
+      (menuItem.approvalStatus === 'REJECTED' || menuItem.approvalStatus === 'PENDING')
+    ) {
+      const snapshotData: Prisma.InputJsonValue = {
+        name: updatedItem.name,
+        description: updatedItem.description,
+        price: updatedItem.price,
+        category: updatedItem.category,
+        imageUrl: updatedItem.imageUrl ?? null,
+        ingredients: updatedItem.ingredients ?? null,
+        nutritionInfo: updatedItem.nutritionInfo ?? null,
+        calories: updatedItem.calories ?? null,
+        prepTime: updatedItem.prepTime ?? null,
+        allergens: updatedItem.allergens ?? [],
+        dietaryTags: updatedItem.dietaryTags ?? [],
+      };
+
+      const existingOpenReq = await prisma.modificationRequest.findFirst({
+        where: {
+          restaurantId: menuItem.restaurantId,
+          relatedMenuItemId: itemId,
+          status: { in: ['PENDING', 'CHANGES_REQUESTED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (existingOpenReq) {
+        const updatedReq = await prisma.modificationRequest.update({
+          where: { id: existingOpenReq.id },
+          data: {
+            data: snapshotData,
+            status: 'PENDING',
+            adminNote: existingOpenReq.status === 'CHANGES_REQUESTED' ? null : existingOpenReq.adminNote,
+          },
+        });
+        resubmittedModId = updatedReq.id;
+      } else {
+        const createdReq = await prisma.modificationRequest.create({
+          data: {
+            restaurantId: menuItem.restaurantId,
+            relatedMenuItemId: itemId,
+            type: 'NEW_MENU_ITEM',
+            data: snapshotData,
+            targetCity: menuItem.restaurant.city,
+            status: 'PENDING',
+          },
+        });
+        resubmittedModId = createdReq.id;
+      }
+    }
+
     try {
       revalidateTag('restaurant-menu', 'default');
+      revalidateTag('restaurants', 'default');
     } catch {
       // Ignore outside Next.js cache context
     }
 
-    return NextResponse.json({ menuItem: updatedItem });
+    return NextResponse.json({
+      menuItem: updatedItem,
+      ...(resubmittedModId
+        ? {
+            pendingApproval: true,
+            modificationId: resubmittedModId,
+            message: isResubmittingRejected
+              ? 'Rejected menu item revised and resubmitted for Admin Approval'
+              : 'Menu item changes submitted for Admin Approval',
+          }
+        : {}),
+    });
   } catch (error) {
     console.error('[RestaurantMenu PUT] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to update menu item' }, { status: 500 });
@@ -296,12 +369,37 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
     }
 
+    // Auto-close any open modification requests and cancel active rescue listings referencing this dish
+    if (typeof prisma.modificationRequest?.updateMany === 'function') {
+      await prisma.modificationRequest.updateMany({
+        where: {
+          relatedMenuItemId: itemId,
+          status: { in: ['PENDING', 'CHANGES_REQUESTED'] },
+        },
+        data: {
+          status: 'REJECTED',
+          adminNote: 'Automatically closed because the menu item was deleted by the restaurant owner.',
+        },
+      });
+    }
+
+    if (typeof prisma.nightlyRescueItem?.updateMany === 'function') {
+      await prisma.nightlyRescueItem.updateMany({
+        where: {
+          menuItemId: itemId,
+          status: { in: ['ACTIVE', 'SCHEDULED'] },
+        },
+        data: { status: 'CANCELLED' },
+      });
+    }
+
     await prisma.menuItem.delete({
       where: { id: itemId },
     });
 
     try {
       revalidateTag('restaurant-menu', 'default');
+      revalidateTag('restaurants', 'default');
     } catch {
       // Ignore outside Next.js cache context
     }

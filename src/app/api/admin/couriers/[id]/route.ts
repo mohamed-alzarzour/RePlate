@@ -442,6 +442,7 @@ export async function PATCH(
             where: { id: ord.id },
             data: {
               courierId: null,
+              courierAssignedAt: null,
               statusHistory: {
                 create: {
                   status: ord.status,
@@ -471,6 +472,8 @@ export async function PATCH(
             where: { id: latestApp.id },
             data: {
               status: 'SUSPENDED',
+              // Keep latestApp.city synced with courier's actual operating city so appeals route to the suspending area admins
+              ...(primaryCity !== 'Unknown' ? { city: primaryCity } : {}),
               reviewNote: reason,
               reviewedByAdminId: ctx.adminId,
               reviewedAt: now,

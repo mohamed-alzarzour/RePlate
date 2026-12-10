@@ -65,20 +65,40 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ restaurant: null, restaurants: [], needsSetup: true });
     }
 
-    const pendingRequest = await prisma.modificationRequest.findFirst({
-      where: {
-        restaurantId: restaurant.id,
-        type: 'INFO_UPDATE',
-        status: { in: ['PENDING', 'CHANGES_REQUESTED'] },
-      },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, status: true, adminNote: true, data: true },
-    });
+    const [pendingRequest, menuModificationRequests] = await Promise.all([
+      prisma.modificationRequest.findFirst({
+        where: {
+          restaurantId: restaurant.id,
+          type: 'INFO_UPDATE',
+          status: { in: ['PENDING', 'CHANGES_REQUESTED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true, adminNote: true, data: true },
+      }),
+      prisma.modificationRequest.findMany({
+        where: {
+          restaurantId: restaurant.id,
+          type: { in: ['NEW_MENU_ITEM', 'MENU_UPDATE'] },
+          status: { in: ['PENDING', 'CHANGES_REQUESTED', 'REJECTED'] },
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          type: true,
+          status: true,
+          adminNote: true,
+          relatedMenuItemId: true,
+          updatedAt: true,
+        },
+      }),
+    ]);
 
     return NextResponse.json({
       restaurant,
       restaurants: ownedRestaurants,
       pendingRequest,
+      menuModificationRequests,
     });
   } catch (error) {
     console.error('[Restaurant GET] Error:', error instanceof Error ? error.message : 'Unknown');
@@ -299,6 +319,16 @@ export async function PATCH(request: NextRequest) {
         });
       });
 
+      if (Object.keys(directUpdate).length > 0) {
+        try {
+          revalidateTag('homepage', 'default');
+          revalidateTag('restaurants', 'default');
+          revalidateTag('restaurant-menu', 'default');
+        } catch {
+          // Ignore outside Next.js cache context
+        }
+      }
+
       return NextResponse.json({
         success: true,
         pendingApproval: true,
@@ -313,9 +343,13 @@ export async function PATCH(request: NextRequest) {
       include: { menuItems: true, operatingHours: true },
     });
 
-    revalidateTag('homepage', 'default');
-    revalidateTag('restaurants', 'default');
-    revalidateTag('restaurant-menu', 'default');
+    try {
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+      revalidateTag('restaurant-menu', 'default');
+    } catch {
+      // Ignore outside Next.js cache context
+    }
 
     return NextResponse.json({ success: true, restaurant: updatedRestaurant });
   } catch (error) {
@@ -446,6 +480,13 @@ export async function POST(request: NextRequest) {
       },
       include: { operatingHours: true },
     });
+
+    try {
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+    } catch {
+      // Ignore outside Next.js cache context
+    }
 
     return NextResponse.json({ success: true, restaurant }, { status: 201 });
   } catch (error) {

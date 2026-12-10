@@ -122,10 +122,20 @@ const menuItemSchema = z.object({
 
 type MenuItemFormData = z.infer<typeof menuItemSchema>;
 
+export interface MenuModRequestFeedback {
+  id: string;
+  type: string;
+  status: string;
+  adminNote: string | null;
+  relatedMenuItemId: string | null;
+  updatedAt: string;
+}
+
 interface MenuManagementProps {
   restaurantId?: string;
   initialItems?: MenuItem[];
   availableCategories?: string[];
+  menuModificationRequests?: MenuModRequestFeedback[];
   onUpdate?: () => void;
 }
 
@@ -133,6 +143,7 @@ export function MenuManagement({
   restaurantId,
   initialItems = [],
   availableCategories = [],
+  menuModificationRequests = [],
   onUpdate,
 }: MenuManagementProps) {
   const [items, setItems] = useState<MenuItem[]>(initialItems);
@@ -317,7 +328,7 @@ export function MenuManagement({
     setIsSubmitting(true);
     setFeedback(null);
     try {
-      const payload = {
+      const fullPayload = {
         name: data.name,
         description: data.description,
         price: Number(data.price),
@@ -340,6 +351,58 @@ export function MenuManagement({
         restaurantId,
       };
 
+      // Diff only changed fields when updating an already APPROVED item so instant operational edits (e.g. stock/availability) never queue redundant admin approvals
+      let payload: Record<string, unknown> = fullPayload;
+      if (editingItem && editingItem.approvalStatus === 'APPROVED') {
+        const diff: Record<string, unknown> = { restaurantId };
+        if (fullPayload.name !== editingItem.name) diff.name = fullPayload.name;
+        if (fullPayload.description !== editingItem.description) {
+          diff.description = fullPayload.description;
+        }
+        if (fullPayload.price !== editingItem.price) diff.price = fullPayload.price;
+        if (fullPayload.category !== editingItem.category) diff.category = fullPayload.category;
+        if ((fullPayload.imageUrl ?? null) !== (editingItem.imageUrl ?? null)) {
+          diff.imageUrl = fullPayload.imageUrl;
+        }
+        if ((fullPayload.ingredients ?? null) !== (editingItem.ingredients ?? null)) {
+          diff.ingredients = fullPayload.ingredients;
+        }
+        if ((fullPayload.nutritionInfo ?? null) !== (editingItem.nutritionInfo ?? null)) {
+          diff.nutritionInfo = fullPayload.nutritionInfo;
+        }
+        if ((fullPayload.maxDailyQuantity ?? null) !== (editingItem.maxDailyQuantity ?? null)) {
+          diff.maxDailyQuantity = fullPayload.maxDailyQuantity;
+        }
+        if ((fullPayload.calories ?? null) !== (editingItem.calories ?? null)) {
+          diff.calories = fullPayload.calories;
+        }
+        if ((fullPayload.prepTime ?? null) !== (editingItem.prepTime ?? null)) {
+          diff.prepTime = fullPayload.prepTime;
+        }
+        if (JSON.stringify(fullPayload.allergens) !== JSON.stringify(editingItem.allergens || [])) {
+          diff.allergens = fullPayload.allergens;
+        }
+        if (
+          JSON.stringify(fullPayload.dietaryTags) !== JSON.stringify(editingItem.dietaryTags || [])
+        ) {
+          diff.dietaryTags = fullPayload.dietaryTags;
+        }
+        const prevOptionsNormalized = (editingItem.itemOptions || []).map((o) => ({
+          name: o.name,
+          isRequired: o.isRequired,
+          minSelect: o.minSelect,
+          maxSelect: o.maxSelect,
+          choices: o.choices.map((c) => ({ name: c.name, priceAdd: c.priceAdd })),
+        }));
+        if (JSON.stringify(sanitizedOptions) !== JSON.stringify(prevOptionsNormalized)) {
+          diff.itemOptions = sanitizedOptions;
+        }
+        if (fullPayload.isAvailable !== editingItem.isAvailable) {
+          diff.isAvailable = fullPayload.isAvailable;
+        }
+        payload = diff;
+      }
+
       const res = editingItem
         ? await fetch(`/api/restaurant/menu/${editingItem.id}`, {
             method: 'PUT',
@@ -349,7 +412,7 @@ export function MenuManagement({
         : await fetch('/api/restaurant/menu', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            body: JSON.stringify(fullPayload),
           });
 
       const result = await res.json();
@@ -498,7 +561,13 @@ export function MenuManagement({
         </div>
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredItems.map((item) => (
+          {filteredItems.map((item) => {
+            const modReq = menuModificationRequests.find((r) => r.relatedMenuItemId === item.id);
+            const showActionBanner =
+              item.approvalStatus === 'REJECTED' ||
+              modReq?.status === 'CHANGES_REQUESTED' ||
+              (item.approvalStatus === 'APPROVED' && modReq?.status === 'PENDING');
+            return (
             <div
               key={item.id}
               className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden flex flex-col"
@@ -574,6 +643,40 @@ export function MenuManagement({
                       </span>
                     ))}
                   </div>
+
+                  {showActionBanner && (
+                    <div
+                      className={`mt-2.5 p-2.5 rounded-xl border text-[11px] space-y-1.5 ${
+                        item.approvalStatus === 'REJECTED'
+                          ? 'bg-red-50 border-red-200 text-red-800'
+                          : modReq?.status === 'CHANGES_REQUESTED'
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-blue-50 border-blue-200 text-blue-800'
+                      }`}
+                    >
+                      <p className="font-bold">
+                        {item.approvalStatus === 'REJECTED'
+                          ? 'Admin Rejected — Revision Needed'
+                          : modReq?.status === 'CHANGES_REQUESTED'
+                            ? 'Admin Requested Changes'
+                            : 'Menu Edit Pending Admin Review'}
+                      </p>
+                      {modReq?.adminNote && (
+                        <p className="leading-snug opacity-95">{modReq.adminNote}</p>
+                      )}
+                      {(item.approvalStatus === 'REJECTED' ||
+                        modReq?.status === 'CHANGES_REQUESTED') && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-current rounded-lg font-bold hover:opacity-90"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Fix &amp; Resubmit
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between pt-3 border-t border-gray-100">
@@ -610,7 +713,8 @@ export function MenuManagement({
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

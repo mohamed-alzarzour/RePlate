@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { DualImageInput } from '../../common/DualImageInput';
+import { ALL_PRESET_WORLD_CITIES } from '@/lib/world-cities';
 
 interface OperatingHourEntry {
   day: string;
@@ -161,22 +162,6 @@ const CUISINES = [
   'Vegetarian',
 ];
 
-const TURKISH_CITIES = [
-  'Karabük',
-  'Safranbolu',
-  'Istanbul',
-  'Ankara',
-  'Izmir',
-  'Bursa',
-  'Antalya',
-  'Gaziantep',
-  'Konya',
-  'Adana',
-  'Trabzon',
-  'Eskişehir',
-  'Other',
-];
-
 const DAY_FORMAT_MAP: Record<string, string> = {
   MONDAY: 'Monday',
   TUESDAY: 'Tuesday',
@@ -248,6 +233,7 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
   const [showSuccess, setShowSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingRequest, setPendingRequest] = useState<PendingReq | null>(null);
+  const [initialSnapshot, setInitialSnapshot] = useState<RestaurantSettingsFormData | null>(null);
 
   const {
     register,
@@ -299,7 +285,7 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
           const social = (r.socialMedia as Record<string, string> | null) || {};
           const rawHours = (pendingData.operatingHours as RawHourRow[] | undefined) || r.operatingHours;
 
-          reset({
+          const initialForm: RestaurantSettingsFormData = {
             name: (typeof pendingData.name === 'string' ? pendingData.name : r.name) || '',
             description:
               (typeof pendingData.description === 'string'
@@ -336,7 +322,9 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
             coverImage: r.coverImage || '',
             themeColor: r.themeColor || '#22C55E',
             operatingHours: mapHours(rawHours),
-          });
+          };
+          setInitialSnapshot(initialForm);
+          reset(initialForm);
         }
       } catch (err) {
         if (!cancelled) {
@@ -358,11 +346,11 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
     setIsSaving(true);
     setError(null);
     try {
-      const payload = {
+      const prev = initialSnapshot;
+      const forceResubmitSensitive = pendingRequest?.status === 'CHANGES_REQUESTED';
+
+      const payload: Record<string, unknown> = {
         restaurantId,
-        name: formData.name,
-        description: formData.description,
-        phone: formData.phone,
         email: formData.email,
         website: formData.website,
         socialMedia: formData.socialMedia,
@@ -380,18 +368,50 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
         imageUrl: formData.imageUrl || null,
         coverImage: formData.coverImage || null,
         themeColor: formData.themeColor || '#22C55E',
-        operatingHours: formData.operatingHours,
-        address: {
-          street: formData.address,
-          buildingNo: formData.buildingNo,
-          floor: formData.floor,
-          suite: formData.suite,
-          city: formData.city,
-          state: formData.state,
-          zipCode: formData.zipCode,
-          country: formData.country,
-        },
       };
+
+      // Only send approval-gated sensitive fields when actually modified (or when resubmitting requested changes)
+      if (!prev || forceResubmitSensitive || formData.name !== prev.name) {
+        payload.name = formData.name;
+      }
+      if (!prev || forceResubmitSensitive || formData.description !== prev.description) {
+        payload.description = formData.description;
+      }
+      if (!prev || forceResubmitSensitive || formData.phone !== prev.phone) {
+        payload.phone = formData.phone;
+      }
+      const nextAddress = {
+        street: formData.address,
+        buildingNo: formData.buildingNo,
+        floor: formData.floor,
+        suite: formData.suite,
+        city: formData.city,
+        state: formData.state,
+        zipCode: formData.zipCode,
+        country: formData.country,
+      };
+      const prevAddress = prev
+        ? {
+            street: prev.address,
+            buildingNo: prev.buildingNo,
+            floor: prev.floor,
+            suite: prev.suite,
+            city: prev.city,
+            state: prev.state,
+            zipCode: prev.zipCode,
+            country: prev.country,
+          }
+        : null;
+      if (!prevAddress || forceResubmitSensitive || JSON.stringify(nextAddress) !== JSON.stringify(prevAddress)) {
+        payload.address = nextAddress;
+      }
+      if (
+        !prev ||
+        forceResubmitSensitive ||
+        JSON.stringify(formData.operatingHours) !== JSON.stringify(prev.operatingHours)
+      ) {
+        payload.operatingHours = formData.operatingHours;
+      }
 
       const res = await fetch('/api/restaurant', {
         method: 'PATCH',
@@ -405,6 +425,8 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
       if (result.pendingApproval) {
         setPendingRequest({ id: result.modificationId, status: 'PENDING' });
       }
+      setInitialSnapshot(formData);
+      reset(formData);
 
       setShowSuccess(true);
       setTimeout(() => setShowSuccess(false), 3000);
@@ -646,16 +668,18 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
               <div className="grid md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">City *</label>
-                  <select
+                  <input
+                    type="text"
+                    list="restaurant-settings-world-cities"
                     {...register('city', { required: 'City is required' })}
+                    placeholder="e.g. Karabük, Istanbul, Berlin, London..."
                     className="w-full p-2.5 border rounded-xl bg-white text-sm"
-                  >
-                    {TURKISH_CITIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
+                  />
+                  <datalist id="restaurant-settings-world-cities">
+                    {ALL_PRESET_WORLD_CITIES.map((c) => (
+                      <option key={c} value={c} />
                     ))}
-                  </select>
+                  </datalist>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Country</label>

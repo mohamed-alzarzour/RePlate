@@ -12,7 +12,7 @@ const mockTx = {
 
 const mockPrisma = {
   $transaction: vi.fn(async (cb: (tx: typeof mockTx) => unknown) => cb(mockTx)),
-  order: { findMany: vi.fn(), findUnique: vi.fn() },
+  order: { findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn() },
   courierProfile: { upsert: vi.fn(), findUnique: vi.fn() },
   review: { findUnique: vi.fn() },
   reviewResponse: { upsert: vi.fn() },
@@ -38,6 +38,18 @@ describe('Phase 5 Courier Portal & Partner Review Reply APIs', () => {
 
   it('prevents double-assignment race when two couriers try to accept the same order', async () => {
     mockAuth.mockResolvedValue({ user: { id: 'cour_2', name: 'Mehmet', role: 'COURIER' } });
+    mockPrisma.courierProfile.findUnique.mockResolvedValue({
+      userId: 'cour_2',
+      city: 'Karabük',
+      isAvailable: true,
+    });
+    mockPrisma.order.findUnique.mockResolvedValue({
+      id: 'ord_1',
+      deliveryType: 'DELIVERY',
+      deliveryCity: 'Karabük',
+      restaurant: { id: 'rest_1', name: 'Safranbolu', city: 'Karabük' },
+    });
+    mockPrisma.order.count.mockResolvedValue(0);
     mockTx.order.updateMany.mockResolvedValue({ count: 0 }); // Already claimed by another courier
 
     const { POST } = await import('@/app/api/courier/orders/[id]/accept/route');

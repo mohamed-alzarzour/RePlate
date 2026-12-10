@@ -227,6 +227,10 @@ export async function PATCH(
     }
 
     const clientIp = getClientIP(request);
+    const targetDashboardUrl =
+      modRequest.type === 'INFO_UPDATE'
+        ? '/restaurant/dashboard?tab=settings'
+        : '/restaurant/dashboard?tab=menu';
 
     if (action === 'CLAIM') {
       await prisma.modificationRequest.update({
@@ -261,7 +265,7 @@ export async function PATCH(
             title: 'Modification Request Rejected',
             message: `Your ${modRequest.type.replace(/_/g, ' ').toLowerCase()} request for ${modRequest.restaurant.name} was rejected: ${note}`,
             region: modRequest.restaurant.city,
-            data: { requestId, url: '/restaurant/dashboard?tab=settings' },
+            data: { requestId, url: targetDashboardUrl },
           },
         });
       });
@@ -302,7 +306,7 @@ export async function PATCH(
             title: 'Changes Requested on Submission',
             message: `Admin requested changes for ${modRequest.restaurant.name}: ${note}`,
             region: modRequest.restaurant.city,
-            data: { requestId, url: '/restaurant/dashboard?tab=settings' },
+            data: { requestId, url: targetDashboardUrl },
           },
         });
       });
@@ -412,7 +416,7 @@ export async function PATCH(
           title: 'Changes Approved!',
           message: `Your ${modRequest.type.replace(/_/g, ' ').toLowerCase()} for ${modRequest.restaurant.name} has been approved and is now live.`,
           region: modRequest.restaurant.city,
-          data: { requestId, url: '/restaurant/dashboard' },
+          data: { requestId, url: targetDashboardUrl },
         },
       });
     });
@@ -449,9 +453,13 @@ export async function PATCH(
       ipAddress: clientIp,
     });
 
-    revalidateTag('homepage', 'default');
-    revalidateTag('restaurants', 'default');
-    revalidateTag('restaurant-menu', 'default');
+    try {
+      revalidateTag('homepage', 'default');
+      revalidateTag('restaurants', 'default');
+      revalidateTag('restaurant-menu', 'default');
+    } catch {
+      // Ignore outside Next.js cache context
+    }
 
     return NextResponse.json({ success: true, status: 'APPROVED' });
   } catch (error) {

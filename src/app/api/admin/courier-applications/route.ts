@@ -1,6 +1,7 @@
 // API Route: GET /api/admin/courier-applications
 // Area-scoped courier application review queue for City & Regional Admins (read-only oversight for Global).
 import { NextRequest, NextResponse } from 'next/server';
+import { CourierApplicationStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import {
   requireAdmin,
@@ -8,6 +9,8 @@ import {
   parseAdminScopeMode,
 } from '@/lib/admin-auth';
 import { areCitiesMatching } from '@/lib/city-match';
+
+const VALID_APP_STATUSES = new Set<string>(Object.values(CourierApplicationStatus));
 
 export async function GET(request: NextRequest) {
   try {
@@ -22,51 +25,60 @@ export async function GET(request: NextRequest) {
     const cityFilter = (request.nextUrl.searchParams.get('city') || '').trim();
     const q = (request.nextUrl.searchParams.get('q') || '').trim().toLowerCase();
 
-    const raw = await prisma.courierApplication.findMany({
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            phone: true,
-            avatar: true,
-            role: true,
-            createdAt: true,
+    // Push status & search filters directly into Prisma WHERE so SUSPENDED appeals are never truncated by take limits
+    const baseWhere: Prisma.CourierApplicationWhereInput = {};
+    if (statusParam !== 'ALL' && VALID_APP_STATUSES.has(statusParam)) {
+      baseWhere.status = statusParam as CourierApplicationStatus;
+    }
+    if (q) {
+      baseWhere.OR = [
+        { city: { contains: q, mode: 'insensitive' } },
+        { phone: { contains: q, mode: 'insensitive' } },
+        { licensePlate: { contains: q, mode: 'insensitive' } },
+        { user: { name: { contains: q, mode: 'insensitive' } } },
+        { user: { email: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
+
+    const [raw, statusSummaryRows] = await Promise.all([
+      prisma.courierApplication.findMany({
+        where: baseWhere,
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              phone: true,
+              avatar: true,
+              role: true,
+              createdAt: true,
+            },
+          },
+          reviewedByAdmin: {
+            select: { id: true, name: true, email: true, employeeNumber: true, adminTier: true },
+          },
+          messages: {
+            orderBy: { createdAt: 'asc' },
+            include: {
+              sender: { select: { id: true, name: true, role: true } },
+            },
           },
         },
-        reviewedByAdmin: {
-          select: { id: true, name: true, email: true, employeeNumber: true, adminTier: true },
-        },
-        messages: {
-          orderBy: { createdAt: 'asc' },
-          include: {
-            sender: { select: { id: true, name: true, role: true } },
-          },
-        },
-      },
-      orderBy: [{ status: 'asc' }, { updatedAt: 'desc' }],
-      take: 150,
-    });
+        orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 200,
+      }),
+      // Lightweight status-only scan (no joins/messages) for accurate area-scoped badge counts
+      prisma.courierApplication.findMany({
+        select: { status: true, city: true },
+        take: 2000,
+      }),
+    ]);
 
     // Strict area-independent filtering
-    const inScope = raw.filter((app) => {
+    const filtered = raw.filter((app) => {
       if (!canAdminAccessCity(ctx, app.city, scopeMode)) return false;
       if (cityFilter && !areCitiesMatching(app.city, cityFilter)) return false;
-      return true;
-    });
-
-    const counts = {
-      ALL: inScope.length,
-      PENDING: inScope.filter((a) => a.status === 'PENDING').length,
-      MORE_INFO_REQUESTED: inScope.filter((a) => a.status === 'MORE_INFO_REQUESTED').length,
-      APPROVED: inScope.filter((a) => a.status === 'APPROVED').length,
-      REJECTED: inScope.filter((a) => a.status === 'REJECTED').length,
-      SUSPENDED: inScope.filter((a) => a.status === 'SUSPENDED').length,
-    };
-
-    const filtered = inScope.filter((app) => {
-      if (statusParam !== 'ALL' && app.status !== statusParam) return false;
       if (!q) return true;
       return (
         app.user.name.toLowerCase().includes(q) ||
@@ -76,6 +88,21 @@ export async function GET(request: NextRequest) {
         (app.licensePlate || '').toLowerCase().includes(q)
       );
     });
+
+    const summaryInScope = (statusSummaryRows || []).filter((row) => {
+      if (!canAdminAccessCity(ctx, row.city, scopeMode)) return false;
+      if (cityFilter && !areCitiesMatching(row.city, cityFilter)) return false;
+      return true;
+    });
+
+    const counts = {
+      ALL: summaryInScope.length,
+      PENDING: summaryInScope.filter((a) => a.status === 'PENDING').length,
+      MORE_INFO_REQUESTED: summaryInScope.filter((a) => a.status === 'MORE_INFO_REQUESTED').length,
+      APPROVED: summaryInScope.filter((a) => a.status === 'APPROVED').length,
+      REJECTED: summaryInScope.filter((a) => a.status === 'REJECTED').length,
+      SUSPENDED: summaryInScope.filter((a) => a.status === 'SUSPENDED').length,
+    };
 
     return NextResponse.json({
       applications: filtered,

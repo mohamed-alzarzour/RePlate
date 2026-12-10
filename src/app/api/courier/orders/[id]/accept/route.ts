@@ -1,8 +1,11 @@
-// API Route: POST /api/courier/orders/[id]/accept - Atomic race-safe delivery acceptance
+// API Route: POST /api/courier/orders/[id]/accept - Atomic city-isolated, race-safe delivery acceptance
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { emitOrderEvent } from '@/lib/services/order-status';
+import { areCitiesMatching } from '@/lib/city-match';
+
+const MAX_CONCURRENT_ACTIVE_DELIVERIES = 3;
 
 export async function POST(
   _request: NextRequest,
@@ -18,18 +21,86 @@ export async function POST(
     }
 
     const { id: orderId } = await params;
+    const isAdmin = session.user.role === 'ADMIN';
 
+    // Strict courier readiness, city isolation, and concurrent delivery cap checks
+    if (!isAdmin) {
+      const profile = await prisma.courierProfile.findUnique({
+        where: { userId: session.user.id },
+        select: { city: true, isAvailable: true },
+      });
+
+      if (!profile || !profile.isAvailable) {
+        return NextResponse.json(
+          { error: 'You must switch Online (Available) before accepting delivery orders.' },
+          { status: 400 }
+        );
+      }
+
+      if (!profile.city || !profile.city.trim()) {
+        return NextResponse.json(
+          { error: 'Please set your operating city before accepting delivery orders.' },
+          { status: 400 }
+        );
+      }
+
+      const targetOrder = await prisma.order.findUnique({
+        where: { id: orderId },
+        select: {
+          id: true,
+          deliveryType: true,
+          deliveryCity: true,
+          restaurant: { select: { id: true, name: true, city: true } },
+        },
+      });
+
+      if (!targetOrder) {
+        return NextResponse.json({ error: 'Order not found' }, { status: 404 });
+      }
+
+      const orderCity = targetOrder.restaurant?.city || targetOrder.deliveryCity;
+      if (orderCity && !areCitiesMatching(orderCity, profile.city)) {
+        return NextResponse.json(
+          {
+            error: `This order is in ${orderCity}, which is outside your operating city (${profile.city}).`,
+          },
+          { status: 403 }
+        );
+      }
+
+      const activeCount = await prisma.order.count({
+        where: {
+          courierId: session.user.id,
+          status: {
+            in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP', 'PICKED_UP', 'ON_THE_WAY'],
+          },
+        },
+      });
+
+      if (activeCount >= MAX_CONCURRENT_ACTIVE_DELIVERIES) {
+        return NextResponse.json(
+          {
+            error: `You already have ${activeCount} active deliveries (max ${MAX_CONCURRENT_ACTIVE_DELIVERIES}). Complete an active order before accepting another.`,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    const now = new Date();
     const assigned = await prisma.$transaction(async (tx) => {
-      // Atomic claim: ONLY succeeds if courierId is STILL null
+      // Atomic claim: ONLY succeeds if courierId is STILL null & payment isn't still PROCESSING
       const claimed = await tx.order.updateMany({
         where: {
           id: orderId,
           courierId: null,
           deliveryType: 'DELIVERY',
+          paymentStatus: { not: 'PROCESSING' },
           status: { in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'] },
         },
         data: {
           courierId: session.user.id,
+          courierAssignedAt: now,
         },
       });
 
@@ -56,9 +127,10 @@ export async function POST(
 
       if (!order) return null;
 
+      // Ensure courier profile exists without overwriting an existing operating city
       await tx.courierProfile.upsert({
         where: { userId: session.user.id },
-        update: order.restaurant.city ? { city: order.restaurant.city } : {},
+        update: {},
         create: {
           userId: session.user.id,
           city: order.restaurant.city || null,
@@ -108,7 +180,7 @@ export async function POST(
         latitude: assigned.courier?.courierProfile?.currentLatitude ?? null,
         longitude: assigned.courier?.courierProfile?.currentLongitude ?? null,
       },
-      timestamp: new Date().toISOString(),
+      timestamp: now.toISOString(),
     });
 
     return NextResponse.json({
