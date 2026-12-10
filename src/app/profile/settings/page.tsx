@@ -19,12 +19,14 @@ import {
   Calendar,
   BellRing,
   BellOff,
+  Palette,
 } from 'lucide-react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useSession, signOut } from 'next-auth/react';
 import { useNotificationPermission } from '@/presentation/hooks/useNotificationPermission';
 import { DualImageInput } from '@/presentation/components/common/DualImageInput';
+import { ThemeSelectorCards } from '@/presentation/components/common/ThemeProvider';
 
 export default function ProfileSettingsPage() {
   const router = useRouter();
@@ -441,6 +443,18 @@ export default function ProfileSettingsPage() {
                 </label>
               ))}
             </div>
+          </div>
+
+          {/* Appearance / Dark Mode */}
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+            <h3 className="text-lg font-bold text-gray-900 mb-2 flex items-center gap-2">
+              <Palette className="w-5 h-5 text-green-500" />
+              Appearance &amp; Dark Mode
+            </h3>
+            <p className="text-gray-500 text-sm mb-4">
+              Choose how RePlate looks across all pages, or automatically follow your device theme.
+            </p>
+            <ThemeSelectorCards />
           </div>
 
           {/* Security */}

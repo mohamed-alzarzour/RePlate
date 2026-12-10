@@ -28,6 +28,7 @@ import { SearchBar } from '@/presentation/components/features/search';
 import { useCartStore, useCartSync } from '@/presentation/stores/cartStore';
 import { useAddressStore } from '@/presentation/stores/addressStore';
 import { NotificationBell } from '@/presentation/components/common/NotificationBell';
+import { ThemeToggle } from '@/presentation/components/common/ThemeProvider';
 import { AddressSelectionModal } from '@/presentation/components/features/address/AddressSelectionModal';
 
 interface NavbarProps {
@@ -205,6 +206,9 @@ export function Navbar({ user }: NavbarProps) {
                   </span>
                 )}
               </Link>
+
+              {/* Dark / Light Mode Toggle */}
+              <ThemeToggle />
 
               {user && <NotificationBell />}
 
