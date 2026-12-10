@@ -1,7 +1,8 @@
 // City-Scoped Admin Couriers Monitor — Live Delivering Carriers, Delivery History & Activity Logs
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { Suspense, useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Bike,
   Search,
@@ -24,7 +25,9 @@ import {
   Shield,
   Crown,
   Globe,
+  FileCheck2,
 } from 'lucide-react';
+import { CourierApplicationsPanel } from './CourierApplicationsPanel';
 
 interface ActiveOrderBrief {
   id: string;
@@ -129,7 +132,13 @@ interface CourierDetailResponse {
   activityLogs: CourierActivityLog[];
 }
 
-export default function AdminCouriersPage() {
+function AdminCouriersPageContent() {
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get('tab') === 'applications' ? 'applications' : 'fleet';
+
+  const [mainTab, setMainTab] = useState<'fleet' | 'applications'>(initialTab);
+  const [pendingAppCount, setPendingAppCount] = useState<number>(0);
+
   const [couriers, setCouriers] = useState<AdminCourierRow[]>([]);
   const [summary, setSummary] = useState<CourierSummary>({
     totalCouriers: 0,
@@ -291,8 +300,49 @@ export default function AdminCouriersPage() {
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Top Mode Tabs: Active Courier Fleet | Courier Applications */}
+      <div className="flex flex-wrap gap-2 bg-white p-1.5 rounded-2xl border border-gray-200 shadow-xs">
+        <button
+          type="button"
+          onClick={() => setMainTab('fleet')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            mainTab === 'fleet'
+              ? 'bg-gray-900 text-white shadow-xs'
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <Bike className="w-4 h-4" />
+          Active Courier Fleet ({summary.totalCouriers})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMainTab('applications')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            mainTab === 'applications'
+              ? 'bg-sky-600 text-white shadow-xs'
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <FileCheck2 className="w-4 h-4" />
+          Courier Applications
+          {pendingAppCount > 0 && (
+            <span className="ml-1 px-1.5 py-0.5 bg-amber-400 text-gray-900 rounded-full text-[10px] font-extrabold">
+              {pendingAppCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {mainTab === 'applications' ? (
+        <CourierApplicationsPanel
+          scopeMode={scopeMode}
+          onPendingCountChange={setPendingAppCount}
+          onApproved={() => void fetchCouriers()}
+        />
+      ) : (
+        <>
+          {/* KPI Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl border border-gray-200 p-4 flex items-center justify-between">
           <div>
             <p className="text-xs text-gray-500 font-semibold uppercase">Couriers in Scope</p>
@@ -822,6 +872,22 @@ export default function AdminCouriersPage() {
           </div>
         </div>
       )}
+        </>
+      )}
     </div>
+  );
+}
+
+export default function AdminCouriersPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="container mx-auto px-4 py-12 text-center text-gray-500">
+          Loading couriers...
+        </div>
+      }
+    >
+      <AdminCouriersPageContent />
+    </Suspense>
   );
 }

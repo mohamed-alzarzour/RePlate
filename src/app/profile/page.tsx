@@ -16,6 +16,8 @@ import {
   Edit2,
   Cake,
   Leaf,
+  Bike,
+  ArrowRight,
 } from 'lucide-react';
 import { SavedAddresses } from '@/presentation/components/features/profile/SavedAddresses';
 import { OrderHistory } from '@/presentation/components/features/profile/OrderHistory';
@@ -341,6 +343,53 @@ function ProfilePageContent() {
           {activeTab === 'favorites' && <Favorites />}
           {activeTab === 'settings' && <ProfileSettings />}
         </motion.div>
+
+        {/* Courier Program CTA (Customer -> Apply; Courier -> Open Courier Portal) */}
+        {session?.user?.role === 'CUSTOMER' && (
+          <div className="mt-8 bg-white rounded-2xl border border-sky-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="p-3 bg-sky-50 text-sky-600 rounded-xl shrink-0">
+                <Bike className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-bold text-gray-900">Want to deliver with RePlate?</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Apply directly from your account — pick your city, upload your license/vehicle
+                  details, and your local area admin will verify and unlock your Courier Portal.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/profile/become-courier"
+              className="px-4 py-2.5 bg-sky-600 text-white rounded-xl text-xs font-bold hover:bg-sky-700 inline-flex items-center gap-1.5 shadow-xs"
+            >
+              Become a Courier <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        )}
+
+        {session?.user?.role === 'COURIER' && (
+          <div className="mt-8 bg-white rounded-2xl border border-emerald-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl shrink-0">
+                <Bike className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-bold text-gray-900">RePlate Courier Portal Active</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Go online, claim available deliveries in your city, and track your delivery
+                  history and earnings.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/courier"
+              className="px-4 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 inline-flex items-center gap-1.5 shadow-xs"
+            >
+              Open Courier Portal <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        )}
       </div>
     </div>
   );

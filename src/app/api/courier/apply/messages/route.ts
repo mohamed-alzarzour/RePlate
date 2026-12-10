@@ -1,0 +1,143 @@
+// API Route: POST /api/courier/apply/messages
+// Allows courier applicant to reply to area admin verification questions & attach updated documents.
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { auth } from '@/lib/auth';
+import { prisma } from '@/infrastructure/database/prisma/client';
+import { areCitiesMatching } from '@/lib/city-match';
+import {
+  getEffectiveAdminCities,
+  resolveAdminTier,
+  type AdminHierarchyNode,
+} from '@/lib/admin-hierarchy';
+
+const safeUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .optional()
+  .nullable()
+  .refine(
+    (v) => !v || v.startsWith('https://') || v.startsWith('http://') || v.startsWith('/'),
+    'Attachment URL must be a valid http(s) or relative path'
+  )
+  .transform((v) => (v && v.length > 0 ? v : null));
+
+const replySchema = z.object({
+  applicationId: z.string().trim().min(1),
+  content: z.string().trim().min(2, 'Please enter a message').max(2000),
+  attachmentUrl: safeUrl,
+  licenseImageUrl: safeUrl,
+  vehicleImageUrl: safeUrl,
+  licenseNumber: z.string().trim().max(60).optional().nullable(),
+  licensePlate: z.string().trim().max(30).optional().nullable(),
+});
+
+export async function POST(request: NextRequest) {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const parsed = replySchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid message payload' },
+        { status: 400 }
+      );
+    }
+
+    const d = parsed.data;
+    const app = await prisma.courierApplication.findUnique({
+      where: { id: d.applicationId },
+      include: { user: { select: { name: true } } },
+    });
+
+    if (!app || app.userId !== session.user.id) {
+      return NextResponse.json({ error: 'Application not found' }, { status: 404 });
+    }
+
+    if (app.status === 'APPROVED' || app.status === 'REJECTED') {
+      return NextResponse.json(
+        { error: 'This application has already been finalized.' },
+        { status: 400 }
+      );
+    }
+
+    const message = await prisma.$transaction(async (tx) => {
+      const created = await tx.courierApplicationMessage.create({
+        data: {
+          applicationId: app.id,
+          senderId: session.user.id,
+          isFromAdmin: false,
+          content: d.content,
+          attachmentUrl: d.attachmentUrl ?? null,
+        },
+        include: { sender: { select: { id: true, name: true, role: true } } },
+      });
+
+      await tx.courierApplication.update({
+        where: { id: app.id },
+        data: {
+          status: 'PENDING',
+          ...(d.licenseImageUrl !== undefined && d.licenseImageUrl !== null
+            ? { licenseImageUrl: d.licenseImageUrl }
+            : {}),
+          ...(d.vehicleImageUrl !== undefined && d.vehicleImageUrl !== null
+            ? { vehicleImageUrl: d.vehicleImageUrl }
+            : {}),
+          ...(d.licenseNumber ? { licenseNumber: d.licenseNumber } : {}),
+          ...(d.licensePlate ? { licensePlate: d.licensePlate } : {}),
+        },
+      });
+
+      return created;
+    });
+
+    // Notify reviewer or matching area admins
+    const notifyAdminIds = new Set<string>();
+    if (app.reviewedByAdminId) {
+      notifyAdminIds.add(app.reviewedByAdminId);
+    } else {
+      const allAdmins = await prisma.user.findMany({
+        where: { role: 'ADMIN', isActive: true },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          adminTier: true,
+          adminScopeRegion: true,
+          supervisorId: true,
+          adminJurisdiction: true,
+        },
+      });
+      for (const a of allAdmins) {
+        if (resolveAdminTier(a) === 'GLOBAL') continue;
+        const cities = getEffectiveAdminCities(a as AdminHierarchyNode, allAdmins, 'region');
+        if (cities.some((c) => areCitiesMatching(c, app.city))) {
+          notifyAdminIds.add(a.id);
+        }
+      }
+    }
+
+    if (notifyAdminIds.size > 0) {
+      await prisma.notification.createMany({
+        data: Array.from(notifyAdminIds).map((adminId) => ({
+          userId: adminId,
+          type: 'SYSTEM' as const,
+          title: 'Courier Applicant Replied',
+          message: `${app.user.name} (${app.city}) replied with updated verification details.`,
+          region: app.city,
+          data: { applicationId: app.id, url: '/admin/couriers?tab=applications' },
+        })),
+      });
+    }
+
+    return NextResponse.json({ success: true, message }, { status: 201 });
+  } catch (error) {
+    console.error('[CourierApplyMessages POST] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to send reply' }, { status: 500 });
+  }
+}
