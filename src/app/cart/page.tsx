@@ -284,6 +284,10 @@ function CartPageContent() {
     const hasClosedEarly = closedEarlyGroups.length > 0;
     const primaryCurrencySymbol =
       perRestaurant.find((e) => e.quote?.currencySymbol)?.quote?.currencySymbol || '₺';
+    const primaryCurrencyCode =
+      perRestaurant.find((e) => e.quote?.currencyCode)?.quote?.currencyCode || 'TRY';
+    const primaryRegion =
+      selectedAddress?.city || restaurantGroups[0]?.restaurantCity || undefined;
 
     return {
       perRestaurant,
@@ -295,6 +299,8 @@ function CartPageContent() {
       closedEarlyGroups,
       hasClosedEarly,
       primaryCurrencySymbol,
+      primaryCurrencyCode,
+      primaryRegion,
     };
   }, [
     restaurantGroups,
@@ -316,7 +322,12 @@ function CartPageContent() {
       const res = await fetch('/api/coupons/validate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, cartTotal: grandSubtotal }),
+        body: JSON.stringify({
+          code,
+          subtotal: grandSubtotal,
+          region: pricingSummary.primaryRegion,
+          currency: pricingSummary.primaryCurrencyCode,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -328,7 +339,7 @@ function CartPageContent() {
         code: data.coupon.code,
         discountType: data.coupon.discountType,
         value: data.coupon.value,
-        discountAmount: data.coupon.discountAmount,
+        discountAmount: data.discount ?? data.coupon.discountAmount ?? 0,
         minOrderAmount: data.coupon.minOrderAmount ?? null,
       });
       setCouponInput('');

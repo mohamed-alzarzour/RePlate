@@ -16,7 +16,8 @@ import {
 import { paymentService, PaymentConfigurationError } from '@/lib/payment';
 import { releaseOrderInventory } from '@/lib/services/order-inventory';
 import { emitOrderEvent } from '@/lib/services/order-status';
-import { isDeliveryInRestaurantCity } from '@/lib/city-match';
+import { isDeliveryInRestaurantCity, normalizeCityName } from '@/lib/city-match';
+import { getPresetCitiesForRegion } from '@/lib/admin-hierarchy';
 import { isRestaurantClosedEarly } from '@/lib/search-params';
 import {
   hasValidGpsCoords,
@@ -157,6 +158,7 @@ export async function POST(request: NextRequest) {
         restaurantName: string;
         restaurantOwnerId: string;
         restaurantCity: string;
+        restaurantCountry: string;
         deliveryFee: number;
         currency: string;
         minimumOrderAmount: number;
@@ -448,6 +450,7 @@ export async function POST(request: NextRequest) {
           restaurantName: restaurant.name,
           restaurantOwnerId: restaurant.ownerId,
           restaurantCity: restaurant.city,
+          restaurantCountry: restaurant.country || 'Turkey',
           deliveryFee: resolvedDeliveryFee,
           currency: resolvedCurrency,
           minimumOrderAmount: restaurant.minimumOrderAmount,
@@ -472,6 +475,37 @@ export async function POST(request: NextRequest) {
         }
         if (now > coupon.expirationDate) {
           throw new CheckoutBusinessError('This coupon has expired.');
+        }
+        if (coupon.region) {
+          const scopeNorm = normalizeCityName(coupon.region);
+          const presetCities = getPresetCitiesForRegion(coupon.region).map((c) =>
+            normalizeCityName(c)
+          );
+          const anyOutsideRegion = preparedOrders.some((prep) => {
+            const cityNorm = normalizeCityName(prep.restaurantCity);
+            const countryNorm = normalizeCityName(prep.restaurantCountry);
+            return (
+              cityNorm !== scopeNorm &&
+              countryNorm !== scopeNorm &&
+              !presetCities.includes(cityNorm)
+            );
+          });
+          if (anyOutsideRegion) {
+            throw new CheckoutBusinessError(
+              `Coupon ${coupon.code} is only valid in the ${coupon.region} region.`
+            );
+          }
+        }
+        if (coupon.currency) {
+          const requiredCurrency = coupon.currency.trim().toUpperCase();
+          const anyWrongCurrency = preparedOrders.some(
+            (prep) => (prep.currency || 'TRY').toUpperCase() !== requiredCurrency
+          );
+          if (anyWrongCurrency) {
+            throw new CheckoutBusinessError(
+              `Coupon ${coupon.code} is only valid for ${requiredCurrency} orders.`
+            );
+          }
         }
         if (coupon.usageLimit !== null && coupon.usedCount >= coupon.usageLimit) {
           throw new CheckoutBusinessError('This coupon has reached its redemption limit.');
@@ -723,6 +757,7 @@ export async function POST(request: NextRequest) {
 
       return {
         orderGroupId: orderGroup.id,
+        appliedCouponId: appliedCoupon?.id ?? null,
         grandTotal,
         orderNumbers,
         orderIds,
@@ -781,7 +816,7 @@ export async function POST(request: NextRequest) {
           pickupCodes: result.pickupCodes,
         });
       } catch (stripeErr) {
-        // Roll back created unpaid orders & restore reserved inventory cleanly
+        // Roll back created unpaid orders & restore reserved inventory and coupon usage cleanly
         await prisma
           .$transaction(async (tx) => {
             for (const summary of result.createdOrderSummaries) {
@@ -790,7 +825,8 @@ export async function POST(request: NextRequest) {
                 summary.orderId,
                 summary.items,
                 'Stripe PaymentIntent creation failed',
-                now
+                now,
+                { couponId: result.appliedCouponId }
               );
             }
             await tx.order.updateMany({
@@ -802,6 +838,15 @@ export async function POST(request: NextRequest) {
                 cancellationReason: 'Payment initialization failed',
               },
             });
+            const orderGroupDelegate = tx.orderGroup as
+              | { update?: typeof tx.orderGroup.update }
+              | undefined;
+            if (orderGroupDelegate?.update) {
+              await orderGroupDelegate.update({
+                where: { id: result.orderGroupId },
+                data: { status: 'CANCELLED' },
+              });
+            }
           })
           .catch((rollbackErr) => {
             console.error('[Checkout Rollback] Failed:', rollbackErr);
