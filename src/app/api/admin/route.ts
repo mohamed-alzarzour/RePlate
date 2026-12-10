@@ -21,7 +21,16 @@ import {
 import { resolveAdminTier } from '@/lib/admin-hierarchy';
 import { andWhere } from '@/lib/admin-jurisdiction';
 import { paymentService } from '@/lib/payment';
-import { releaseOrderInventory } from '@/lib/services/order-inventory';
+import {
+  InventoryReactivationError,
+  releaseOrderInventory,
+  reserveOrderInventoryForReactivation,
+} from '@/lib/services/order-inventory';
+import {
+  cancelOrderWithRefund,
+  OrderCancellationError,
+  recomputeOrderGroupStatus,
+} from '@/lib/services/order-cancellation';
 import { emitOrderEvent } from '@/lib/services/order-status';
 
 export async function GET(request: NextRequest) {
@@ -640,44 +649,16 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const cancelledOrder = await prisma.$transaction(async (tx) => {
-        await releaseOrderInventory(
-          tx,
-          id,
-          targetOrder.items,
-          reason || 'Cancelled by administrator',
-          new Date()
-        );
-
-        const updated = await tx.order.update({
-          where: { id },
-          data: {
-            status: 'CANCELLED',
-            cancelledAt: new Date(),
-            cancelledBy: ctx.adminId,
-            cancellationReason: reason || 'Cancelled by administrator',
-            statusHistory: {
-              create: {
-                status: 'CANCELLED',
-                note: reason || 'Cancelled by administrator',
-                changedBy: ctx.adminId,
-              },
-            },
-          },
-        });
-
-        await tx.notification.create({
-          data: {
-            userId: targetOrder.customerId,
-            type: 'ORDER_UPDATE',
-            title: 'Order Cancelled',
-            message: `Your order ${targetOrder.orderNumber} from ${targetOrder.restaurant.name} has been cancelled.`,
-            region: targetOrder.restaurant.city,
-            data: { orderId: id, url: `/tracking/${id}` },
-          },
-        });
-
-        return updated;
+      const outcome = await cancelOrderWithRefund({
+        orderId: id,
+        actorId: ctx.adminId,
+        actorRole: 'ADMIN',
+        reason: reason || 'Cancelled by administrator',
+        autoRefundStripe: true,
+        releaseStock: true,
+        clearPrePickupCourier: true,
+        notifyCustomer: true,
+        notifyRestaurant: true,
       });
 
       await createAuditLog({
@@ -686,14 +667,21 @@ export async function POST(request: NextRequest) {
         targetId: id,
         targetType: 'ORDER',
         details: buildRichAuditDetails({
-          summary: `Cancelled order ${cancelledOrder.orderNumber} (₺${cancelledOrder.total.toFixed(2)}) from "${targetOrder.restaurant.name}" for ${targetOrder.customer.name}`,
-          entityName: cancelledOrder.orderNumber,
+          summary: `Cancelled order ${outcome.order.orderNumber} (₺${outcome.order.total.toFixed(2)}) from "${targetOrder.restaurant.name}" for ${targetOrder.customer.name}${outcome.refundId ? ` with automatic Stripe refund ${outcome.refundId}` : ''}`,
+          entityName: outcome.order.orderNumber,
           city: targetOrder.restaurant.city,
           reason: reason ?? null,
-          changes: [{ field: 'status', label: 'Order Status', from: targetOrder.status, to: 'CANCELLED' }],
+          changes: [
+            { field: 'status', label: 'Order Status', from: targetOrder.status, to: 'CANCELLED' },
+            ...(outcome.refundId
+              ? [{ field: 'paymentStatus', label: 'Payment Status', from: targetOrder.paymentStatus, to: 'REFUNDED' }]
+              : []),
+          ],
           metadata: {
-            orderNumber: cancelledOrder.orderNumber,
-            total: cancelledOrder.total,
+            orderNumber: outcome.order.orderNumber,
+            total: outcome.order.total,
+            stripeRefundId: outcome.refundId,
+            releasedCourierId: outcome.releasedCourierId,
             customerName: targetOrder.customer.name,
             restaurantName: targetOrder.restaurant.name,
           },
@@ -703,8 +691,9 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: 'Order cancelled',
-        order: cancelledOrder,
+        message: outcome.refundId ? 'Order cancelled and refunded' : 'Order cancelled',
+        refundId: outcome.refundId,
+        order: outcome.order,
       });
     }
 
@@ -721,6 +710,15 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+      if (targetOrder.paymentStatus === 'FAILED' || targetOrder.paymentStatus === 'PROCESSING') {
+        return NextResponse.json(
+          {
+            error:
+              'Unpaid or failed card orders cannot be reactivated. Please ask the customer to place a new order.',
+          },
+          { status: 400 }
+        );
+      }
 
       const reactivateNote = reason
         ? `Order reactivated by administrator: ${reason}`
@@ -728,6 +726,8 @@ export async function POST(request: NextRequest) {
       const now = new Date();
 
       const reactivatedOrder = await prisma.$transaction(async (tx) => {
+        await reserveOrderInventoryForReactivation(tx, id, targetOrder.items, now);
+
         const updated = await tx.order.update({
           where: { id },
           data: {
@@ -736,6 +736,7 @@ export async function POST(request: NextRequest) {
             cancelledBy: null,
             cancellationReason: null,
             courierId: null,
+            courierAssignedAt: null,
             statusHistory: {
               create: {
                 status: 'CONFIRMED',
@@ -769,6 +770,8 @@ export async function POST(request: NextRequest) {
             },
           });
         }
+
+        await recomputeOrderGroupStatus(tx, targetOrder.orderGroupId);
 
         return updated;
       });
@@ -815,18 +818,32 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Order already refunded' }, { status: 400 });
     }
 
+    const existingRefunded =
+      typeof targetOrder.refundedAmount === 'number' ? targetOrder.refundedAmount : 0;
+    const remainingRefundable = Math.max(
+      0,
+      Math.round((targetOrder.total - existingRefunded) * 100) / 100
+    );
+
     let stripeRefundId: string | null = null;
     if (
       targetOrder.paymentIntentId &&
       targetOrder.paymentStatus === 'COMPLETED' &&
+      remainingRefundable > 0 &&
       (targetOrder.paymentMethod === 'CREDIT_CARD' || targetOrder.paymentMethod === 'DEBIT_CARD')
     ) {
       try {
         const refund = await paymentService.refundPayment({
           paymentIntentId: targetOrder.paymentIntentId,
-          amountTry: targetOrder.total,
+          amountTry: remainingRefundable,
+          currency: targetOrder.currency || 'TRY',
           reason: 'requested_by_customer',
-          idempotencyKey: `admin-refund-${targetOrder.id}`,
+          metadata: {
+            orderId: targetOrder.id,
+            ...(targetOrder.orderGroupId ? { orderGroupId: targetOrder.orderGroupId } : {}),
+            adminId: ctx.adminId,
+          },
+          idempotencyKey: `admin-refund-${targetOrder.id}-${Math.round(remainingRefundable * 100)}`,
         });
         stripeRefundId = refund.refundId;
       } catch (err) {
@@ -844,17 +861,36 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const now = new Date();
+    const isPreDeliveryRefund = !['DELIVERED', 'CANCELLED', 'REFUNDED'].includes(targetOrder.status);
+    const isPrePickupCourier =
+      Boolean(targetOrder.courierId) &&
+      ['PENDING', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'].includes(targetOrder.status);
+
     const refundedOrder = await prisma.$transaction(async (tx) => {
+      if (isPreDeliveryRefund) {
+        await releaseOrderInventory(
+          tx,
+          id,
+          targetOrder.items,
+          reason || 'Refunded by administrator',
+          now,
+          { couponId: targetOrder.couponId ?? null }
+        );
+      }
+
       const updated = await tx.order.update({
         where: { id },
         data: {
           status: 'REFUNDED',
           paymentStatus: 'REFUNDED',
+          refundedAmount: targetOrder.total,
+          ...(isPrePickupCourier ? { courierId: null, courierAssignedAt: null } : {}),
           statusHistory: {
             create: {
               status: 'REFUNDED',
               note: stripeRefundId
-                ? `Stripe refund ${stripeRefundId} processed by admin (₺${targetOrder.total.toFixed(2)})${reason ? `: ${reason}` : ''}`
+                ? `Stripe refund ${stripeRefundId} processed by admin (₺${remainingRefundable.toFixed(2)})${reason ? `: ${reason}` : ''}`
                 : reason
                   ? `Refund processed by admin (₺${targetOrder.total.toFixed(2)}): ${reason}`
                   : `Refund processed by admin (₺${targetOrder.total.toFixed(2)})`,
@@ -870,11 +906,12 @@ export async function POST(request: NextRequest) {
             orderId: id,
             provider: 'STRIPE',
             externalId: stripeRefundId,
-            amount: targetOrder.total,
+            amount: remainingRefundable,
             currency: targetOrder.currency || 'TRY',
             status: 'REFUNDED',
             metadata: {
               paymentIntentId: targetOrder.paymentIntentId,
+              orderId: targetOrder.id,
               adminId: ctx.adminId,
               reason: reason ?? null,
             },
@@ -887,13 +924,37 @@ export async function POST(request: NextRequest) {
           userId: targetOrder.customerId,
           type: 'ORDER_UPDATE',
           title: 'Refund Processed',
-          message: `Your refund of ₺${targetOrder.total.toFixed(2)} for order from ${targetOrder.restaurant.name} has been processed.`,
+          message: `Your refund of ₺${remainingRefundable.toFixed(2)} for order from ${targetOrder.restaurant.name} has been processed.`,
           data: { orderId: id, type: 'refund', refundId: stripeRefundId, url: `/tracking/${id}` },
           region: targetOrder.restaurant.city,
         },
       });
 
+      if (isPrePickupCourier && targetOrder.courierId) {
+        await tx.notification.create({
+          data: {
+            userId: targetOrder.courierId,
+            type: 'ORDER_UPDATE',
+            title: `Delivery Released — Order ${targetOrder.orderNumber}`,
+            message: `Order ${targetOrder.orderNumber} from ${targetOrder.restaurant.name} was refunded before pickup. You have been released from this delivery.`,
+            region: targetOrder.restaurant.city,
+            data: { orderId: id, url: '/courier' },
+          },
+        });
+      }
+
+      await recomputeOrderGroupStatus(tx, targetOrder.orderGroupId);
+
       return updated;
+    });
+
+    emitOrderEvent({
+      type: 'status_updated',
+      orderId: refundedOrder.id,
+      restaurantId: targetOrder.restaurant.id,
+      status: 'REFUNDED',
+      note: reason || 'Refund processed by administrator',
+      timestamp: now.toISOString(),
     });
 
     await createAuditLog({
@@ -928,6 +989,12 @@ export async function POST(request: NextRequest) {
       order: refundedOrder,
     });
   } catch (error) {
+    if (error instanceof OrderCancellationError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
+    if (error instanceof InventoryReactivationError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     console.error('[Admin POST] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Action failed' }, { status: 500 });
   }

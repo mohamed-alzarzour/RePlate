@@ -108,3 +108,123 @@ export async function releaseOrderInventory(
     }
   }
 }
+
+export class InventoryReactivationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InventoryReactivationError';
+  }
+}
+
+/**
+ * Re-reserves daily MenuItem stock, NightlyRescueItem portions, and restores
+ * cancelled NightlyRescueClaim rows back to CONFIRMED when reactivating an order.
+ * Throws InventoryReactivationError (rolling back the transaction) if any item is sold out or expired.
+ */
+export async function reserveOrderInventoryForReactivation(
+  tx: Prisma.TransactionClient,
+  orderId: string,
+  items: InventoryReleasableItem[],
+  now: Date = new Date()
+): Promise<void> {
+  const menuItemDelegate = tx.menuItem as
+    | {
+        findUnique?: typeof tx.menuItem.findUnique;
+        updateMany?: typeof tx.menuItem.updateMany;
+      }
+    | undefined;
+  const rescueItemDelegate = tx.nightlyRescueItem as
+    | {
+        findUnique?: typeof tx.nightlyRescueItem.findUnique;
+        updateMany?: typeof tx.nightlyRescueItem.updateMany;
+        update?: typeof tx.nightlyRescueItem.update;
+      }
+    | undefined;
+
+  for (const item of items) {
+    if (item.nightlyRescueItemId) {
+      if (rescueItemDelegate?.findUnique && rescueItemDelegate?.updateMany) {
+        const rescueItem = await rescueItemDelegate.findUnique({
+          where: { id: item.nightlyRescueItemId },
+          select: {
+            id: true,
+            status: true,
+            quantityAvailable: true,
+            quantityClaimed: true,
+            listingEndTime: true,
+          },
+        });
+        if (
+          !rescueItem ||
+          rescueItem.listingEndTime <= now ||
+          (rescueItem.status !== 'ACTIVE' && rescueItem.status !== 'SOLD_OUT')
+        ) {
+          throw new InventoryReactivationError(
+            'Cannot reactivate order: one or more rescue deals have expired or are no longer active.'
+          );
+        }
+        const updatedRescue = await rescueItemDelegate.updateMany({
+          where: {
+            id: rescueItem.id,
+            status: { in: ['ACTIVE', 'SOLD_OUT'] },
+            listingEndTime: { gt: now },
+            quantityClaimed: { lte: rescueItem.quantityAvailable - item.quantity },
+          },
+          data: { quantityClaimed: { increment: item.quantity } },
+        });
+        if (updatedRescue.count === 0) {
+          throw new InventoryReactivationError(
+            'Cannot reactivate order: insufficient rescue portions remaining.'
+          );
+        }
+        if (
+          rescueItem.quantityClaimed + item.quantity >= rescueItem.quantityAvailable &&
+          rescueItemDelegate.update
+        ) {
+          await rescueItemDelegate.update({
+            where: { id: rescueItem.id },
+            data: { status: 'SOLD_OUT' },
+          });
+        }
+      }
+    } else if (item.menuItemId) {
+      if (menuItemDelegate?.findUnique && menuItemDelegate?.updateMany) {
+        const menuItem = await menuItemDelegate.findUnique({
+          where: { id: item.menuItemId },
+          select: {
+            id: true,
+            name: true,
+            isAvailable: true,
+            maxDailyQuantity: true,
+            soldCount: true,
+          },
+        });
+        if (menuItem && menuItem.maxDailyQuantity !== null) {
+          const updatedStock = await menuItemDelegate.updateMany({
+            where: {
+              id: menuItem.id,
+              soldCount: { lte: menuItem.maxDailyQuantity - item.quantity },
+            },
+            data: { soldCount: { increment: item.quantity } },
+          });
+          if (updatedStock.count === 0) {
+            throw new InventoryReactivationError(
+              `Cannot reactivate order: ${menuItem.name} no longer has enough daily stock available.`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (tx.nightlyRescueClaim?.updateMany) {
+    await tx.nightlyRescueClaim.updateMany({
+      where: { orderId, status: 'CANCELLED' },
+      data: {
+        status: 'CONFIRMED',
+        cancelledAt: null,
+        cancellationReason: null,
+      },
+    });
+  }
+}

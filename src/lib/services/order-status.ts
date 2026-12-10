@@ -19,6 +19,34 @@ export function isValidOrderTransition(from: OrderStatus, to: OrderStatus): bool
   return ALLOWED_ORDER_TRANSITIONS[from]?.includes(to) ?? false;
 }
 
+export function isValidOrderTransitionForDeliveryType(
+  from: OrderStatus,
+  to: OrderStatus,
+  deliveryType: 'DELIVERY' | 'PICKUP',
+  actorRole: 'RESTAURANT_OWNER' | 'COURIER' | 'ADMIN' = 'ADMIN'
+): boolean {
+  if (!isValidOrderTransition(from, to)) return false;
+  if (from === to) return true;
+
+  if (deliveryType === 'PICKUP') {
+    // Self-pickup orders never enter courier transit states
+    if (to === 'PICKED_UP' || to === 'ON_THE_WAY') {
+      return false;
+    }
+    return true;
+  }
+
+  // Delivery orders cannot be marked PICKED_UP / ON_THE_WAY / DELIVERED directly by restaurant staff
+  if (
+    actorRole === 'RESTAURANT_OWNER' &&
+    (to === 'PICKED_UP' || to === 'ON_THE_WAY' || to === 'DELIVERED')
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 export function getOrderStatusLabel(status: OrderStatus): string {
   switch (status) {
     case 'PENDING':

@@ -1,7 +1,7 @@
 // Shopping Cart & Server-Verified Checkout Page
 'use client';
 
-import { Suspense, useState, useMemo, useEffect } from 'react';
+import { Suspense, useState, useMemo, useEffect, useRef } from 'react';
 import Image from 'next/image';
 import { motion } from 'framer-motion';
 import {
@@ -108,6 +108,7 @@ function CartPageContent() {
   const [pickupCodes, setPickupCodes] = useState<string[]>([]);
   const [showAddressModal, setShowAddressModal] = useState(false);
   const [deliveryQuotes, setDeliveryQuotes] = useState<Record<string, DeliveryFeeQuote>>({});
+  const checkoutIdempotencyRef = useRef<{ signature: string; key: string } | null>(null);
 
   useEffect(() => {
     if (redirectSucceeded) {
@@ -376,29 +377,45 @@ function CartPageContent() {
     setCheckoutError(null);
 
     try {
+      const requestPayload = {
+        items: items.map((item) => ({
+          menuItemId: item.menuItemId,
+          restaurantId: item.restaurantId,
+          nightlyRescueItemId: item.nightlyRescueItemId || null,
+          quantity: item.quantity,
+          selectedChoiceIds: (item.selectedOptions ?? []).map((o) => o.choiceId),
+          specialInstructions: item.specialInstructions || null,
+        })),
+        deliveryType,
+        deliveryAddress: deliveryType === 'DELIVERY' ? selectedAddress?.street : null,
+        deliveryApartment: deliveryType === 'DELIVERY' ? selectedAddress?.apartment || null : null,
+        deliveryCity: deliveryType === 'DELIVERY' ? selectedAddress?.city || null : null,
+        deliveryLatitude: deliveryType === 'DELIVERY' ? selectedAddress?.latitude ?? null : null,
+        deliveryLongitude: deliveryType === 'DELIVERY' ? selectedAddress?.longitude ?? null : null,
+        deliveryInstructions: deliveryInstructions.trim() || null,
+        paymentMethod,
+        couponCode: appliedCoupon?.code || null,
+        tip: effectiveTip,
+      };
+      const payloadSignature = JSON.stringify(requestPayload);
+      if (
+        !checkoutIdempotencyRef.current ||
+        checkoutIdempotencyRef.current.signature !== payloadSignature
+      ) {
+        const generated =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        checkoutIdempotencyRef.current = { signature: payloadSignature, key: generated };
+      }
+
       const response = await fetch('/api/checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          items: items.map((item) => ({
-            menuItemId: item.menuItemId,
-            restaurantId: item.restaurantId,
-            nightlyRescueItemId: item.nightlyRescueItemId || null,
-            quantity: item.quantity,
-            selectedChoiceIds: (item.selectedOptions ?? []).map((o) => o.choiceId),
-            specialInstructions: item.specialInstructions || null,
-          })),
-          deliveryType,
-          deliveryAddress: deliveryType === 'DELIVERY' ? selectedAddress?.street : null,
-          deliveryApartment: deliveryType === 'DELIVERY' ? selectedAddress?.apartment || null : null,
-          deliveryCity: deliveryType === 'DELIVERY' ? selectedAddress?.city || null : null,
-          deliveryLatitude: deliveryType === 'DELIVERY' ? selectedAddress?.latitude ?? null : null,
-          deliveryLongitude: deliveryType === 'DELIVERY' ? selectedAddress?.longitude ?? null : null,
-          deliveryInstructions: deliveryInstructions.trim() || null,
-          paymentMethod,
-          couponCode: appliedCoupon?.code || null,
-          tip: effectiveTip,
-        }),
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': checkoutIdempotencyRef.current.key,
+        },
+        body: payloadSignature,
       });
 
       const data = await response.json();
@@ -409,8 +426,12 @@ function CartPageContent() {
       }
 
       if (!response.ok) {
+        // Allow retry with a fresh key if the previous attempt failed with validation/business error
+        checkoutIdempotencyRef.current = null;
         throw new Error(data.error || 'Checkout failed');
       }
+
+      checkoutIdempotencyRef.current = null;
 
       if (data.requiresPaymentAction && data.clientSecret && stripeConfig.publishableKey) {
         setPendingStripe({

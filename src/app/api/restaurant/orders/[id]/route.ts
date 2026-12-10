@@ -4,8 +4,15 @@ import { OrderStatus } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { emitOrderEvent, isValidOrderTransition } from '@/lib/services/order-status';
-import { releaseOrderInventory } from '@/lib/services/order-inventory';
+import {
+  emitOrderEvent,
+  isValidOrderTransitionForDeliveryType,
+} from '@/lib/services/order-status';
+import {
+  cancelOrderWithRefund,
+  OrderCancellationError,
+  recomputeOrderGroupStatus,
+} from '@/lib/services/order-cancellation';
 
 const updateOrderSchema = z.object({
   status: z.enum([
@@ -62,25 +69,49 @@ export async function PATCH(
     }
 
     const nextStatus = validated.data.status as OrderStatus;
-    if (!isValidOrderTransition(order.status, nextStatus)) {
+    const actorRole = session.user.role === 'ADMIN' ? 'ADMIN' : 'RESTAURANT_OWNER';
+    const deliveryType = order.deliveryType === 'PICKUP' ? 'PICKUP' : 'DELIVERY';
+
+    if (
+      !isValidOrderTransitionForDeliveryType(order.status, nextStatus, deliveryType, actorRole)
+    ) {
       return NextResponse.json(
-        { error: `Invalid status transition from ${order.status} to ${nextStatus}` },
+        {
+          error: `Invalid status transition from ${order.status} to ${nextStatus} for ${deliveryType.toLowerCase()} order`,
+        },
         { status: 400 }
       );
     }
 
+    // Route partner cancellations through unified cancel-with-refund + courier release service
+    if (nextStatus === 'CANCELLED') {
+      const outcome = await cancelOrderWithRefund({
+        orderId,
+        actorId: session.user.id,
+        actorRole,
+        reason: validated.data.note || `Cancelled by ${order.restaurant.name}`,
+        allowedStatuses: ['PENDING', 'CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'],
+        autoRefundStripe: true,
+        releaseStock: true,
+        clearPrePickupCourier: true,
+        notifyCustomer: true,
+        notifyRestaurant: false,
+      });
+
+      return NextResponse.json({
+        success: true,
+        refundId: outcome.refundId,
+        releasedCourierId: outcome.releasedCourierId,
+        order: {
+          id: outcome.order.id,
+          status: outcome.order.status,
+          paymentStatus: outcome.order.paymentStatus,
+        },
+      });
+    }
+
     const now = new Date();
     const updatedOrder = await prisma.$transaction(async (tx) => {
-      if (nextStatus === 'CANCELLED') {
-        await releaseOrderInventory(
-          tx,
-          order.id,
-          order.items,
-          validated.data.note || 'Cancelled by restaurant',
-          now
-        );
-      }
-
       const updated = await tx.order.update({
         where: { id: orderId },
         data: {
@@ -90,11 +121,6 @@ export async function PATCH(
             ...(order.paymentMethod === 'CASH' ? { paymentStatus: 'COMPLETED' } : {}),
           }),
           ...(nextStatus === 'PICKED_UP' && { actualPickupTime: now }),
-          ...(nextStatus === 'CANCELLED' && {
-            cancelledAt: now,
-            cancelledBy: session.user.id,
-            cancellationReason: validated.data.note || 'Cancelled by restaurant',
-          }),
           statusHistory: {
             create: {
               status: nextStatus,
@@ -104,6 +130,19 @@ export async function PATCH(
           },
         },
       });
+
+      // When a PICKUP order is handed over (DELIVERED), sync any CONFIRMED rescue claims to PICKED_UP
+      if (nextStatus === 'DELIVERED' && deliveryType === 'PICKUP' && order.isRescueOrder) {
+        const rescueClaimDelegate = tx.nightlyRescueClaim as
+          | { updateMany?: typeof tx.nightlyRescueClaim.updateMany }
+          | undefined;
+        if (rescueClaimDelegate?.updateMany) {
+          await rescueClaimDelegate.updateMany({
+            where: { orderId: order.id, status: 'CONFIRMED' },
+            data: { status: 'PICKED_UP', pickedUpAt: now },
+          });
+        }
+      }
 
       await tx.notification.create({
         data: {
@@ -115,6 +154,8 @@ export async function PATCH(
           data: { orderId: order.id, status: nextStatus, url: `/tracking/${order.id}` },
         },
       });
+
+      await recomputeOrderGroupStatus(tx, order.orderGroupId);
 
       return updated;
     });
@@ -136,6 +177,9 @@ export async function PATCH(
       },
     });
   } catch (error) {
+    if (error instanceof OrderCancellationError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
     console.error('[RestaurantOrders PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to update order' }, { status: 500 });
   }

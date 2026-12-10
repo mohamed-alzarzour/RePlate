@@ -98,7 +98,7 @@ describe('Phase 3 Stripe Webhooks, Idempotency & Real Refunds', () => {
     expect(mockTx.order.update).not.toHaveBeenCalled();
   });
 
-  it('confirms orders on payment_intent.succeeded, verifies amount, and NEVER double-counts stock', async () => {
+  it('marks payment COMPLETED on payment_intent.succeeded while keeping status PENDING for kitchen consent, verifies amount, and NEVER double-counts stock', async () => {
     mockConstructWebhookEvent.mockReturnValue({
       id: 'evt_ok_1',
       type: 'payment_intent.succeeded',
@@ -150,7 +150,7 @@ describe('Phase 3 Stripe Webhooks, Idempotency & Real Refunds', () => {
         where: { id: 'ord_1' },
         data: expect.objectContaining({
           paymentStatus: 'COMPLETED',
-          status: 'CONFIRMED',
+          status: 'PENDING',
         }),
       })
     );
@@ -246,6 +246,7 @@ describe('Phase 3 Stripe Webhooks, Idempotency & Real Refunds', () => {
       amountTry: 185,
       currency: 'TRY',
     });
+    mockTx.order.updateMany.mockResolvedValue({ count: 1 });
     mockTx.order.update.mockResolvedValue({
       id: 'ord_paid',
       status: 'CANCELLED',

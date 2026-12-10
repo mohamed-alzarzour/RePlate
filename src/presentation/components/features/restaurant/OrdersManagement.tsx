@@ -71,6 +71,13 @@ const STATUS_COLORS: Record<string, string> = {
   REFUNDED: 'bg-gray-100 text-gray-700',
 };
 
+const CANCEL_REASON_PRESETS = [
+  'Item out of stock',
+  'Kitchen overloaded — unable to fulfill in time',
+  'Closing early / store unavailable',
+  'Unable to accommodate special instructions',
+];
+
 interface OrdersManagementProps {
   restaurantId?: string;
 }
@@ -83,6 +90,9 @@ export function OrdersManagement({ restaurantId }: OrdersManagementProps) {
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'active' | 'completed'>('active');
+  const [cancelTargetOrder, setCancelTargetOrder] = useState<Order | null>(null);
+  const [cancelReason, setCancelReason] = useState<string>(CANCEL_REASON_PRESETS[0]);
+  const [cancelCustomNote, setCancelCustomNote] = useState<string>('');
 
   const fetchOrders = useCallback(
     async (silent = false) => {
@@ -143,13 +153,13 @@ export function OrdersManagement({ restaurantId }: OrdersManagementProps) {
     };
   }, [restaurantId, fetchOrders]);
 
-  const updateOrderStatus = async (orderId: string, newStatus: string) => {
+  const updateOrderStatus = async (orderId: string, newStatus: string, note?: string) => {
     setUpdatingOrderId(orderId);
     try {
       const response = await fetch(`/api/restaurant/orders/${orderId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: newStatus }),
+        body: JSON.stringify({ status: newStatus, ...(note ? { note } : {}) }),
       });
 
       if (!response.ok) {
@@ -163,6 +173,17 @@ export function OrdersManagement({ restaurantId }: OrdersManagementProps) {
     } finally {
       setUpdatingOrderId(null);
     }
+  };
+
+  const handleConfirmCancelOrder = async () => {
+    if (!cancelTargetOrder) return;
+    const finalNote = cancelCustomNote.trim()
+      ? `${cancelReason}: ${cancelCustomNote.trim()}`
+      : cancelReason;
+    const targetId = cancelTargetOrder.id;
+    setCancelTargetOrder(null);
+    setCancelCustomNote('');
+    await updateOrderStatus(targetId, 'CANCELLED', finalNote);
   };
 
   const getNextStatus = (order: Order): string | null => {
@@ -406,23 +427,28 @@ export function OrdersManagement({ restaurantId }: OrdersManagementProps) {
                                 ) : (
                                   <Check className="w-4 h-4" />
                                 )}
-                                Mark as {STATUS_LABELS[nextStatus]}
+                                {order.deliveryType === 'PICKUP' && nextStatus === 'DELIVERED'
+                                  ? 'Mark Handed Over'
+                                  : `Mark as ${STATUS_LABELS[nextStatus]}`}
                               </button>
                             )}
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (confirm('Are you sure you want to cancel this order?')) {
-                                  updateOrderStatus(order.id, 'CANCELLED');
-                                }
-                              }}
-                              disabled={updatingOrderId === order.id}
-                              aria-label="Cancel order"
-                              className="px-4 py-3 border border-red-200 text-red-600 rounded-xl font-medium hover:bg-red-50 disabled:opacity-50"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
+                            {!['PICKED_UP', 'ON_THE_WAY'].includes(order.status) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCancelTargetOrder(order);
+                                  setCancelReason(CANCEL_REASON_PRESETS[0]);
+                                  setCancelCustomNote('');
+                                }}
+                                disabled={updatingOrderId === order.id}
+                                aria-label="Cancel order"
+                                title="Reject or cancel order"
+                                className="px-4 py-3 border border-red-200 text-red-600 rounded-xl font-medium hover:bg-red-50 disabled:opacity-50"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -432,6 +458,92 @@ export function OrdersManagement({ restaurantId }: OrdersManagementProps) {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Structured Rejection / Cancellation Reason Modal */}
+      {cancelTargetOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-gray-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">
+                  Cancel Order #{cancelTargetOrder.orderNumber.slice(0, 12)}
+                </h3>
+                <p className="text-xs text-gray-500 mt-1">
+                  If paid by card, Stripe will automatically refund the customer and any assigned
+                  pre-pickup courier will be released without penalty.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelTargetOrder(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg"
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wide">
+                Cancellation Reason
+              </label>
+              <div className="space-y-2">
+                {CANCEL_REASON_PRESETS.map((preset) => (
+                  <label
+                    key={preset}
+                    className={`flex items-center gap-2.5 p-2.5 rounded-xl border cursor-pointer text-sm transition-colors ${
+                      cancelReason === preset
+                        ? 'border-red-400 bg-red-50 text-red-900 font-medium'
+                        : 'border-gray-200 hover:bg-gray-50 text-gray-700'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="cancelReason"
+                      value={preset}
+                      checked={cancelReason === preset}
+                      onChange={() => setCancelReason(preset)}
+                      className="accent-red-600"
+                    />
+                    <span>{preset}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Additional Note (optional)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={220}
+                value={cancelCustomNote}
+                onChange={(e) => setCancelCustomNote(e.target.value)}
+                placeholder="Share extra detail for the customer..."
+                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCancelTargetOrder(null)}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-xl"
+              >
+                Keep Order
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmCancelOrder()}
+                className="px-4 py-2 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl"
+              >
+                Confirm Cancellation
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

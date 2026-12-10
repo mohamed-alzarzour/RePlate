@@ -5,7 +5,16 @@ import { OrderStatus } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { canAccessRegion } from '@/lib/admin-jurisdiction';
-import { emitOrderEvent, isValidOrderTransition } from '@/lib/services/order-status';
+import { canAdminAccessCity, requireAdmin, requireOperationalAdmin } from '@/lib/admin-auth';
+import {
+  emitOrderEvent,
+  isValidOrderTransitionForDeliveryType,
+} from '@/lib/services/order-status';
+import {
+  cancelOrderWithRefund,
+  OrderCancellationError,
+  recomputeOrderGroupStatus,
+} from '@/lib/services/order-cancellation';
 
 interface RouteParams {
   params: Promise<{ orderId: string }>;
@@ -216,11 +225,15 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     let isAuthorizedAdmin = false;
     if (session.user.role === 'ADMIN') {
-      const adminUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { adminJurisdiction: true },
-      });
-      isAuthorizedAdmin = canAccessRegion(adminUser?.adminJurisdiction, order.restaurant.city);
+      const authResult = await requireAdmin();
+      if (!authResult.ok) {
+        return NextResponse.json({ error: authResult.error }, { status: authResult.status });
+      }
+      const opCheck = requireOperationalAdmin(authResult.ctx);
+      if (!opCheck.ok) {
+        return NextResponse.json({ error: opCheck.error }, { status: opCheck.status });
+      }
+      isAuthorizedAdmin = canAdminAccessCity(authResult.ctx, order.restaurant.city);
     }
 
     const isRestaurantOwner = order.restaurant.ownerId === session.user.id;
@@ -230,17 +243,53 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    // Only admins can mark an order REFUNDED
-    if (status === 'REFUNDED' && !isAuthorizedAdmin) {
-      return NextResponse.json({ error: 'Only administrators can mark orders refunded' }, { status: 403 });
+    // Disallow raw REFUNDED status mutations via generic PATCH — must use dedicated refund flow
+    if (status === 'REFUNDED') {
+      return NextResponse.json(
+        { error: 'Refunds must be processed through the dedicated admin refund endpoint.' },
+        { status: 400 }
+      );
     }
 
-    // Enforce order status state machine
-    if (!isValidOrderTransition(order.status, status)) {
+    const actorRole = isAuthorizedAdmin
+      ? 'ADMIN'
+      : isRestaurantOwner
+        ? 'RESTAURANT_OWNER'
+        : 'COURIER';
+    const deliveryType = order.deliveryType === 'PICKUP' ? 'PICKUP' : 'DELIVERY';
+
+    // Enforce delivery-type-aware order status state machine
+    if (!isValidOrderTransitionForDeliveryType(order.status, status, deliveryType, actorRole)) {
       return NextResponse.json(
         { error: `Invalid transition from ${order.status} to ${status}` },
         { status: 400 }
       );
+    }
+
+    // Route all cancellations through unified cancelOrderWithRefund (inventory + Stripe refund + courier release)
+    if (status === 'CANCELLED') {
+      if (actorRole === 'COURIER') {
+        return NextResponse.json(
+          { error: 'Couriers must use the dedicated courier portal release/cancellation flow.' },
+          { status: 403 }
+        );
+      }
+      const outcome = await cancelOrderWithRefund({
+        orderId,
+        actorId: session.user.id,
+        actorRole,
+        reason: note || 'Cancelled',
+        autoRefundStripe: true,
+        releaseStock: true,
+        clearPrePickupCourier: true,
+        notifyCustomer: true,
+        notifyRestaurant: actorRole === 'ADMIN',
+      });
+      return NextResponse.json({
+        success: true,
+        refundId: outcome.refundId,
+        order: outcome.order,
+      });
     }
 
     const updatedOrder = await prisma.$transaction(async (tx) => {
@@ -250,11 +299,6 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           status,
           ...(status === 'PICKED_UP' && { actualPickupTime: new Date() }),
           ...(status === 'DELIVERED' && { actualDeliveryTime: new Date() }),
-          ...(status === 'CANCELLED' && {
-            cancelledAt: new Date(),
-            cancelledBy: session.user.id,
-            cancellationReason: note || 'Cancelled',
-          }),
           statusHistory: {
             create: {
               status,
@@ -276,6 +320,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         },
       });
 
+      await recomputeOrderGroupStatus(tx, order.orderGroupId);
+
       return updated;
     });
 
@@ -290,6 +336,9 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
     return NextResponse.json({ success: true, order: updatedOrder });
   } catch (error) {
+    if (error instanceof OrderCancellationError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
     console.error('[Orders PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to update order' }, { status: 500 });
   }

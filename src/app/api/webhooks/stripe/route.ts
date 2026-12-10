@@ -9,6 +9,7 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { paymentService, toStripeMinorUnits, fromStripeMinorUnits } from '@/lib/payment';
 import { sendOrderConfirmationEmail } from '@/lib/email';
 import { releaseOrderInventory } from '@/lib/services/order-inventory';
+import { recomputeOrderGroupStatus } from '@/lib/services/order-cancellation';
 import { emitOrderEvent } from '@/lib/services/order-status';
 
 export const runtime = 'nodejs';
@@ -135,7 +136,8 @@ export async function POST(request: NextRequest) {
           for (const order of orders) {
             if (order.paymentStatus === 'COMPLETED') continue;
 
-            const nextStatus = order.status === 'PENDING' ? 'CONFIRMED' : order.status;
+            // Keep order in PENDING until the restaurant kitchen explicitly accepts/confirms it
+            const nextStatus = order.status;
             await tx.order.update({
               where: { id: order.id },
               data: {
@@ -145,7 +147,7 @@ export async function POST(request: NextRequest) {
                 statusHistory: {
                   create: {
                     status: nextStatus,
-                    note: `Card payment verified by Stripe (${paymentIntent.id})`,
+                    note: `Card payment verified by Stripe (${paymentIntent.id}) — awaiting kitchen confirmation`,
                   },
                 },
               },
@@ -177,8 +179,8 @@ export async function POST(request: NextRequest) {
               data: {
                 userId: order.restaurant.ownerId,
                 type: 'ORDER_UPDATE',
-                title: `New Paid Order ${order.orderNumber}`,
-                message: `${order.customer.name || 'A customer'} paid ₺${order.total.toFixed(2)} for a ${order.deliveryType.toLowerCase()} order.`,
+                title: `New Paid Order ${order.orderNumber} — Action Required`,
+                message: `${order.customer.name || 'A customer'} paid ₺${order.total.toFixed(2)} for a ${order.deliveryType.toLowerCase()} order. Please accept and start preparing.`,
                 region: order.restaurant.city,
                 data: { orderId: order.id, url: '/restaurant/dashboard?tab=orders' },
               },
@@ -226,10 +228,7 @@ export async function POST(request: NextRequest) {
           }
 
           if (orderGroupId) {
-            await tx.orderGroup.updateMany({
-              where: { id: orderGroupId },
-              data: { status: 'CONFIRMED' },
-            });
+            await recomputeOrderGroupStatus(tx, orderGroupId);
           }
           break;
         }
@@ -326,51 +325,158 @@ export async function POST(request: NextRequest) {
 
           if (!paymentIntentId) break;
 
-          const refundedAmountTry = fromStripeMinorUnits(charge.amount_refunded);
+          const totalChargeRefunded = fromStripeMinorUnits(charge.amount_refunded);
+          const isFullChargeRefund =
+            Boolean(charge.refunded) &&
+            typeof charge.amount === 'number' &&
+            charge.amount_refunded >= charge.amount;
+
+          // Extract explicit orderId -> refunded amount mapping from Stripe Refund metadata
+          const refundsList = charge.refunds?.data ?? [];
+          const refundByOrderId = new Map<string, { amount: number; refundIds: string[] }>();
+          for (const ref of refundsList) {
+            if (ref.status === 'failed' || ref.status === 'canceled') continue;
+            const metaOrderId = ref.metadata?.orderId;
+            if (!metaOrderId) continue;
+            const prev = refundByOrderId.get(metaOrderId) ?? { amount: 0, refundIds: [] };
+            prev.amount = Math.round((prev.amount + fromStripeMinorUnits(ref.amount)) * 100) / 100;
+            if (ref.id) prev.refundIds.push(ref.id);
+            refundByOrderId.set(metaOrderId, prev);
+          }
+
           const orders = await tx.order.findMany({
             where: { paymentIntentId },
             include: { restaurant: { select: { name: true, city: true } } },
           });
 
-          for (const order of orders) {
-            if (order.paymentStatus === 'REFUNDED') continue;
+          if (orders.length === 0) break;
+
+          let targetOrders: Array<{
+            order: (typeof orders)[number];
+            refundedMajor: number;
+            externalRefundId: string;
+          }> = [];
+
+          if (refundByOrderId.size > 0) {
+            // Strictly isolate to the child order(s) tagged in Stripe refund metadata!
+            targetOrders = orders
+              .filter((o) => refundByOrderId.has(o.id))
+              .map((o) => {
+                const entry = refundByOrderId.get(o.id)!;
+                return {
+                  order: o,
+                  refundedMajor: entry.amount,
+                  externalRefundId: entry.refundIds[entry.refundIds.length - 1] || charge.id,
+                };
+              });
+          } else if (orders.length === 1) {
+            // Single-order charge (e.g. manual refund directly in Stripe Dashboard)
+            targetOrders = [
+              {
+                order: orders[0],
+                refundedMajor: totalChargeRefunded,
+                externalRefundId: charge.id,
+              },
+            ];
+          } else if (isFullChargeRefund) {
+            // 100% full refund of the entire multi-restaurant charge
+            targetOrders = orders.map((o) => ({
+              order: o,
+              refundedMajor: o.total,
+              externalRefundId: charge.id,
+            }));
+          } else {
+            // Unlabelled partial refund on a multi-restaurant charge: refuse to corrupt sibling orders
+            console.warn(
+              `[Stripe Webhook] Ignoring untagged partial charge.refunded on multi-order intent ${paymentIntentId} (${orders.length} sibling orders)`
+            );
+            break;
+          }
+
+          const affectedGroupIds = new Set<string>();
+
+          for (const { order, refundedMajor, externalRefundId } of targetOrders) {
+            const prevRefunded = typeof order.refundedAmount === 'number' ? order.refundedAmount : 0;
+            const nextRefundedAmount = Math.min(
+              order.total,
+              Math.max(prevRefunded, refundedMajor)
+            );
+            const isOrderFullyRefunded = nextRefundedAmount >= order.total - 0.01;
+
+            if (order.paymentStatus === 'REFUNDED' && prevRefunded >= order.total - 0.01) {
+              continue;
+            }
 
             await tx.order.update({
               where: { id: order.id },
               data: {
-                paymentStatus: 'REFUNDED',
-                status: order.status === 'CANCELLED' ? 'CANCELLED' : 'REFUNDED',
+                refundedAmount: nextRefundedAmount,
+                ...(isOrderFullyRefunded
+                  ? {
+                      paymentStatus: 'REFUNDED',
+                      status: order.status === 'CANCELLED' ? 'CANCELLED' : 'REFUNDED',
+                    }
+                  : {}),
                 statusHistory: {
                   create: {
-                    status: 'REFUNDED',
-                    note: `Stripe refund confirmed (₺${refundedAmountTry.toFixed(2)}, charge ${charge.id})`,
+                    status: isOrderFullyRefunded
+                      ? order.status === 'CANCELLED'
+                        ? 'CANCELLED'
+                        : 'REFUNDED'
+                      : order.status,
+                    note: isOrderFullyRefunded
+                      ? `Stripe refund confirmed (${nextRefundedAmount.toFixed(2)} ${charge.currency?.toUpperCase() || 'TRY'}, ref ${externalRefundId})`
+                      : `Stripe partial refund confirmed (${nextRefundedAmount.toFixed(2)} / ${order.total.toFixed(2)} ${charge.currency?.toUpperCase() || 'TRY'}, ref ${externalRefundId})`,
                   },
                 },
               },
             });
 
-            await tx.payment.create({
-              data: {
-                orderId: order.id,
-                provider: 'STRIPE',
-                externalId: charge.id,
-                amount: order.total,
-                currency: charge.currency?.toUpperCase() || 'TRY',
-                status: 'REFUNDED',
-                metadata: { paymentIntentId, refundedAmountTry },
-              },
-            });
+            // Avoid duplicating Payment(REFUNDED) if our own API already recorded this refundId
+            const paymentFindFirst = (
+              tx.payment as { findFirst?: typeof tx.payment.findFirst } | undefined
+            )?.findFirst;
+            const alreadyRecorded = paymentFindFirst
+              ? await paymentFindFirst({
+                  where: { orderId: order.id, externalId: externalRefundId, status: 'REFUNDED' },
+                  select: { id: true },
+                })
+              : null;
+
+            if (!alreadyRecorded) {
+              await tx.payment.create({
+                data: {
+                  orderId: order.id,
+                  provider: 'STRIPE',
+                  externalId: externalRefundId,
+                  amount: nextRefundedAmount,
+                  currency: charge.currency?.toUpperCase() || 'TRY',
+                  status: 'REFUNDED',
+                  metadata: { paymentIntentId, chargeId: charge.id, refundedMajor },
+                },
+              });
+            }
 
             await tx.notification.create({
               data: {
                 userId: order.customerId,
                 type: 'ORDER_UPDATE',
-                title: `Refund Confirmed — ${order.orderNumber}`,
-                message: `Your refund of ₺${order.total.toFixed(2)} for ${order.restaurant.name} has been confirmed by Stripe.`,
+                title: isOrderFullyRefunded
+                  ? `Refund Confirmed — ${order.orderNumber}`
+                  : `Partial Refund Confirmed — ${order.orderNumber}`,
+                message: `Your refund of ${nextRefundedAmount.toFixed(2)} ${charge.currency?.toUpperCase() || 'TRY'} for ${order.restaurant.name} has been confirmed by Stripe.`,
                 region: order.restaurant.city,
                 data: { orderId: order.id, url: `/tracking/${order.id}` },
               },
             });
+
+            if (order.orderGroupId) {
+              affectedGroupIds.add(order.orderGroupId);
+            }
+          }
+
+          for (const groupId of affectedGroupIds) {
+            await recomputeOrderGroupStatus(tx, groupId);
           }
           break;
         }

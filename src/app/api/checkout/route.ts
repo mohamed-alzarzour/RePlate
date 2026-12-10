@@ -18,7 +18,7 @@ import { releaseOrderInventory } from '@/lib/services/order-inventory';
 import { emitOrderEvent } from '@/lib/services/order-status';
 import { isDeliveryInRestaurantCity, normalizeCityName } from '@/lib/city-match';
 import { getPresetCitiesForRegion } from '@/lib/admin-hierarchy';
-import { isRestaurantClosedEarly } from '@/lib/search-params';
+import { isRestaurantClosedEarly, isRestaurantOpenNow } from '@/lib/search-params';
 import {
   hasValidGpsCoords,
   haversineDistanceKm,
@@ -99,6 +99,61 @@ export async function POST(request: NextRequest) {
     }
 
     const payload = parsed.data;
+    const SUPPORTED_PAYMENT_METHODS = new Set<PaymentMethod>(['CASH', 'CREDIT_CARD', 'DEBIT_CARD']);
+    if (!SUPPORTED_PAYMENT_METHODS.has(payload.paymentMethod)) {
+      return NextResponse.json(
+        {
+          error: `${payload.paymentMethod.replace(/_/g, ' ')} is not enabled yet. Please choose Cash or Card.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const rawIdempotencyKey =
+      request.headers.get('idempotency-key')?.trim() ||
+      request.headers.get('x-idempotency-key')?.trim() ||
+      null;
+    const idempotencyKey =
+      rawIdempotencyKey && rawIdempotencyKey.length >= 6 && rawIdempotencyKey.length <= 128
+        ? rawIdempotencyKey
+        : null;
+
+    if (idempotencyKey) {
+      const orderGroupDelegate = prisma.orderGroup as
+        | { findFirst?: typeof prisma.orderGroup.findFirst }
+        | undefined;
+      if (orderGroupDelegate?.findFirst) {
+        const existingGroup = await orderGroupDelegate.findFirst({
+          where: { idempotencyKey, customerId: session.user.id },
+          include: {
+            orders: {
+              select: {
+                id: true,
+                orderNumber: true,
+                paymentIntentId: true,
+                paymentStatus: true,
+                total: true,
+              },
+            },
+          },
+        });
+        if (existingGroup && existingGroup.status !== 'CANCELLED' && existingGroup.orders.length > 0) {
+          return NextResponse.json({
+            success: true,
+            deduplicated: true,
+            requiresPaymentAction: false,
+            message: 'Checkout already processed for this request.',
+            orderGroupId: existingGroup.id,
+            total: existingGroup.totalAmount,
+            orderCount: existingGroup.orders.length,
+            orderNumbers: existingGroup.orders.map((o) => o.orderNumber),
+            orderIds: existingGroup.orders.map((o) => o.id),
+            pickupCodes: [],
+          });
+        }
+      }
+    }
+
     const isCardPayment =
       payload.paymentMethod === 'CREDIT_CARD' || payload.paymentMethod === 'DEBIT_CARD';
 
@@ -188,6 +243,15 @@ export async function POST(request: NextRequest) {
             closedEarlyReason: true,
             deliveryFee: true,
             minimumOrderAmount: true,
+            paymentMethods: true,
+            operatingHours: {
+              select: {
+                dayOfWeek: true,
+                openTime: true,
+                closeTime: true,
+                isClosed: true,
+              },
+            },
           },
         });
 
@@ -200,6 +264,28 @@ export async function POST(request: NextRequest) {
         if (isRestaurantClosedEarly(restaurant.closedEarlyUntil, now)) {
           throw new CheckoutBusinessError(
             `${restaurant.name} has closed early for today and is not accepting orders right now.`,
+            400
+          );
+        }
+
+        if (
+          Array.isArray(restaurant.operatingHours) &&
+          restaurant.operatingHours.length > 0 &&
+          !isRestaurantOpenNow(restaurant.operatingHours, now, restaurant.closedEarlyUntil)
+        ) {
+          throw new CheckoutBusinessError(
+            `${restaurant.name} is currently closed according to its operating hours.`,
+            400
+          );
+        }
+
+        if (
+          Array.isArray(restaurant.paymentMethods) &&
+          restaurant.paymentMethods.length > 0 &&
+          !restaurant.paymentMethods.includes(payload.paymentMethod)
+        ) {
+          throw new CheckoutBusinessError(
+            `${restaurant.name} does not accept ${payload.paymentMethod.replace(/_/g, ' ').toLowerCase()} payments.`,
             400
           );
         }
@@ -376,6 +462,49 @@ export async function POST(request: NextRequest) {
                 priceAdd: c.priceAdd,
               }));
               optionsPriceAdd = choices.reduce((sum, c) => sum + c.priceAdd, 0);
+            }
+
+            // Enforce required MenuItemOption groups (isRequired / minSelect / maxSelect)
+            const menuItemOptionDelegate = tx.menuItemOption as
+              | { findMany?: typeof tx.menuItemOption.findMany }
+              | undefined;
+            if (menuItemOptionDelegate?.findMany) {
+              const itemOptions = await menuItemOptionDelegate.findMany({
+                where: { menuItemId: menuItem.id },
+                select: {
+                  id: true,
+                  name: true,
+                  isRequired: true,
+                  minSelect: true,
+                  maxSelect: true,
+                },
+              });
+              if (Array.isArray(itemOptions) && itemOptions.length > 0) {
+                for (const opt of itemOptions) {
+                  const selectedCount = selectedOptionsSnapshot.filter(
+                    (c) => c.optionId === opt.id
+                  ).length;
+                  const minRequired = opt.isRequired
+                    ? Math.max(1, opt.minSelect ?? 1)
+                    : (opt.minSelect ?? 0);
+                  if (selectedCount < minRequired) {
+                    throw new CheckoutBusinessError(
+                      `Please select at least ${minRequired} option(s) for "${opt.name}" on ${menuItem.name}.`,
+                      400
+                    );
+                  }
+                  if (
+                    opt.maxSelect !== null &&
+                    opt.maxSelect !== undefined &&
+                    selectedCount > opt.maxSelect
+                  ) {
+                    throw new CheckoutBusinessError(
+                      `You can select at most ${opt.maxSelect} option(s) for "${opt.name}" on ${menuItem.name}.`,
+                      400
+                    );
+                  }
+                }
+              }
             }
           }
 
@@ -562,6 +691,7 @@ export async function POST(request: NextRequest) {
           customerId: session.user.id,
           totalAmount: grandTotal,
           status: 'PENDING',
+          ...(idempotencyKey ? { idempotencyKey } : {}),
         },
       });
 
@@ -904,6 +1034,46 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof CheckoutBusinessError) {
       return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
+    // Handle concurrent double-click race on OrderGroup.idempotencyKey cleanly
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      (error as { code?: string }).code === 'P2002'
+    ) {
+      const retryKey =
+        request.headers.get('idempotency-key')?.trim() ||
+        request.headers.get('x-idempotency-key')?.trim() ||
+        null;
+      if (retryKey) {
+        const orderGroupDelegate = prisma.orderGroup as
+          | { findFirst?: typeof prisma.orderGroup.findFirst }
+          | undefined;
+        const session = await auth().catch(() => null);
+        if (session?.user?.id && orderGroupDelegate?.findFirst) {
+          const existingGroup = await orderGroupDelegate.findFirst({
+            where: { idempotencyKey: retryKey, customerId: session.user.id },
+            include: {
+              orders: { select: { id: true, orderNumber: true, total: true } },
+            },
+          });
+          if (existingGroup && existingGroup.orders.length > 0) {
+            return NextResponse.json({
+              success: true,
+              deduplicated: true,
+              requiresPaymentAction: false,
+              message: 'Checkout already processed for this request.',
+              orderGroupId: existingGroup.id,
+              total: existingGroup.totalAmount,
+              orderCount: existingGroup.orders.length,
+              orderNumbers: existingGroup.orders.map((o) => o.orderNumber),
+              orderIds: existingGroup.orders.map((o) => o.id),
+              pickupCodes: [],
+            });
+          }
+        }
+      }
     }
     console.error('[Checkout POST] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json(

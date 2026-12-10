@@ -29,7 +29,9 @@ export interface CreatedPaymentIntent {
 export interface RefundPaymentParams {
   paymentIntentId: string;
   amountTry?: number;
+  currency?: string;
   reason?: 'duplicate' | 'fraudulent' | 'requested_by_customer';
+  metadata?: Record<string, string>;
   idempotencyKey?: string;
 }
 
@@ -151,6 +153,7 @@ class StripePaymentProvider {
           ? { amount: toStripeMinorUnits(params.amountTry) }
           : {}),
         reason: params.reason ?? 'requested_by_customer',
+        ...(params.metadata ? { metadata: params.metadata } : {}),
       },
       params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined
     );

@@ -80,6 +80,51 @@ export async function POST(
     });
 
     const liveById = new Map(liveMenuItems.map((m) => [m.id, m]));
+
+    // Revalidate all historical selected option choiceIds against live DB choices so
+    // deleted choices are dropped and option prices reflect current menu pricing.
+    const historicalChoiceIds = new Set<string>();
+    for (const oldItem of order.items) {
+      if (Array.isArray(oldItem.selectedOptions)) {
+        for (const opt of oldItem.selectedOptions as Array<{ choiceId?: unknown }>) {
+          if (opt && typeof opt.choiceId === 'string' && opt.choiceId.trim()) {
+            historicalChoiceIds.add(opt.choiceId);
+          }
+        }
+      }
+    }
+
+    const choiceDelegate = prisma.menuItemOptionChoice as
+      | { findMany?: typeof prisma.menuItemOptionChoice.findMany }
+      | undefined;
+    const liveChoicesById = new Map<
+      string,
+      { optionId: string; optionName: string; menuItemId: string; choiceId: string; choiceName: string; priceAdd: number }
+    >();
+    if (historicalChoiceIds.size > 0 && choiceDelegate?.findMany) {
+      const liveChoices = await choiceDelegate.findMany({
+        where: {
+          id: { in: Array.from(historicalChoiceIds) },
+          option: { menuItemId: { in: menuItemIds } },
+        },
+        include: {
+          option: { select: { id: true, name: true, menuItemId: true } },
+        },
+      });
+      if (Array.isArray(liveChoices)) {
+        for (const c of liveChoices) {
+          liveChoicesById.set(c.id, {
+            optionId: c.option.id,
+            optionName: c.option.name,
+            menuItemId: c.option.menuItemId,
+            choiceId: c.id,
+            choiceName: c.name,
+            priceAdd: c.priceAdd,
+          });
+        }
+      }
+    }
+
     const cartItems = [];
     const unavailableItems: string[] = [];
 
@@ -96,25 +141,40 @@ export async function POST(
         continue;
       }
 
-      const liveOptions =
-        Array.isArray(oldItem.selectedOptions)
-          ? (oldItem.selectedOptions as Array<{
-              optionId?: string;
-              optionName?: string;
-              choiceId?: string;
-              choiceName?: string;
-              priceAdd?: number;
-            }>).filter(
-              (o): o is {
+      const liveOptions = Array.isArray(oldItem.selectedOptions)
+        ? (oldItem.selectedOptions as Array<{
+            optionId?: string;
+            optionName?: string;
+            choiceId?: string;
+            choiceName?: string;
+            priceAdd?: number;
+          }>)
+            .map((o) => {
+              if (!o || typeof o.choiceId !== 'string') return null;
+              const liveChoice = liveChoicesById.get(o.choiceId);
+              if (liveChoice && liveChoice.menuItemId === live.id) {
+                return {
+                  optionId: liveChoice.optionId,
+                  optionName: liveChoice.optionName,
+                  choiceId: liveChoice.choiceId,
+                  choiceName: liveChoice.choiceName,
+                  priceAdd: liveChoice.priceAdd,
+                };
+              }
+              return null;
+            })
+            .filter(
+              (
+                v
+              ): v is {
                 optionId: string;
                 optionName: string;
                 choiceId: string;
                 choiceName: string;
                 priceAdd: number;
-              } =>
-                Boolean(o && typeof o.choiceId === 'string' && typeof o.choiceName === 'string')
+              } => v !== null
             )
-          : [];
+        : [];
 
       cartItems.push({
         menuItemId: live.id,

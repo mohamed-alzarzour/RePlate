@@ -99,8 +99,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const claim = await prisma.nightlyRescueClaim.findUnique({
+    const claim = await prisma.nightlyRescueClaim.findFirst({
       where: { pickupCode: normalizedCode },
+      orderBy: { claimedAt: 'desc' },
       include: {
         user: { select: { name: true } },
         rescueItem: {

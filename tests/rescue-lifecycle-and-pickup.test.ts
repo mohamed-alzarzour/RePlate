@@ -17,6 +17,7 @@ const mockPrisma = {
     groupBy: vi.fn(),
   },
   nightlyRescueClaim: {
+    findFirst: vi.fn(),
     findUnique: vi.fn(),
     findMany: vi.fn(),
   },
@@ -108,7 +109,7 @@ describe('Phase 4 Rescue Lifecycle Cron & Partner Pickup Verification', () => {
 
   it('blocks partner from verifying another restaurant pickup PIN with 403', async () => {
     mockAuth.mockResolvedValue({ user: { id: 'owner_attacker', role: 'RESTAURANT_OWNER' } });
-    mockPrisma.nightlyRescueClaim.findUnique.mockResolvedValue({
+    mockPrisma.nightlyRescueClaim.findFirst.mockResolvedValue({
       id: 'claim_1',
       pickupCode: 'RP-482910',
       status: 'CONFIRMED',
@@ -136,7 +137,7 @@ describe('Phase 4 Rescue Lifecycle Cron & Partner Pickup Verification', () => {
 
   it('marks claim PICKED_UP and completes linked pickup order when valid PIN is verified by owner', async () => {
     mockAuth.mockResolvedValue({ user: { id: 'owner_1', role: 'RESTAURANT_OWNER' } });
-    mockPrisma.nightlyRescueClaim.findUnique.mockResolvedValue({
+    mockPrisma.nightlyRescueClaim.findFirst.mockResolvedValue({
       id: 'claim_1',
       pickupCode: 'RP-482910',
       status: 'CONFIRMED',
