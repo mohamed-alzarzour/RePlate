@@ -11,17 +11,23 @@ export const ALL_AUDIT_ACTIONS = [
   'USER_ROLE_CHANGED',
   'USER_SUSPENDED',
   'USER_REINSTATED',
+  'USER_EMAIL_VERIFIED',
+  'USER_SESSIONS_REVOKED',
   'ORDER_REFUNDED',
+  'ORDER_PARTIAL_REFUNDED',
   'ORDER_CANCELLED',
   'ORDER_REACTIVATED',
   'ORDER_EDITED',
   'ORDER_STATUS_CHANGED',
+  'ORDER_COURIER_REASSIGNED',
+  'ORDER_DISPUTE_RESOLVED',
   'RESTAURANT_APPROVED',
   'RESTAURANT_REJECTED',
   'RESTAURANT_SUSPENDED',
   'RESTAURANT_REINSTATED',
   'RESTAURANT_CREATED_BY_ADMIN',
   'RESTAURANT_EDITED_BY_ADMIN',
+  'RESTAURANT_OWNER_TRANSFERRED',
   'MENU_ITEM_CREATED_BY_ADMIN',
   'MENU_ITEM_EDITED_BY_ADMIN',
   'TICKET_ASSIGNED',
@@ -29,6 +35,9 @@ export const ALL_AUDIT_ACTIONS = [
   'TICKET_CLOSED',
   'TICKET_ESCALATED',
   'TICKET_MESSAGE_SENT',
+  'TICKET_TRIAGED',
+  'REVIEW_HIDDEN',
+  'REVIEW_RESTORED',
   'COUPON_CREATED',
   'COUPON_UPDATED',
   'COUPON_DELETED',
@@ -42,6 +51,7 @@ export const ALL_AUDIT_ACTIONS = [
   'COURIER_REINSTATED',
   'DELIVERY_PRICING_UPDATED',
   'SETTINGS_CHANGED',
+  'SYSTEM_BROADCAST_SENT',
   'MENU_ITEM_REMOVED',
   'MOD_REQUEST_APPROVED',
   'MOD_REQUEST_REJECTED',
@@ -61,11 +71,13 @@ export type TargetType =
   | 'SYSTEM'
   | 'MOD_REQUEST'
   | 'COURIER_APPLICATION'
-  | 'DELIVERY_PRICING';
+  | 'DELIVERY_PRICING'
+  | 'REVIEW';
 
 interface AuditLogParams {
   action: AuditAction;
   adminId: string;
+  adminScopeRegion?: string | null;
   targetId: string;
   targetType: TargetType;
   details?: Record<string, unknown>;
@@ -75,16 +87,24 @@ interface AuditLogParams {
 export async function createAuditLog({
   action,
   adminId,
+  adminScopeRegion,
   targetId,
   targetType,
   details = {},
   ipAddress,
 }: AuditLogParams): Promise<void> {
   try {
+    const inferredRegion =
+      adminScopeRegion !== undefined
+        ? adminScopeRegion
+        : typeof details.city === 'string'
+          ? details.city
+          : null;
     await prisma.auditLog.create({
       data: {
         action,
         adminId,
+        ...(inferredRegion ? { adminScopeRegion: inferredRegion } : {}),
         targetId,
         targetType,
         details: details as object,

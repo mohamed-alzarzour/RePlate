@@ -28,6 +28,9 @@ model User {
   role              UserRole  @default(CUSTOMER)
   emailVerified     Boolean   @default(false)
   phoneVerified     Boolean   @default(false)
+  pendingEmail      String?   // Pending new email awaiting verification before swap
+  pendingEmailToken String?   @unique
+  pendingEmailExpires DateTime?
   isActive                Boolean   @default(true)
   tokenVersion            Int       @default(0) // Incremented on ban or password change to revoke JWTs
   lastLoginAt             DateTime?
@@ -230,6 +233,9 @@ model Restaurant {
   isRescueActive      Boolean   @default(false)  // Is rescue mode currently active
   closedEarlyUntil    DateTime?                  // When in future, store closed early until next scheduled opening
   closedEarlyReason   String?                    // Optional owner-entered early closure reason
+  timezone            String?                    // Optional IANA timezone override (e.g. "Europe/Berlin")
+  isFeatured          Boolean   @default(false)  // Regional Admin homepage merchandising flag
+  featuredRank        Int?                       // Optional sort priority for featured restaurants
   
   // Settings
   minimumOrderAmount  Float    @default(0)
@@ -548,6 +554,7 @@ model Order {
   // Timing
   estimatedPrepTime     DateTime?
   estimatedDeliveryTime DateTime?
+  courierAssignedAt     DateTime?   // Timestamp when current courier accepted order (stale watchdog)
   actualPickupTime      DateTime?
   actualDeliveryTime    DateTime?
   
@@ -556,9 +563,13 @@ model Order {
   paymentStatus         PaymentStatus @default(PENDING)
   paymentIntentId       String?
   currency              String        @default("TRY") // ISO currency code
+  refundedAmount        Float         @default(0)     // Cumulative refunded amount (partial & full)
   
-  // Flags
+  // Flags & Verification / Disputes
   isRescueOrder         Boolean     @default(false)  // Contains Nightly Rescue items
+  handoffPin            String?                      // Single 6-digit RP-XXXXXX PIN per rescue order (counter or door handoff)
+  disputeStatus         String?                      // "PENDING_REVIEW" | "RESOLVED" | null
+  disputeResolutionNote String?
   
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
@@ -579,6 +590,7 @@ model Order {
   @@index([orderGroupId])
   @@index([restaurantId])
   @@index([status])
+  @@index([status, paymentStatus, createdAt])
   @@index([createdAt])
   @@index([orderNumber])
   @@map("orders")
@@ -750,11 +762,12 @@ model NightlyRescueClaim {
   rescueItemId       String
   userId             String
   orderId            String?
-  pickupCode         String?     @unique // 6-char pickup verification PIN
+  pickupCode         String?     // Shared order-level 6-digit handoff PIN (RP-XXXXXX)
   quantity           Int
   totalPrice         Float
   status             ClaimStatus @default(PENDING)
   claimedAt          DateTime    @default(now())
+  expiringNotifiedAt DateTime?   // Deduplicates 30-min RESCUE_EXPIRING reminder
   pickedUpAt         DateTime?
   cancelledAt        DateTime?
   cancellationReason String?
@@ -765,6 +778,7 @@ model NightlyRescueClaim {
   @@index([rescueItemId])
   @@index([userId])
   @@index([orderId])
+  @@index([pickupCode])
   @@map("nightly_rescue_claims")
 }
 
@@ -822,6 +836,10 @@ model Review {
   // Moderation
   isVerifiedPurchase   Boolean  @default(false)
   isVisible            Boolean  @default(true)
+  reportCount          Int      @default(0)
+  reportedReason       String?
+  hiddenReason         String?
+  hiddenByAdminId      String?
   
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
@@ -996,6 +1014,7 @@ model SupportTicket {
 
   closedAt         DateTime?
   orderId          String?
+  restaurantId     String?        // Optional restaurant branch linked to partner/customer ticket
   region           String?        // City/region for routing to correct admin
   targetAdminId    String?        // Specifically selected Regional or Super Admin for ADMIN_INTERNAL tickets
   handledByAdminId String?        // Last City/Regional admin who handled/replied to a CUSTOMER_SUPPORT ticket
@@ -1009,6 +1028,7 @@ model SupportTicket {
 
   @@index([userId])
   @@index([orderId])
+  @@index([restaurantId])
   @@index([status])
   @@index([priority])
   @@index([createdAt])
@@ -1055,20 +1075,22 @@ enum TicketPriority {
 // =============================================================================
 
 model AuditLog {
-  id        String   @id @default(cuid())
-  action    String   // e.g., "user.banned", "restaurant.approved", "order.refunded"
-  adminId   String   // Admin who performed the action
-  targetId  String   // ID of the affected entity
-  targetType String  // e.g., "User", "Restaurant", "Order"
-  details   Json?    // Additional action details
-  ipAddress String?  // Admin's IP for security
-  createdAt DateTime @default(now())
+  id               String   @id @default(cuid())
+  action           String   // e.g., "user.banned", "restaurant.approved", "order.refunded"
+  adminId          String   // Admin who performed the action
+  adminScopeRegion String?  // Snapshot of admin's region at log time (preserves history after revocation)
+  targetId         String   // ID of the affected entity
+  targetType       String   // e.g., "User", "Restaurant", "Order"
+  details          Json?    // Additional action details
+  ipAddress        String?  // Admin's IP for security
+  createdAt        DateTime @default(now())
 
   // Relation to admin user
   admin User @relation("AuditLogs", fields: [adminId], references: [id])
 
   // Note: This table should be APPEND-ONLY (no updates/deletes in API)
   @@index([adminId])
+  @@index([adminScopeRegion])
   @@index([targetId])
   @@index([targetType])
   @@index([action])
@@ -1090,6 +1112,8 @@ model Coupon {
   maxUsesPerUser Int           @default(1)
   usedCount      Int           @default(0)
   minOrderAmount Float?        // Minimum order amount to use coupon
+  region         String?       // Optional country/region scope (null = global legacy)
+  currency       String        @default("TRY") // ISO currency for FIXED coupons & minOrderAmount
   isActive       Boolean       @default(true)
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
@@ -1098,6 +1122,7 @@ model Coupon {
   usages         CouponUsage[]
 
   @@index([code])
+  @@index([region])
   @@index([isActive])
   @@index([expirationDate])
   @@map("coupons")
@@ -1145,6 +1170,7 @@ model Offer {
   id                 String     @id @default(cuid())
   restaurantId       String?
   menuItemId         String?
+  region             String?    // Country/region scope for region-wide banner offers
   title              String
   description        String?
   discountPercentage Float      // 0-100
@@ -1159,6 +1185,7 @@ model Offer {
   menuItem   MenuItem?   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
 
   @@index([restaurantId])
+  @@index([region])
   @@index([menuItemId])
   @@index([isActive])
   @@index([startDate, endDate])
@@ -1173,30 +1200,35 @@ model Offer {
 // =============================================================================
 
 model OrderGroup {
-  id          String   @id @default(cuid())
-  customerId  String
-  totalAmount Float
-  status      OrderStatus @default(PENDING)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id             String      @id @default(cuid())
+  customerId     String
+  idempotencyKey String?     @unique // Prevents duplicate checkout submissions on double-tap/retry
+  totalAmount    Float
+  status         OrderStatus @default(PENDING)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
   
-  customer    User     @relation("CustomerOrderGroups", fields: [customerId], references: [id])
-  orders      Order[]
+  customer       User        @relation("CustomerOrderGroups", fields: [customerId], references: [id])
+  orders         Order[]
   
   @@index([customerId])
   @@map("order_groups")
 }
 
 // =============================================================================
-// REGIONAL DISTANCE-BASED DELIVERY PRICING RULES
+// REGIONAL DISTANCE-BASED DELIVERY PRICING & COMMERCIAL POLICY RULES
 // =============================================================================
 
 model DeliveryPricingRule {
   id               String   @id @default(cuid())
-  region           String   // e.g., "Turkey", "Europe", "Tunisia"
+  region           String   // e.g., "Turkey", "Europe", "Tunisia", "Germany"
   city             String   @default("") // "" = region default; non-empty = specific city override
   currencyCode     String   @default("TRY")
   currencySymbol   String   @default("₺")
+  timezone         String   @default("Europe/Istanbul") // IANA timezone for local hours & rescue windows
+  serviceFeeRate   Float    @default(0.05) // e.g., 0.05 = 5%
+  taxRate          Float    @default(0.08) // e.g., 0.08 = 8% VAT
+  minOrderFloor    Float    @default(0)    // Regional minimum order floor
   tiers            Json     // Array<{ maxKm: number; fee: number; label: string }>
   maxDistanceKm    Float    @default(20)
   outOfRangePolicy String   @default("SURCHARGE") // "SURCHARGE" | "BLOCK"
@@ -1212,4 +1244,17 @@ model DeliveryPricingRule {
   @@index([region])
   @@index([city])
   @@map("delivery_pricing_rules")
+}
+
+// =============================================================================
+// GLOBAL PLATFORM SYSTEM SETTINGS (Tier-1 Super Admin Governance)
+// =============================================================================
+
+model SystemSetting {
+  key              String   @id
+  value            Json
+  updatedByAdminId String?
+  updatedAt        DateTime @updatedAt
+
+  @@map("system_settings")
 }

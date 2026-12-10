@@ -95,4 +95,42 @@ describe('Rich Multi-Tier Audit Log Formatter & Diff Engine', () => {
     expect(legacyRefund.summary).toContain('185.50');
     expect(legacyRefund.entityName).toBe('RP-1042');
   });
+
+  it('formats Stage 1 governance, intervention, and review moderation audit headlines', () => {
+    expect(
+      formatAuditLogEntry({
+        action: 'ORDER_COURIER_REASSIGNED',
+        targetType: 'ORDER',
+        targetId: 'ord_2',
+        details: { summary: 'Reassigned order RP-200 to courier Burak' },
+      }).headline
+    ).toBe('Order Courier Unassigned / Reassigned');
+
+    expect(
+      formatAuditLogEntry({
+        action: 'REVIEW_HIDDEN',
+        targetType: 'REVIEW',
+        targetId: 'rev_1',
+        details: { summary: 'Hidden abusive review on Safranbolu Sofrası' },
+      }).headline
+    ).toBe('Restaurant Review Hidden by Admin');
+
+    expect(
+      formatAuditLogEntry({
+        action: 'RESTAURANT_OWNER_TRANSFERRED',
+        targetType: 'RESTAURANT',
+        targetId: 'rest_2',
+        details: { summary: 'Transferred ownership of store' },
+      }).headline
+    ).toBe('Restaurant Ownership Transferred');
+
+    expect(
+      formatAuditLogEntry({
+        action: 'SYSTEM_BROADCAST_SENT',
+        targetType: 'SYSTEM',
+        targetId: 'broadcast_1',
+        details: { summary: 'Sent broadcast to all partners' },
+      }).headline
+    ).toBe('Platform System Broadcast Sent');
+  });
 });
