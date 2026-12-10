@@ -217,6 +217,17 @@ Bring RePlate to **100% functional, publish-ready completeness** where:
    - Add `isReadOnlyOversight` guards to `/admin/requests` and `/admin/marketing` when visited directly by Global Super Admin.
    - Replace raw `session.user.role === 'ADMIN'` checks across `/api/restaurant/*`, `/api/courier/*`, `/api/orders/[orderId]/*`, and `/api/support/conversations` with strict `requireAdmin()` + `requireOperationalAdmin()` + `canAdminAccessCity()` + `createAuditLog()`, and restrict `src/lib/route-access.ts` so `ADMIN` accounts do not bypass role portals unintentionally.
 
+### F.3 Post-Publish Global Adaptability & Self-Healing Invariants (Zero Future Code Fixes)
+1. **Per-Region / Per-Restaurant IANA Timezones:** Replace hardcoded `Europe/Istanbul` in `isRestaurantOpenNow()`, `computeNextOpeningDate()`, Nightly Rescue active windows, and daily stock resets with `Restaurant.timezone ?? DeliveryPricingRule.timezone ?? 'Europe/Istanbul'` so expanding to Germany (`Europe/Berlin`), Tunisia (`Africa/Tunis`), UK (`Europe/London`), UAE (`Asia/Dubai`), US (`America/New_York`), or Japan (`Asia/Tokyo`) works automatically with zero code edits.
+2. **Checkout Idempotency Protection:** Support `Idempotency-Key` on `POST /api/checkout` (stored on `OrderGroup.idempotencyKey`) so mobile double-taps or network retries never create duplicate orders or double Stripe charges.
+3. **Automated Stuck-Order & Stale-Courier Self-Healing Watchdogs (Cron):**
+   - **30-Min Unaccepted `PENDING` Order Auto-Cancel:** If a restaurant fails to confirm a `PENDING` order within 30 minutes, cron auto-cancels via `cancelOrderWithRefund()`, refunds Stripe if paid, notifies customer + partner, and flags the store on Regional/City SLA Health.
+   - **30-Min Stale Pre-Pickup Courier Auto-Release:** If an assigned courier fails to pick up an order within 30 minutes of `courierAssignedAt`, cron automatically releases `courierId = null`, returns the order to the city queue, and notifies courier + restaurant.
+4. **Restaurant Ownership Transfer (`PATCH /api/admin/restaurants/[id]`):** Tier-2 Regional Admins can transfer a restaurant to a new verified owner email so no active business is ever trapped under a departed/inactive owner.
+5. **Last-Super-Admin Lockout Protection:** Hard server invariant in `PATCH` / `DELETE /api/admin/manage-admins` refusing to deactivate, revoke, or downgrade the **last active `GLOBAL` Super Admin** (`activeGlobalCount <= 1 → 400`).
+6. **Public Suspension Appeal Contact:** Display the configurable `SystemSetting` support contact email/phone on `/login` whenever a banned/suspended account attempts to sign in (`Account Suspended`), ensuring even unauthenticated banned users have a documented appeal path.
+7. **Complete Audit Action Taxonomy:** Register and format all new actions (`ORDER_COURIER_REASSIGNED`, `ORDER_STATUS_CHANGED`, `ORDER_PARTIAL_REFUNDED`, `ORDER_DISPUTE_RESOLVED`, `REVIEW_HIDDEN`, `REVIEW_RESTORED`, `USER_EMAIL_VERIFIED`, `USER_SESSIONS_REVOKED`, `RESTAURANT_OWNER_TRANSFERRED`, `TICKET_TRIAGED`, `SYSTEM_BROADCAST_SENT`, `SETTINGS_CHANGED`) in `auditLog.ts`, `audit-log-formatter.ts`, and `AuditLogsViewer.tsx`.
+
 ---
 
 ## 9. Proposed Delivery Order (Functional Stage)
