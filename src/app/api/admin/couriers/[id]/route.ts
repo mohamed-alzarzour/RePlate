@@ -1,7 +1,19 @@
-// Admin Courier Detail API - City-scoped courier delivery history & combined activity logs
+// Admin Courier Detail & Moderation API - City-scoped history, activity logs, suspend & reinstate
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin, canAdminAccessCity } from '@/lib/admin-auth';
+import {
+  requireAdmin,
+  requireOperationalAdmin,
+  canAdminAccessCity,
+} from '@/lib/admin-auth';
+import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
+
+const moderateCourierSchema = z.object({
+  action: z.enum(['SUSPEND', 'REINSTATE']),
+  reason: z.string().trim().max(1000).optional(),
+});
 
 interface CourierActivityLogEntry {
   id: string;
@@ -278,5 +290,358 @@ export async function GET(
   } catch (error) {
     console.error('[AdminCourierDetail GET] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to load courier details' }, { status: 500 });
+  }
+}
+
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const authRes = await requireAdmin();
+    if (!authRes.ok) {
+      return NextResponse.json({ error: authRes.error }, { status: authRes.status });
+    }
+    const { ctx } = authRes;
+
+    const opGuard = requireOperationalAdmin(ctx);
+    if (!opGuard.ok) {
+      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+    }
+
+    const { id: courierId } = await params;
+    const body = await request.json();
+    const parsed = moderateCourierSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Invalid courier moderation payload' },
+        { status: 400 }
+      );
+    }
+
+    const { action } = parsed.data;
+    const reason = (parsed.data.reason || '').trim();
+
+    if (action === 'SUSPEND' && reason.length < 3) {
+      return NextResponse.json(
+        { error: 'Please provide a clear reason explaining why this courier is being suspended.' },
+        { status: 400 }
+      );
+    }
+
+    const target = await prisma.user.findUnique({
+      where: { id: courierId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        role: true,
+        isActive: true,
+        courierProfile: {
+          select: {
+            city: true,
+            vehicleType: true,
+            licensePlate: true,
+          },
+        },
+        addresses: {
+          where: { isActive: true },
+          select: { city: true },
+          take: 3,
+        },
+      },
+    });
+
+    if (!target) {
+      return NextResponse.json({ error: 'Courier user not found' }, { status: 404 });
+    }
+    if (target.role === 'ADMIN') {
+      return NextResponse.json(
+        { error: 'Administrator accounts cannot be moderated via courier controls' },
+        { status: 403 }
+      );
+    }
+
+    const latestApp = await prisma.courierApplication.findFirst({
+      where: { userId: courierId },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, city: true, status: true, vehicleType: true, licensePlate: true },
+    });
+
+    const recentOrders = await prisma.order.findMany({
+      where: { courierId },
+      select: { deliveryCity: true, restaurant: { select: { city: true } } },
+      take: 25,
+    });
+
+    const knownCities = Array.from(
+      new Set(
+        [
+          target.courierProfile?.city,
+          latestApp?.city,
+          ...target.addresses.map((a) => a.city),
+          ...recentOrders.map((o) => o.restaurant.city),
+          ...recentOrders.map((o) => o.deliveryCity),
+        ].filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      )
+    );
+
+    const hasAccess =
+      ctx.isGlobal ||
+      (knownCities.length > 0 && knownCities.some((city) => canAdminAccessCity(ctx, city)));
+
+    if (!hasAccess) {
+      return NextResponse.json(
+        { error: 'Forbidden — This courier operates outside your administrative area' },
+        { status: 403 }
+      );
+    }
+
+    const primaryCity = knownCities[0] || target.courierProfile?.city || latestApp?.city || 'Unknown';
+    const clientIp = getClientIP(request);
+    const now = new Date();
+
+    if (action === 'SUSPEND') {
+      if (target.role !== 'COURIER') {
+        return NextResponse.json(
+          { error: 'This user is not currently an active courier.' },
+          { status: 400 }
+        );
+      }
+
+      // Block suspension while carrying already picked-up food
+      const pickedUpCount = await prisma.order.count({
+        where: {
+          courierId,
+          status: { in: ['PICKED_UP', 'ON_THE_WAY'] },
+        },
+      });
+      if (pickedUpCount > 0) {
+        return NextResponse.json(
+          {
+            error:
+              'Cannot suspend courier while they have an active order already picked up or on the way. Resolve the in-transit delivery first.',
+          },
+          { status: 409 }
+        );
+      }
+
+      const result = await prisma.$transaction(async (tx) => {
+        // Release any pre-pickup orders back into the queue so customers aren't stuck
+        const prePickupOrders = await tx.order.findMany({
+          where: {
+            courierId,
+            status: { in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'] },
+          },
+          select: { id: true, status: true },
+        });
+
+        for (const ord of prePickupOrders) {
+          await tx.order.update({
+            where: { id: ord.id },
+            data: {
+              courierId: null,
+              statusHistory: {
+                create: {
+                  status: ord.status,
+                  note: 'Courier suspended before pickup — order returned to available courier queue',
+                  changedBy: ctx.adminId,
+                },
+              },
+            },
+          });
+        }
+
+        await tx.user.update({
+          where: { id: courierId },
+          data: { role: 'CUSTOMER' },
+        });
+
+        if (target.courierProfile) {
+          await tx.courierProfile.update({
+            where: { userId: courierId },
+            data: { isAvailable: false },
+          });
+        }
+
+        let applicationId: string;
+        if (latestApp) {
+          const updatedApp = await tx.courierApplication.update({
+            where: { id: latestApp.id },
+            data: {
+              status: 'SUSPENDED',
+              reviewNote: reason,
+              reviewedByAdminId: ctx.adminId,
+              reviewedAt: now,
+            },
+          });
+          applicationId = updatedApp.id;
+          await tx.courierApplicationMessage.create({
+            data: {
+              applicationId,
+              senderId: ctx.adminId,
+              isFromAdmin: true,
+              content: `Courier access suspended: ${reason}`,
+            },
+          });
+        } else {
+          const createdApp = await tx.courierApplication.create({
+            data: {
+              userId: courierId,
+              city: primaryCity,
+              phone: target.phone || 'Not provided',
+              vehicleType: target.courierProfile?.vehicleType || 'MOTORCYCLE',
+              licensePlate: target.courierProfile?.licensePlate || null,
+              status: 'SUSPENDED',
+              reviewNote: reason,
+              reviewedByAdminId: ctx.adminId,
+              reviewedAt: now,
+              messages: {
+                create: {
+                  senderId: ctx.adminId,
+                  isFromAdmin: true,
+                  content: `Courier access suspended: ${reason}`,
+                },
+              },
+            },
+          });
+          applicationId = createdApp.id;
+        }
+
+        await tx.notification.create({
+          data: {
+            userId: courierId,
+            type: 'SYSTEM',
+            title: 'Courier Access Suspended',
+            message: `Your courier privileges were suspended: ${reason}. Visit "Become a Courier" in your profile to view details or contact your area admin.`,
+            region: primaryCity,
+            data: { applicationId, url: '/profile/become-courier' },
+          },
+        });
+
+        return { applicationId, releasedPrePickupOrders: prePickupOrders.length };
+      });
+
+      await createAuditLog({
+        action: 'COURIER_SUSPENDED',
+        adminId: ctx.adminId,
+        targetId: courierId,
+        targetType: 'USER',
+        details: buildRichAuditDetails({
+          summary: `Suspended courier ${target.name} (${target.email}) in ${primaryCity} and reverted account to CUSTOMER`,
+          entityName: target.name,
+          city: primaryCity,
+          reason,
+          changes: [
+            { field: 'role', label: 'Account Role', from: 'COURIER', to: 'CUSTOMER' },
+            { field: 'courierStatus', label: 'Courier Status', from: 'APPROVED', to: 'SUSPENDED' },
+          ],
+          metadata: {
+            email: target.email,
+            applicationId: result.applicationId,
+            releasedPrePickupOrders: result.releasedPrePickupOrders,
+          },
+        }),
+        ipAddress: clientIp,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: 'Courier suspended and reverted to CUSTOMER role',
+        applicationId: result.applicationId,
+        releasedPrePickupOrders: result.releasedPrePickupOrders,
+      });
+    }
+
+    // REINSTATE
+    if (target.role === 'COURIER') {
+      return NextResponse.json(
+        { error: 'This user already has active COURIER privileges.' },
+        { status: 400 }
+      );
+    }
+
+    const reinstateNote = reason || 'Courier access reinstated by area administrator.';
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: courierId },
+        data: { role: 'COURIER' },
+      });
+
+      await tx.courierProfile.upsert({
+        where: { userId: courierId },
+        create: {
+          userId: courierId,
+          city: primaryCity !== 'Unknown' ? primaryCity : null,
+          vehicleType: latestApp?.vehicleType || 'MOTORCYCLE',
+          licensePlate: latestApp?.licensePlate || null,
+          isAvailable: false,
+        },
+        update: {
+          isAvailable: false,
+          ...(primaryCity !== 'Unknown' ? { city: primaryCity } : {}),
+        },
+      });
+
+      if (latestApp) {
+        await tx.courierApplication.update({
+          where: { id: latestApp.id },
+          data: {
+            status: 'APPROVED',
+            reviewNote: reinstateNote,
+            reviewedByAdminId: ctx.adminId,
+            reviewedAt: now,
+          },
+        });
+        await tx.courierApplicationMessage.create({
+          data: {
+            applicationId: latestApp.id,
+            senderId: ctx.adminId,
+            isFromAdmin: true,
+            content: `Courier access reinstated: ${reinstateNote}`,
+          },
+        });
+      }
+
+      await tx.notification.create({
+        data: {
+          userId: courierId,
+          type: 'SYSTEM',
+          title: 'Courier Access Reinstated',
+          message: `Your courier privileges for ${primaryCity} have been reinstated. You can open the Courier Portal again.`,
+          region: primaryCity,
+          data: { url: '/courier' },
+        },
+      });
+    });
+
+    await createAuditLog({
+      action: 'COURIER_REINSTATED',
+      adminId: ctx.adminId,
+      targetId: courierId,
+      targetType: 'USER',
+      details: buildRichAuditDetails({
+        summary: `Reinstated courier ${target.name} (${target.email}) in ${primaryCity}`,
+        entityName: target.name,
+        city: primaryCity,
+        reason: reason || null,
+        changes: [
+          { field: 'role', label: 'Account Role', from: target.role, to: 'COURIER' },
+          { field: 'courierStatus', label: 'Courier Status', from: 'SUSPENDED', to: 'APPROVED' },
+        ],
+        metadata: { email: target.email, applicationId: latestApp?.id ?? null },
+      }),
+      ipAddress: clientIp,
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: 'Courier privileges reinstated',
+    });
+  } catch (error) {
+    console.error('[AdminCourierDetail PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
+    return NextResponse.json({ error: 'Failed to moderate courier' }, { status: 500 });
   }
 }

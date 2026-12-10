@@ -23,6 +23,7 @@ import {
   ArrowRight,
   MessageSquare,
   ShieldCheck,
+  ShieldAlert,
   AlertCircle,
 } from 'lucide-react';
 import { ALL_PRESET_WORLD_CITIES } from '@/lib/world-cities';
@@ -50,7 +51,7 @@ interface CourierApplicationRecord {
   licenseImageUrl: string | null;
   vehicleImageUrl: string | null;
   notes: string | null;
-  status: 'PENDING' | 'MORE_INFO_REQUESTED' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'MORE_INFO_REQUESTED' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
   reviewNote: string | null;
   reviewedAt: string | null;
   createdAt: string;
@@ -250,6 +251,7 @@ export default function BecomeCourierPage() {
   };
 
   const needsPlate = vehicleType === 'MOTORCYCLE' || vehicleType === 'CAR';
+  const isSuspendedCourier = currentRole !== 'COURIER' && application?.status === 'SUSPENDED';
   const hasActiveApplication =
     application &&
     (application.status === 'PENDING' || application.status === 'MORE_INFO_REQUESTED');
@@ -305,8 +307,126 @@ export default function BecomeCourierPage() {
           </div>
         )}
 
-        {/* Already Approved / Active COURIER */}
-        {currentRole === 'COURIER' || application?.status === 'APPROVED' ? (
+        {/* Suspended Courier Notice + Direct Appeal / Support Chat */}
+        {isSuspendedCourier && application ? (
+          <div className="space-y-5">
+            <div className="rounded-2xl border border-red-200 bg-red-50 p-5 text-red-900 space-y-2.5">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 bg-red-100 text-red-700 rounded-xl shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="font-bold text-base">
+                    Your RePlate Courier Access Has Been Suspended
+                  </h2>
+                  <p className="text-xs leading-relaxed">
+                    Your account has been returned to a standard <strong>Customer</strong> account.
+                    You can continue ordering meals normally, and you can message your local{' '}
+                    <strong>{application.city}</strong> administrator below for an explanation or to
+                    request reinstatement.
+                  </p>
+                </div>
+              </div>
+              <div className="p-3.5 bg-white border border-red-200 rounded-xl text-xs space-y-1">
+                <p className="font-bold text-red-800 uppercase tracking-wide text-[11px]">
+                  Reason from Area Administrator
+                  {application.reviewedByAdmin?.name ? ` (${application.reviewedByAdmin.name})` : ''}
+                </p>
+                <p className="text-gray-800 whitespace-pre-wrap">
+                  {application.reviewNote ||
+                    'Your courier privileges were suspended by an area administrator.'}
+                </p>
+                {application.reviewedAt && (
+                  <p className="text-[11px] text-gray-500 pt-1">
+                    Updated: {new Date(application.reviewedAt).toLocaleString()}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Direct Suspension Appeal & Support Thread */}
+            <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
+              <div className="p-4 border-b border-gray-100 bg-gray-50 flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-red-600" />
+                <h3 className="font-bold text-sm text-gray-900">
+                  Support &amp; Explanation Thread with {application.city} Area Admin
+                </h3>
+              </div>
+
+              <div className="p-4 space-y-3 max-h-80 overflow-y-auto">
+                {application.messages.length === 0 ? (
+                  <p className="text-xs text-gray-500 text-center py-6">
+                    Send a message below to ask your area administrator for details or request reinstatement.
+                  </p>
+                ) : (
+                  application.messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`flex ${m.isFromAdmin ? 'justify-start' : 'justify-end'}`}
+                    >
+                      <div
+                        className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm ${
+                          m.isFromAdmin
+                            ? 'bg-red-50 text-red-950 border border-red-200'
+                            : 'bg-green-600 text-white'
+                        }`}
+                      >
+                        <p
+                          className={`text-[11px] font-semibold mb-1 ${
+                            m.isFromAdmin ? 'text-red-700' : 'text-green-100'
+                          }`}
+                        >
+                          {m.isFromAdmin ? `${m.sender?.name || 'Area Admin'} (Admin)` : 'You'} ·{' '}
+                          {new Date(m.createdAt).toLocaleString()}
+                        </p>
+                        <p className="whitespace-pre-wrap">{m.content}</p>
+                        {m.attachmentUrl && (
+                          <a
+                            href={m.attachmentUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-block mt-2 underline text-xs font-semibold"
+                          >
+                            View Attached Document
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form onSubmit={handleSendReply} className="p-4 border-t border-gray-100 space-y-3">
+                <textarea
+                  rows={2}
+                  required
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder="Write to your area admin to request an explanation, provide context, or appeal for reinstatement..."
+                  className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-red-500 outline-none"
+                />
+                <DualImageInput
+                  endpoint="courierDocument"
+                  label="Attach Supporting Document / Photo (Optional)"
+                  value={replyAttachmentUrl}
+                  onChange={setReplyAttachmentUrl}
+                />
+                <button
+                  type="submit"
+                  disabled={sendingReply || !replyText.trim()}
+                  className="px-4 py-2.5 bg-red-600 text-white rounded-xl text-xs font-bold hover:bg-red-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  {sendingReply ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                  Send Message to Area Admin
+                </button>
+              </form>
+            </div>
+          </div>
+        ) : currentRole === 'COURIER' || application?.status === 'APPROVED' ? (
           <div className="bg-white rounded-2xl border border-emerald-200 p-6 shadow-sm space-y-4">
             <div className="flex items-center gap-3">
               <div className="p-3 bg-emerald-100 text-emerald-700 rounded-xl">

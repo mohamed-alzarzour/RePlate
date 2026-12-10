@@ -19,6 +19,7 @@ import {
   Clock,
   AlertTriangle,
   ExternalLink,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface AppMessage {
@@ -41,7 +42,7 @@ export interface AdminCourierApplication {
   licenseImageUrl: string | null;
   vehicleImageUrl: string | null;
   notes: string | null;
-  status: 'PENDING' | 'MORE_INFO_REQUESTED' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'MORE_INFO_REQUESTED' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
   reviewNote: string | null;
   reviewedAt: string | null;
   createdAt: string;
@@ -71,6 +72,7 @@ const STATUS_BADGE: Record<string, string> = {
   MORE_INFO_REQUESTED: 'bg-amber-100 text-amber-800',
   APPROVED: 'bg-emerald-100 text-emerald-800',
   REJECTED: 'bg-red-100 text-red-800',
+  SUSPENDED: 'bg-rose-100 text-rose-800',
 };
 
 export function CourierApplicationsPanel({
@@ -85,6 +87,7 @@ export function CourierApplicationsPanel({
     MORE_INFO_REQUESTED: 0,
     APPROVED: 0,
     REJECTED: 0,
+    SUSPENDED: 0,
   });
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [isReadOnly, setIsReadOnly] = useState(false);
@@ -109,8 +112,19 @@ export function CourierApplicationsPanel({
       const list: AdminCourierApplication[] = data.applications || [];
       setApplications(list);
       if (data.counts) {
-        setCounts(data.counts);
-        onPendingCountChange?.((data.counts.PENDING || 0) + (data.counts.MORE_INFO_REQUESTED || 0));
+        setCounts({
+          ALL: data.counts.ALL || 0,
+          PENDING: data.counts.PENDING || 0,
+          MORE_INFO_REQUESTED: data.counts.MORE_INFO_REQUESTED || 0,
+          APPROVED: data.counts.APPROVED || 0,
+          REJECTED: data.counts.REJECTED || 0,
+          SUSPENDED: data.counts.SUSPENDED || 0,
+        });
+        onPendingCountChange?.(
+          (data.counts.PENDING || 0) +
+            (data.counts.MORE_INFO_REQUESTED || 0) +
+            (data.counts.SUSPENDED || 0)
+        );
       }
       setIsReadOnly(Boolean(data.isReadOnlyOversight));
       setSelected((prev) => (prev ? list.find((a) => a.id === prev.id) || prev : null));
@@ -136,9 +150,18 @@ export function CourierApplicationsPanel({
         const list: AdminCourierApplication[] = data.applications || [];
         setApplications(list);
         if (data.counts) {
-          setCounts(data.counts);
+          setCounts({
+            ALL: data.counts.ALL || 0,
+            PENDING: data.counts.PENDING || 0,
+            MORE_INFO_REQUESTED: data.counts.MORE_INFO_REQUESTED || 0,
+            APPROVED: data.counts.APPROVED || 0,
+            REJECTED: data.counts.REJECTED || 0,
+            SUSPENDED: data.counts.SUSPENDED || 0,
+          });
           onPendingCountChange?.(
-            (data.counts.PENDING || 0) + (data.counts.MORE_INFO_REQUESTED || 0)
+            (data.counts.PENDING || 0) +
+              (data.counts.MORE_INFO_REQUESTED || 0) +
+              (data.counts.SUSPENDED || 0)
           );
         }
         setIsReadOnly(Boolean(data.isReadOnlyOversight));
@@ -157,13 +180,17 @@ export function CourierApplicationsPanel({
     };
   }, [statusFilter, scopeMode, onPendingCountChange]);
 
-  const handleReviewAction = async (action: 'REQUEST_INFO' | 'APPROVE' | 'REJECT') => {
+  const handleReviewAction = async (
+    action: 'REQUEST_INFO' | 'APPROVE' | 'REJECT' | 'REPLY' | 'REINSTATE'
+  ) => {
     if (!selected || isReadOnly) return;
-    if ((action === 'REQUEST_INFO' || action === 'REJECT') && noteInput.trim().length < 3) {
+    if ((action === 'REQUEST_INFO' || action === 'REJECT' || action === 'REPLY') && noteInput.trim().length < 3) {
       setActionError(
         action === 'REQUEST_INFO'
           ? 'Please enter a message explaining what details or documents you need.'
-          : 'Please enter a rejection reason.'
+          : action === 'REPLY'
+            ? 'Please enter a reply message to send to the courier.'
+            : 'Please enter a rejection reason.'
       );
       return;
     }
@@ -183,10 +210,10 @@ export function CourierApplicationsPanel({
       if (!res.ok) throw new Error(data.error || 'Review action failed');
       setNoteInput('');
       await fetchApplications();
-      if (action === 'APPROVE') {
+      if (action === 'APPROVE' || action === 'REINSTATE') {
         onApproved?.();
       }
-      if (action === 'APPROVE' || action === 'REJECT') {
+      if (action === 'APPROVE' || action === 'REJECT' || action === 'REINSTATE') {
         setSelected(null);
       }
     } catch (err) {
@@ -218,6 +245,7 @@ export function CourierApplicationsPanel({
             { key: 'ALL', label: `All (${counts.ALL})` },
             { key: 'PENDING', label: `Pending (${counts.PENDING})` },
             { key: 'MORE_INFO_REQUESTED', label: `Info Requested (${counts.MORE_INFO_REQUESTED})` },
+            { key: 'SUSPENDED', label: `Suspended (${counts.SUSPENDED})` },
             { key: 'APPROVED', label: `Approved (${counts.APPROVED})` },
             { key: 'REJECTED', label: `Rejected (${counts.REJECTED})` },
           ] as const
@@ -458,7 +486,48 @@ export function CourierApplicationsPanel({
                 </div>
               </div>
 
-              {/* Action Controls (City & Regional Admins on Pending / Info Requested) */}
+              {/* Action Controls (City & Regional Admins on Pending / Info Requested / Suspended) */}
+              {!isReadOnly && selected.status === 'SUSPENDED' && (
+                <div className="space-y-3 pt-1">
+                  {selected.reviewNote && (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900">
+                      <strong>Suspension Reason:</strong> {selected.reviewNote}
+                    </div>
+                  )}
+                  <textarea
+                    rows={3}
+                    value={noteInput}
+                    onChange={(e) => setNoteInput(e.target.value)}
+                    placeholder="Reply to this suspended courier's appeal or add a note before reinstating their courier access..."
+                    className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
+                  <div className="flex flex-wrap gap-2 justify-end">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => void handleReviewAction('REPLY')}
+                      className="px-3.5 py-2 bg-sky-50 text-sky-800 border border-sky-200 rounded-xl text-xs font-bold hover:bg-sky-100 inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Send Reply
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => void handleReviewAction('REINSTATE')}
+                      className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 inline-flex items-center gap-1.5 disabled:opacity-50 shadow-sm"
+                    >
+                      {actionBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                      )}
+                      Reinstate Courier
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {!isReadOnly &&
                 (selected.status === 'PENDING' || selected.status === 'MORE_INFO_REQUESTED') && (
                   <div className="space-y-3 pt-1">

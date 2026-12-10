@@ -139,7 +139,7 @@ export async function POST(request: NextRequest) {
     const existingActive = await prisma.courierApplication.findFirst({
       where: {
         userId: user.id,
-        status: { in: ['PENDING', 'MORE_INFO_REQUESTED'] },
+        status: { in: ['PENDING', 'MORE_INFO_REQUESTED', 'SUSPENDED'] },
       },
       select: { id: true, status: true },
     });
@@ -148,7 +148,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           error:
-            'You already have an active courier application under review. Reply on your existing thread instead.',
+            existingActive.status === 'SUSPENDED'
+              ? 'Your courier access is currently suspended. Use the appeal chat on this page to contact your area admin.'
+              : 'You already have an active courier application under review. Reply on your existing thread instead.',
         },
         { status: 409 }
       );

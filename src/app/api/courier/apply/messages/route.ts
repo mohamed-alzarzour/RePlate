@@ -78,10 +78,12 @@ export async function POST(request: NextRequest) {
         include: { sender: { select: { id: true, name: true, role: true } } },
       });
 
+      const isSuspendedAppeal = app.status === 'SUSPENDED';
+
       await tx.courierApplication.update({
         where: { id: app.id },
         data: {
-          status: 'PENDING',
+          status: isSuspendedAppeal ? 'SUSPENDED' : 'PENDING',
           ...(d.licenseImageUrl !== undefined && d.licenseImageUrl !== null
             ? { licenseImageUrl: d.licenseImageUrl }
             : {}),
@@ -123,12 +125,17 @@ export async function POST(request: NextRequest) {
     }
 
     if (notifyAdminIds.size > 0) {
+      const isSuspendedAppeal = app.status === 'SUSPENDED';
       await prisma.notification.createMany({
         data: Array.from(notifyAdminIds).map((adminId) => ({
           userId: adminId,
           type: 'SYSTEM' as const,
-          title: 'Courier Applicant Replied',
-          message: `${app.user.name} (${app.city}) replied with updated verification details.`,
+          title: isSuspendedAppeal
+            ? 'Suspended Courier Sent Appeal Message'
+            : 'Courier Applicant Replied',
+          message: isSuspendedAppeal
+            ? `${app.user.name} (${app.city}) sent a suspension inquiry/appeal message.`
+            : `${app.user.name} (${app.city}) replied with updated verification details.`,
           region: app.city,
           data: { applicationId: app.id, url: '/admin/couriers?tab=applications' },
         })),

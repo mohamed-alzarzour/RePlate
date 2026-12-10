@@ -62,6 +62,7 @@ export async function GET(request: NextRequest) {
       MORE_INFO_REQUESTED: inScope.filter((a) => a.status === 'MORE_INFO_REQUESTED').length,
       APPROVED: inScope.filter((a) => a.status === 'APPROVED').length,
       REJECTED: inScope.filter((a) => a.status === 'REJECTED').length,
+      SUSPENDED: inScope.filter((a) => a.status === 'SUSPENDED').length,
     };
 
     const filtered = inScope.filter((app) => {

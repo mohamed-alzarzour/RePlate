@@ -26,6 +26,7 @@ import {
   Crown,
   Globe,
   FileCheck2,
+  Ban,
 } from 'lucide-react';
 import { CourierApplicationsPanel } from './CourierApplicationsPanel';
 
@@ -164,6 +165,13 @@ function AdminCouriersPageContent() {
   const [detailTab, setDetailTab] = useState<'history' | 'logs'>('history');
   const [deliveryFilter, setDeliveryFilter] = useState<'all' | 'DELIVERED' | 'NOT_DELIVERED' | 'IN_PROGRESS'>('all');
 
+  // Suspend courier modal state
+  const [suspendTarget, setSuspendTarget] = useState<AdminCourierRow | null>(null);
+  const [suspendReason, setSuspendReason] = useState('');
+  const [suspendBusy, setSuspendBusy] = useState(false);
+  const [suspendError, setSuspendError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
   const fetchCouriers = useCallback(async () => {
     try {
       const params = new URLSearchParams({ status: statusFilter, scope: scopeMode });
@@ -235,6 +243,35 @@ function AdminCouriersPageContent() {
       setDetailError(err instanceof Error ? err.message : 'Failed to load courier details');
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleConfirmSuspend = async () => {
+    if (!suspendTarget || suspendReason.trim().length < 3) return;
+    setSuspendBusy(true);
+    setSuspendError(null);
+    setActionSuccess(null);
+    try {
+      const res = await fetch(`/api/admin/couriers/${encodeURIComponent(suspendTarget.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'SUSPEND',
+          reason: suspendReason.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to suspend courier');
+      setActionSuccess(
+        `${suspendTarget.name} has been suspended and returned to a Customer account. They can view your explanation in "Become a Courier" and appeal via the Applications & Suspensions tab.`
+      );
+      setSuspendTarget(null);
+      setSuspendReason('');
+      await fetchCouriers();
+    } catch (err) {
+      setSuspendError(err instanceof Error ? err.message : 'Failed to suspend courier');
+    } finally {
+      setSuspendBusy(false);
     }
   };
 
@@ -324,7 +361,7 @@ function AdminCouriersPageContent() {
           }`}
         >
           <FileCheck2 className="w-4 h-4" />
-          Courier Applications
+          Applications &amp; Suspensions
           {pendingAppCount > 0 && (
             <span className="ml-1 px-1.5 py-0.5 bg-amber-400 text-gray-900 rounded-full text-[10px] font-extrabold">
               {pendingAppCount}
@@ -423,6 +460,22 @@ function AdminCouriersPageContent() {
           />
         </div>
       </div>
+
+      {actionSuccess && (
+        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-emerald-800 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            {actionSuccess}
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionSuccess(null)}
+            className="p-1 hover:bg-emerald-100 rounded-lg"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center gap-2">
@@ -590,6 +643,20 @@ function AdminCouriersPageContent() {
                           <ScrollText className="w-3.5 h-3.5" />
                           Logs
                         </button>
+                        {!isGlobalOversight && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSuspendTarget(c);
+                              setSuspendReason('');
+                              setSuspendError(null);
+                            }}
+                            className="px-3 py-1.5 bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            Suspend
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -869,6 +936,84 @@ function AdminCouriersPageContent() {
                 </div>
               </>
             ) : null}
+          </div>
+        </div>
+      )}
+      {/* Suspend Courier Modal */}
+      {suspendTarget && (
+        <div
+          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+          onClick={() => !suspendBusy && setSuspendTarget(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">Suspend Courier Access</h3>
+                <p className="text-xs text-gray-500">
+                  {suspendTarget.name} · {suspendTarget.city || 'Courier'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={suspendBusy}
+                onClick={() => setSuspendTarget(null)}
+                className="p-1.5 hover:bg-gray-100 rounded-lg"
+              >
+                <X className="w-5 h-5 text-gray-400" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-sm">
+              {suspendError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  {suspendError}
+                </div>
+              )}
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+                Suspending reverts <strong>{suspendTarget.name}</strong> to a standard{' '}
+                <strong>Customer</strong> account, releases any unpicked orders back to the queue,
+                and displays your explanation inside their{' '}
+                <strong>Become a Courier</strong> page where they can message you directly.
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Suspension Reason (sent to courier) *
+                </label>
+                <textarea
+                  rows={3}
+                  value={suspendReason}
+                  onChange={(e) => setSuspendReason(e.target.value)}
+                  placeholder="Explain clearly why courier access is being suspended..."
+                  className="w-full p-3 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-red-500 outline-none resize-none"
+                />
+              </div>
+            </div>
+            <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={suspendBusy}
+                onClick={() => setSuspendTarget(null)}
+                className="px-4 py-2 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-xl"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={suspendBusy || suspendReason.trim().length < 3}
+                onClick={() => void handleConfirmSuspend()}
+                className="px-4 py-2 bg-red-600 text-white rounded-xl text-xs font-bold hover:bg-red-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                {suspendBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Ban className="w-3.5 h-3.5" />
+                )}
+                Suspend Courier
+              </button>
+            </div>
           </div>
         </div>
       )}

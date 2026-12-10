@@ -12,7 +12,7 @@ import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const reviewSchema = z.object({
-  action: z.enum(['REQUEST_INFO', 'APPROVE', 'REJECT']),
+  action: z.enum(['REQUEST_INFO', 'APPROVE', 'REJECT', 'REPLY', 'REINSTATE']),
   note: z.string().trim().max(2000).optional(),
   message: z.string().trim().max(2000).optional(),
 });
@@ -65,14 +65,158 @@ export async function PATCH(
       );
     }
 
-    if (application.status === 'APPROVED' || application.status === 'REJECTED') {
+    const clientIp = getClientIP(request);
+
+    // Direct admin reply on suspended appeal or active verification thread (does not alter status)
+    if (action === 'REPLY') {
+      if (application.status === 'APPROVED' || application.status === 'REJECTED') {
+        return NextResponse.json(
+          { error: `Cannot reply on a ${application.status.toLowerCase()} application` },
+          { status: 400 }
+        );
+      }
+      if (feedback.length < 2) {
+        return NextResponse.json({ error: 'Please enter a message to send' }, { status: 400 });
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.courierApplicationMessage.create({
+          data: {
+            applicationId: id,
+            senderId: ctx.adminId,
+            isFromAdmin: true,
+            content: feedback,
+          },
+        });
+
+        await tx.notification.create({
+          data: {
+            userId: application.userId,
+            type: 'SYSTEM',
+            title:
+              application.status === 'SUSPENDED'
+                ? 'Area Admin Replied to Your Suspension Inquiry'
+                : 'New Message on Your Courier Application',
+            message: `${application.city} area admin replied: ${feedback.slice(0, 140)}`,
+            region: application.city,
+            data: { applicationId: id, url: '/profile/become-courier' },
+          },
+        });
+
+        return tx.courierApplication.findUnique({ where: { id } });
+      });
+
+      return NextResponse.json({ success: true, application: updated });
+    }
+
+    // REINSTATE a suspended courier directly from their suspension thread
+    if (action === 'REINSTATE') {
+      if (application.status !== 'SUSPENDED') {
+        return NextResponse.json(
+          { error: 'Only suspended courier accounts can be reinstated' },
+          { status: 400 }
+        );
+      }
+      if (application.user.role === 'ADMIN') {
+        return NextResponse.json(
+          { error: 'Administrator accounts cannot be converted to couriers' },
+          { status: 403 }
+        );
+      }
+
+      const reinstateNote = feedback || 'Courier privileges reinstated after review.';
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.courierApplicationMessage.create({
+          data: {
+            applicationId: id,
+            senderId: ctx.adminId,
+            isFromAdmin: true,
+            content: `Courier access reinstated: ${reinstateNote}`,
+          },
+        });
+
+        const app = await tx.courierApplication.update({
+          where: { id },
+          data: {
+            status: 'APPROVED',
+            reviewedByAdminId: ctx.adminId,
+            reviewNote: reinstateNote,
+            reviewedAt: new Date(),
+          },
+        });
+
+        await tx.user.update({
+          where: { id: application.userId },
+          data: { role: 'COURIER' },
+        });
+
+        await tx.courierProfile.upsert({
+          where: { userId: application.userId },
+          create: {
+            userId: application.userId,
+            city: application.city,
+            vehicleType: application.vehicleType,
+            licensePlate: application.licensePlate,
+            isAvailable: false,
+          },
+          update: {
+            city: application.city,
+            vehicleType: application.vehicleType,
+            licensePlate: application.licensePlate,
+            isAvailable: false,
+          },
+        });
+
+        await tx.notification.create({
+          data: {
+            userId: application.userId,
+            type: 'SYSTEM',
+            title: 'Courier Access Reinstated!',
+            message: `Your courier privileges for ${application.city} have been reinstated. You can open the Courier Portal now.`,
+            region: application.city,
+            data: { applicationId: id, url: '/courier' },
+          },
+        });
+
+        return app;
+      });
+
+      await createAuditLog({
+        action: 'COURIER_REINSTATED',
+        adminId: ctx.adminId,
+        targetId: application.userId,
+        targetType: 'USER',
+        details: buildRichAuditDetails({
+          summary: `Reinstated suspended courier ${application.user.name} (${application.user.email}) in ${application.city}`,
+          entityName: application.user.name,
+          city: application.city,
+          reason: feedback || null,
+          changes: [
+            { field: 'status', label: 'Courier Status', from: 'SUSPENDED', to: 'APPROVED' },
+            { field: 'role', label: 'Account Role', from: application.user.role, to: 'COURIER' },
+          ],
+          metadata: {
+            email: application.user.email,
+            applicationId: id,
+            vehicleType: application.vehicleType,
+          },
+        }),
+        ipAddress: clientIp,
+      });
+
+      return NextResponse.json({ success: true, application: updated });
+    }
+
+    if (
+      application.status === 'APPROVED' ||
+      application.status === 'REJECTED' ||
+      application.status === 'SUSPENDED'
+    ) {
       return NextResponse.json(
         { error: `Application has already been ${application.status.toLowerCase()}` },
         { status: 400 }
       );
     }
-
-    const clientIp = getClientIP(request);
 
     if (action === 'REQUEST_INFO') {
       if (feedback.length < 3) {
