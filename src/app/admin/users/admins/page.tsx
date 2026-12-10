@@ -72,6 +72,10 @@ interface PyramidAccessPickerProps {
   onCitiesChange: (cities: string[]) => void;
   regionAdminOptions: AdminUser[];
   excludeAdminId?: string;
+  regionalLockedMode?: {
+    regionName: string;
+    allowedCities: string[];
+  } | null;
 }
 
 function PyramidAccessPicker({
@@ -85,6 +89,7 @@ function PyramidAccessPicker({
   onCitiesChange,
   regionAdminOptions,
   excludeAdminId,
+  regionalLockedMode = null,
 }: PyramidAccessPickerProps) {
   const [activeRegionTab, setActiveRegionTab] = useState<string>('all');
   const [cityQuery, setCityQuery] = useState('');
@@ -92,13 +97,15 @@ function PyramidAccessPicker({
 
   const filteredPresetCities = useMemo(() => {
     const base =
-      activeRegionTab === 'all'
-        ? ALL_PRESET_WORLD_CITIES
-        : WORLD_CITY_REGIONS.find((r) => r.id === activeRegionTab)?.cities || [];
+      regionalLockedMode && regionalLockedMode.allowedCities.length > 0
+        ? regionalLockedMode.allowedCities
+        : activeRegionTab === 'all'
+          ? ALL_PRESET_WORLD_CITIES
+          : WORLD_CITY_REGIONS.find((r) => r.id === activeRegionTab)?.cities || [];
     const q = cityQuery.trim().toLowerCase();
     if (!q) return base;
     return base.filter((c) => c.toLowerCase().includes(q));
-  }, [activeRegionTab, cityQuery]);
+  }, [activeRegionTab, cityQuery, regionalLockedMode]);
 
   const atCityLimit = tier === 'CITY' && selectedCities.length >= MAX_CITY_ADMIN_CITIES;
 
@@ -148,72 +155,88 @@ function PyramidAccessPicker({
 
   return (
     <div className="space-y-3 border border-gray-200 rounded-xl p-3.5 bg-gray-50/70">
-      {/* 3-Tier Pyramid Access Selector */}
-      <div className="grid sm:grid-cols-3 gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            onTierChange('CITY');
-            if (selectedCities.length > MAX_CITY_ADMIN_CITIES) {
-              onCitiesChange(selectedCities.slice(0, MAX_CITY_ADMIN_CITIES));
-            }
-          }}
-          className={`p-2.5 rounded-xl border text-left transition-all ${
-            tier === 'CITY'
-              ? 'bg-white border-blue-500 ring-2 ring-blue-100'
-              : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
-          }`}
-        >
-          <div className="flex items-center gap-1.5 font-semibold text-xs text-gray-900">
-            <MapPin className="w-3.5 h-3.5 text-blue-600" />
-            Normal Admin · City (1–{MAX_CITY_ADMIN_CITIES})
+      {/* 3-Tier Pyramid Access Selector (Global Admin) or Locked Regional City Admin Banner */}
+      {regionalLockedMode ? (
+        <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900 flex items-start gap-2">
+          <MapPin className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>
+              Normal Admin · City Access (1–{MAX_CITY_ADMIN_CITIES} cities) —{' '}
+              {regionalLockedMode.regionName}
+            </strong>
+            <p className="text-[11px] text-indigo-700 mt-0.5">
+              This City Admin will automatically report to you and be scoped strictly within{' '}
+              <strong>{regionalLockedMode.regionName}</strong>.
+            </p>
           </div>
-          <p className="text-[11px] text-gray-500 mt-0.5">
-            Manages up to {MAX_CITY_ADMIN_CITIES} independent cities &amp; views own logs.
-          </p>
-        </button>
+        </div>
+      ) : (
+        <div className="grid sm:grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              onTierChange('CITY');
+              if (selectedCities.length > MAX_CITY_ADMIN_CITIES) {
+                onCitiesChange(selectedCities.slice(0, MAX_CITY_ADMIN_CITIES));
+              }
+            }}
+            className={`p-2.5 rounded-xl border text-left transition-all ${
+              tier === 'CITY'
+                ? 'bg-white border-blue-500 ring-2 ring-blue-100'
+                : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-semibold text-xs text-gray-900">
+              <MapPin className="w-3.5 h-3.5 text-blue-600" />
+              Normal Admin · City (1–{MAX_CITY_ADMIN_CITIES})
+            </div>
+            <p className="text-[11px] text-gray-500 mt-0.5">
+              Manages up to {MAX_CITY_ADMIN_CITIES} independent cities &amp; views own logs.
+            </p>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => onTierChange('REGION')}
-          className={`p-2.5 rounded-xl border text-left transition-all ${
-            tier === 'REGION'
-              ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-100'
-              : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
-          }`}
-        >
-          <div className="flex items-center gap-1.5 font-semibold text-xs text-indigo-900">
-            <Globe className="w-3.5 h-3.5 text-indigo-600" />
-            Normal Admin · Region
-          </div>
-          <p className="text-[11px] text-indigo-700/80 mt-0.5">
-            Covers a country/region + optional direct cities &amp; supervises City Admins below.
-          </p>
-        </button>
+          <button
+            type="button"
+            onClick={() => onTierChange('REGION')}
+            className={`p-2.5 rounded-xl border text-left transition-all ${
+              tier === 'REGION'
+                ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-100'
+                : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-semibold text-xs text-indigo-900">
+              <Globe className="w-3.5 h-3.5 text-indigo-600" />
+              Normal Admin · Region
+            </div>
+            <p className="text-[11px] text-indigo-700/80 mt-0.5">
+              Covers a country/region + optional direct cities &amp; supervises City Admins below.
+            </p>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            onTierChange('GLOBAL');
-            onCitiesChange([]);
-            onScopeRegionChange('');
-            onSupervisorIdChange('');
-          }}
-          className={`p-2.5 rounded-xl border text-left transition-all ${
-            tier === 'GLOBAL'
-              ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-100'
-              : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
-          }`}
-        >
-          <div className="flex items-center gap-1.5 font-semibold text-xs text-purple-900">
-            <Crown className="w-3.5 h-3.5 text-purple-600" />
-            Super Admin · Global
-          </div>
-          <p className="text-[11px] text-purple-700/80 mt-0.5">
-            Governance only (no city assignment). Creates admins, oversees platform &amp; handles admin escalations.
-          </p>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => {
+              onTierChange('GLOBAL');
+              onCitiesChange([]);
+              onScopeRegionChange('');
+              onSupervisorIdChange('');
+            }}
+            className={`p-2.5 rounded-xl border text-left transition-all ${
+              tier === 'GLOBAL'
+                ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-100'
+                : 'bg-white/60 border-gray-200 text-gray-600 hover:bg-white'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-semibold text-xs text-purple-900">
+              <Crown className="w-3.5 h-3.5 text-purple-600" />
+              Super Admin · Global
+            </div>
+            <p className="text-[11px] text-purple-700/80 mt-0.5">
+              Governance only (no city assignment). Creates admins, oversees platform &amp; handles admin escalations.
+            </p>
+          </button>
+        </div>
+      )}
 
       {tier === 'GLOBAL' ? (
         <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-800 flex items-start gap-2">
@@ -226,68 +249,70 @@ function PyramidAccessPicker({
         </div>
       ) : (
         <div className="space-y-3">
-          {/* Country / Region Label + Optional Direct Supervisor */}
-          <div className="grid sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-[11px] font-semibold uppercase text-gray-500 mb-1">
-                Country / Region {tier === 'REGION' ? '*' : '(Optional)'}
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  value={scopeRegion}
-                  onChange={(e) => onScopeRegionChange(e.target.value)}
-                  required={tier === 'REGION'}
-                  list="world-region-presets"
-                  placeholder="e.g., Turkey, Europe, Germany, UAE..."
-                  className="flex-1 px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 outline-none"
-                />
-                <datalist id="world-region-presets">
-                  {WORLD_CITY_REGIONS.map((r) => (
-                    <option key={r.id} value={r.label} />
-                  ))}
-                  <option value="United Kingdom" />
-                  <option value="Germany" />
-                  <option value="France" />
-                  <option value="United States" />
-                  <option value="Saudi Arabia" />
-                  <option value="United Arab Emirates" />
-                  <option value="Japan" />
-                </datalist>
-                {tier === 'REGION' &&
-                  WORLD_CITY_REGIONS.some(
-                    (r) => r.label.toLowerCase() === scopeRegion.trim().toLowerCase()
-                  ) && (
-                    <button
-                      type="button"
-                      onClick={() => selectAllInRegion(scopeRegion.trim())}
-                      className="px-2.5 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-[11px] font-semibold hover:bg-indigo-200 whitespace-nowrap"
-                    >
-                      + All Cities
-                    </button>
-                  )}
-              </div>
-            </div>
-
-            {tier === 'CITY' && (
+          {/* Country / Region Label + Optional Direct Supervisor (Global Admin only) */}
+          {!regionalLockedMode && (
+            <div className="grid sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold uppercase text-gray-500 mb-1">
-                  Overseeing Region Admin (Pyramid Link)
+                  Country / Region {tier === 'REGION' ? '*' : '(Optional)'}
                 </label>
-                <select
-                  value={supervisorId}
-                  onChange={(e) => onSupervisorIdChange(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs"
-                >
-                  <option value="">Auto-match by Region / Cities</option>
-                  {selectableSupervisors.map((sup) => (
-                    <option key={sup.id} value={sup.id}>
-                      {sup.name} ({sup.adminScopeRegion || sup.adminJurisdiction.join(', ')})
-                    </option>
-                  ))}
-                </select>
+                <div className="flex gap-1.5">
+                  <input
+                    value={scopeRegion}
+                    onChange={(e) => onScopeRegionChange(e.target.value)}
+                    required={tier === 'REGION'}
+                    list="world-region-presets"
+                    placeholder="e.g., Turkey, Europe, Germany, UAE..."
+                    className="flex-1 px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 outline-none"
+                  />
+                  <datalist id="world-region-presets">
+                    {WORLD_CITY_REGIONS.map((r) => (
+                      <option key={r.id} value={r.label} />
+                    ))}
+                    <option value="United Kingdom" />
+                    <option value="Germany" />
+                    <option value="France" />
+                    <option value="United States" />
+                    <option value="Saudi Arabia" />
+                    <option value="United Arab Emirates" />
+                    <option value="Japan" />
+                  </datalist>
+                  {tier === 'REGION' &&
+                    WORLD_CITY_REGIONS.some(
+                      (r) => r.label.toLowerCase() === scopeRegion.trim().toLowerCase()
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() => selectAllInRegion(scopeRegion.trim())}
+                        className="px-2.5 py-1.5 bg-indigo-100 text-indigo-800 rounded-lg text-[11px] font-semibold hover:bg-indigo-200 whitespace-nowrap"
+                      >
+                        + All Cities
+                      </button>
+                    )}
+                </div>
               </div>
-            )}
-          </div>
+
+              {tier === 'CITY' && (
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase text-gray-500 mb-1">
+                    Overseeing Region Admin (Pyramid Link)
+                  </label>
+                  <select
+                    value={supervisorId}
+                    onChange={(e) => onSupervisorIdChange(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs"
+                  >
+                    <option value="">Auto-match by Region / Cities</option>
+                    {selectableSupervisors.map((sup) => (
+                      <option key={sup.id} value={sup.id}>
+                        {sup.name} ({sup.adminScopeRegion || sup.adminJurisdiction.join(', ')})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Selected Cities Chips */}
           <div>
@@ -337,70 +362,80 @@ function PyramidAccessPicker({
             )}
           </div>
 
-          {/* Add ANY custom city worldwide */}
-          <div className="flex gap-2">
-            <input
-              value={customCity}
-              disabled={atCityLimit}
-              onChange={(e) => setCustomCity(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addCustomCity();
+          {/* Add ANY custom city worldwide (hidden when Regional Admin has a preset city list) */}
+          {(!regionalLockedMode || regionalLockedMode.allowedCities.length === 0) && (
+            <div className="flex gap-2">
+              <input
+                value={customCity}
+                disabled={atCityLimit}
+                onChange={(e) => setCustomCity(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addCustomCity();
+                  }
+                }}
+                placeholder={
+                  atCityLimit
+                    ? `City Admin limit (${MAX_CITY_ADMIN_CITIES} cities) reached — remove one to add another`
+                    : regionalLockedMode
+                      ? `Type a city in ${regionalLockedMode.regionName}...`
+                      : 'Type ANY city in the world (e.g., Berlin, Riyadh, Tokyo, Toronto)...'
                 }
-              }}
-              placeholder={
-                atCityLimit
-                  ? `City Admin limit (${MAX_CITY_ADMIN_CITIES} cities) reached — remove one to add another`
-                  : 'Type ANY city in the world (e.g., Berlin, Riyadh, Tokyo, Toronto)...'
-              }
-              className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 outline-none disabled:bg-gray-100 disabled:text-gray-400"
-            />
-            <button
-              type="button"
-              disabled={atCityLimit || !customCity.trim()}
-              onClick={addCustomCity}
-              className="px-3 py-2 bg-purple-600 text-white rounded-lg text-xs font-semibold hover:bg-purple-700 whitespace-nowrap disabled:opacity-40"
-            >
-              + Add City
-            </button>
-          </div>
+                className="flex-1 px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs focus:ring-2 focus:ring-purple-500 outline-none disabled:bg-gray-100 disabled:text-gray-400"
+              />
+              <button
+                type="button"
+                disabled={atCityLimit || !customCity.trim()}
+                onClick={addCustomCity}
+                className="px-3 py-2 bg-purple-600 text-white rounded-lg text-xs font-semibold hover:bg-purple-700 whitespace-nowrap disabled:opacity-40"
+              >
+                + Add City
+              </button>
+            </div>
+          )}
 
           {/* Continent Tabs + Search */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap gap-1">
-              <button
-                type="button"
-                onClick={() => setActiveRegionTab('all')}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium ${
-                  activeRegionTab === 'all'
-                    ? 'bg-gray-900 text-white'
-                    : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
-                }`}
-              >
-                All World
-              </button>
-              {WORLD_CITY_REGIONS.map((region) => (
+            {!regionalLockedMode ? (
+              <div className="flex flex-wrap gap-1">
                 <button
-                  key={region.id}
                   type="button"
-                  onClick={() => setActiveRegionTab(region.id)}
+                  onClick={() => setActiveRegionTab('all')}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium ${
-                    activeRegionTab === region.id
+                    activeRegionTab === 'all'
                       ? 'bg-gray-900 text-white'
                       : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
                   }`}
                 >
-                  {region.label}
+                  All World
                 </button>
-              ))}
-            </div>
+                {WORLD_CITY_REGIONS.map((region) => (
+                  <button
+                    key={region.id}
+                    type="button"
+                    onClick={() => setActiveRegionTab(region.id)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium ${
+                      activeRegionTab === region.id
+                        ? 'bg-gray-900 text-white'
+                        : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100'
+                    }`}
+                  >
+                    {region.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="text-[11px] font-semibold text-indigo-700">
+                Cities in {regionalLockedMode.regionName} ({filteredPresetCities.length})
+              </span>
+            )}
             <div className="relative w-full sm:w-44">
               <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 value={cityQuery}
                 onChange={(e) => setCityQuery(e.target.value)}
-                placeholder="Filter preset cities..."
+                placeholder="Filter cities..."
                 className="w-full pl-8 pr-2.5 py-1 bg-white border border-gray-200 rounded-lg text-xs"
               />
             </div>
@@ -440,8 +475,11 @@ function PyramidAccessPicker({
 export default function AdminManagementPage() {
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [isCurrentGlobalAdmin, setIsCurrentGlobalAdmin] = useState(false);
+  const [canCreateCityAdmins, setCanCreateCityAdmins] = useState(false);
   const [currentAdminTier, setCurrentAdminTier] = useState<AdminTier>('CITY');
   const [currentAdminId, setCurrentAdminId] = useState<string | null>(null);
+  const [currentAdminScopeRegion, setCurrentAdminScopeRegion] = useState<string | null>(null);
+  const [callerEffectiveCities, setCallerEffectiveCities] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -486,8 +524,11 @@ export default function AdminManagementPage() {
       if (!res.ok) throw new Error(data.error || 'Failed to load admins');
       setAdmins(data.admins || []);
       setIsCurrentGlobalAdmin(Boolean(data.isCurrentGlobalAdmin));
+      setCanCreateCityAdmins(Boolean(data.canCreateCityAdmins));
       setCurrentAdminTier((data.currentAdminTier as AdminTier) || 'CITY');
       setCurrentAdminId(data.currentAdminId || null);
+      setCurrentAdminScopeRegion(data.currentAdminScopeRegion ?? null);
+      setCallerEffectiveCities(data.callerEffectiveCities || []);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admins');
@@ -506,8 +547,11 @@ export default function AdminManagementPage() {
         if (res.ok) {
           setAdmins(data.admins || []);
           setIsCurrentGlobalAdmin(Boolean(data.isCurrentGlobalAdmin));
+          setCanCreateCityAdmins(Boolean(data.canCreateCityAdmins));
           setCurrentAdminTier((data.currentAdminTier as AdminTier) || 'CITY');
           setCurrentAdminId(data.currentAdminId || null);
+          setCurrentAdminScopeRegion(data.currentAdminScopeRegion ?? null);
+          setCallerEffectiveCities(data.callerEffectiveCities || []);
         } else {
           setError(data.error || 'Failed to load admins');
         }
@@ -521,10 +565,27 @@ export default function AdminManagementPage() {
   }, []);
 
   const resolveRowTier = (admin: AdminUser): AdminTier => {
-    if (admin.adminJurisdiction.length === 0 || admin.adminTier === 'GLOBAL') return 'GLOBAL';
     if (admin.adminTier === 'REGION') return 'REGION';
+    if (admin.adminTier === 'CITY') return 'CITY';
+    if (admin.adminJurisdiction.length === 0 || admin.adminTier === 'GLOBAL') return 'GLOBAL';
     return 'CITY';
   };
+
+  const canManageRow = (admin: AdminUser): boolean => {
+    if (isCurrentGlobalAdmin) return true;
+    if (currentAdminTier === 'REGION') {
+      return admin.id !== currentAdminId && resolveRowTier(admin) === 'CITY';
+    }
+    return false;
+  };
+
+  const regionalLockedMode =
+    !isCurrentGlobalAdmin && currentAdminTier === 'REGION'
+      ? {
+          regionName: currentAdminScopeRegion || 'Your Region',
+          allowedCities: callerEffectiveCities,
+        }
+      : null;
 
   const regionAdminOptions = useMemo(
     () => admins.filter((a) => resolveRowTier(a) === 'REGION'),
@@ -542,8 +603,8 @@ export default function AdminManagementPage() {
     setAdminNotes('');
     setPassword('');
     setCreateTier('CITY');
-    setCreateScopeRegion('');
-    setCreateSupervisorId('');
+    setCreateScopeRegion(currentAdminTier === 'REGION' ? currentAdminScopeRegion || '' : '');
+    setCreateSupervisorId(currentAdminTier === 'REGION' ? currentAdminId || '' : '');
     setJurisdictions([]);
     setFormError(null);
   };
@@ -753,7 +814,7 @@ export default function AdminManagementPage() {
               : 'View City-level Normal Admins under your regional scope and inspect their audit logs'}
           </p>
         </div>
-        {isCurrentGlobalAdmin && (
+        {(isCurrentGlobalAdmin || canCreateCityAdmins) && (
           <button
             type="button"
             onClick={() => {
@@ -763,7 +824,7 @@ export default function AdminManagementPage() {
             className="px-4 py-2.5 bg-purple-600 text-white rounded-xl font-semibold text-sm hover:bg-purple-700 inline-flex items-center gap-1.5 shadow-sm"
           >
             <Plus className="w-4 h-4" />
-            Create Admin Account
+            {isCurrentGlobalAdmin ? 'Create Admin Account' : 'Create City Admin'}
           </button>
         )}
       </div>
@@ -775,14 +836,13 @@ export default function AdminManagementPage() {
           <div>
             <p className="font-bold">
               {currentAdminTier === 'REGION'
-                ? 'Normal Admin · Regional Oversight Mode (Read-Only Staff Directory)'
+                ? `Regional Admin · Team Management (${currentAdminScopeRegion || 'Assigned Region'})`
                 : 'Super Administrator Access Required'}
             </p>
             <p className="text-xs text-indigo-800 mt-0.5">
-              Only the Global Super Admin can create, edit, or revoke administrator accounts.
               {currentAdminTier === 'REGION'
-                ? ' You can inspect the activity logs of any City-level Normal Admin listed below.'
-                : ' You may view only your own activity logs in Audit Logs.'}
+                ? 'You can create, edit, deactivate, and inspect audit logs for City Admins strictly within your assigned region. Only Global Super Admins can create Regional or Global admin accounts.'
+                : 'Only Super Admins and Regional Admins can create administrator accounts. You may view your own activity logs in Audit Logs.'}
             </p>
           </div>
         </div>
@@ -1027,13 +1087,13 @@ export default function AdminManagementPage() {
                           <ScrollText className="w-3.5 h-3.5" />
                           Logs
                         </Link>
-                        {isCurrentGlobalAdmin && (
+                        {canManageRow(admin) && (
                           <>
                             <button
                               type="button"
                               onClick={() => openEditModal(admin)}
                               className="p-2 text-gray-600 hover:bg-gray-100 rounded-lg"
-                              title="Edit staff profile & pyramid access"
+                              title="Edit staff profile & city assignment"
                             >
                               <Pencil className="w-4 h-4" />
                             </button>
@@ -1075,15 +1135,21 @@ export default function AdminManagementPage() {
         </div>
       </div>
 
-      {/* Create Admin Modal (Super Admin Only) */}
-      {createOpen && isCurrentGlobalAdmin && (
+      {/* Create Admin Modal (Global Admin or Regional Admin creating City Admin) */}
+      {createOpen && (isCurrentGlobalAdmin || canCreateCityAdmins) && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
             <div className="p-5 border-b border-gray-100 flex justify-between items-center">
               <div>
-                <h3 className="text-lg font-bold text-gray-900">Create Administrator Account</h3>
+                <h3 className="text-lg font-bold text-gray-900">
+                  {isCurrentGlobalAdmin
+                    ? 'Create Administrator Account'
+                    : `Create City Admin (${currentAdminScopeRegion || 'Your Region'})`}
+                </h3>
                 <p className="text-xs text-gray-500">
-                  Register verified staff details and place them in the 3-tier management pyramid
+                  {isCurrentGlobalAdmin
+                    ? 'Register verified staff details and place them in the 3-tier management pyramid'
+                    : 'Register a subordinate City Admin (1–3 cities) strictly inside your regional scope'}
                 </p>
               </div>
               <button
@@ -1235,6 +1301,7 @@ export default function AdminManagementPage() {
                   selectedCities={jurisdictions}
                   onCitiesChange={setJurisdictions}
                   regionAdminOptions={regionAdminOptions}
+                  regionalLockedMode={regionalLockedMode}
                 />
               </div>
 
@@ -1273,8 +1340,8 @@ export default function AdminManagementPage() {
         </div>
       )}
 
-      {/* Edit Admin Profile & Pyramid Access Modal (Super Admin Only) */}
-      {editingAdmin && isCurrentGlobalAdmin && (
+      {/* Edit Admin Profile & Pyramid Access Modal */}
+      {editingAdmin && canManageRow(editingAdmin) && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
             <div className="p-5 border-b border-gray-100 flex items-center justify-between">
@@ -1394,6 +1461,7 @@ export default function AdminManagementPage() {
                   onCitiesChange={setEditJurisdictions}
                   regionAdminOptions={regionAdminOptions}
                   excludeAdminId={editingAdmin.id}
+                  regionalLockedMode={regionalLockedMode}
                 />
               </div>
 
