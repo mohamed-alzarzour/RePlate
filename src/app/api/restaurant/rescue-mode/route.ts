@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 
 export async function PATCH(request: NextRequest) {
   try {
@@ -29,11 +30,21 @@ export async function PATCH(request: NextRequest) {
         ...(session.user.role === 'ADMIN' ? {} : { ownerId: session.user.id }),
         ...(restaurantId ? { id: restaurantId } : {}),
       },
-      select: { id: true, name: true },
+      select: { id: true, name: true, city: true },
     });
 
     if (!restaurant) {
       return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 });
+    }
+
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        restaurant.city,
+        'toggle restaurant rescue mode'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
     }
 
     const updatedRestaurant = await prisma.restaurant.update({

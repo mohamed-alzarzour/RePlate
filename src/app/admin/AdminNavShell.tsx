@@ -18,6 +18,7 @@ import {
   Store,
   ShoppingBag,
   Truck,
+  Settings,
 } from 'lucide-react';
 import { resolveAdminTier } from '@/lib/admin-hierarchy';
 
@@ -62,6 +63,7 @@ export function AdminNavShell({
         { href: '/admin/couriers', label: 'Couriers', icon: Bike, exact: false },
         { href: '/admin/pricing', label: 'Pricing', icon: Truck, exact: false },
         { href: '/admin/logs', label: 'Logs', icon: ScrollText, exact: false },
+        { href: '/admin/settings', label: 'Settings', icon: Settings, exact: false },
       ]
     : [
         { href: '/admin', label: 'Overview', icon: LayoutDashboard, exact: true },

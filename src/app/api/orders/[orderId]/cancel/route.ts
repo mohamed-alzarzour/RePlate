@@ -7,6 +7,9 @@ import {
   cancelOrderWithRefund,
   OrderCancellationError,
 } from '@/lib/services/order-cancellation';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const cancelSchema = z.object({
   reason: z.string().trim().max(300).optional(),
@@ -36,29 +39,56 @@ export async function POST(
 
     const order = await prisma.order.findUnique({
       where: { id: orderId },
-      select: { id: true, customerId: true },
+      select: { id: true, customerId: true, restaurant: { select: { city: true } } },
     });
 
     if (!order) {
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    if (order.customerId !== session.user.id && session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    const isAdminActor = order.customerId !== session.user.id;
+    if (isAdminActor) {
+      if (session.user.role !== 'ADMIN') {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        order.restaurant?.city,
+        'cancel customer orders'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
     }
 
     const outcome = await cancelOrderWithRefund({
       orderId,
       actorId: session.user.id,
-      actorRole: session.user.role === 'ADMIN' ? 'ADMIN' : 'CUSTOMER',
+      actorRole: isAdminActor ? 'ADMIN' : 'CUSTOMER',
       reason,
       allowedStatuses: ['PENDING', 'CONFIRMED'],
       autoRefundStripe: true,
       releaseStock: true,
       clearPrePickupCourier: true,
-      notifyCustomer: false,
+      notifyCustomer: isAdminActor,
       notifyRestaurant: true,
     });
+
+    if (isAdminActor) {
+      await createAuditLog({
+        action: 'ORDER_CANCELLED',
+        adminId: session.user.id,
+        adminScopeRegion: order.restaurant?.city || null,
+        targetId: orderId,
+        targetType: 'ORDER',
+        details: buildRichAuditDetails({
+          summary: `Cancelled order ${outcome.order.orderNumber} via order cancel route`,
+          entityName: outcome.order.orderNumber,
+          city: order.restaurant?.city || null,
+          reason,
+        }),
+        ipAddress: getClientIP(request),
+      });
+    }
 
     return NextResponse.json({
       success: true,

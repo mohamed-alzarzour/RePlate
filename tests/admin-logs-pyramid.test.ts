@@ -14,6 +14,7 @@ const mockPrisma = {
 
 vi.mock('@/lib/admin-auth', () => ({
   requireAdmin: () => mockRequireAdmin(),
+  expandCityMatchers: (cities: string[]) => cities,
 }));
 
 vi.mock('@/infrastructure/database/prisma/client', () => ({
@@ -127,13 +128,18 @@ describe('GET /api/admin/logs — Pyramid Log Access Control', () => {
 
     const { GET } = await import('@/app/api/admin/logs/route');
 
-    // Default listing -> self + subordinate Turkey city admin (Elif), NOT Super Admin or Berlin
+    // Default listing -> self + subordinate Turkey city admin (Elif) + historical Turkey region logs, NOT Super Admin or Berlin
     const res = await GET(new NextRequest('http://localhost:3000/api/admin/logs'));
     expect(res.status).toBe(200);
     const wherePassed = mockPrisma.auditLog.findMany.mock.calls[0][0].where;
-    expect(wherePassed.adminId.in).toEqual(expect.arrayContaining(['adm_reg_tr', 'adm_city_kbk']));
-    expect(wherePassed.adminId.in).not.toContain('adm_super');
-    expect(wherePassed.adminId.in).not.toContain('adm_city_ber');
+    const allowedIdsInWhere: string[] =
+      wherePassed.adminId?.in ??
+      wherePassed.OR?.find((c: { adminId?: { in?: string[] } }) => Array.isArray(c.adminId?.in))
+        ?.adminId.in ??
+      [];
+    expect(allowedIdsInWhere).toEqual(expect.arrayContaining(['adm_reg_tr', 'adm_city_kbk']));
+    expect(allowedIdsInWhere).not.toContain('adm_super');
+    expect(allowedIdsInWhere).not.toContain('adm_city_ber');
 
     // Filtering explicitly for subordinate City Admin -> 200
     const subRes = await GET(

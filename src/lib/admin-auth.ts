@@ -302,3 +302,32 @@ export async function isUserInAdminScope(
   });
   return Boolean(found);
 }
+
+/**
+ * Strict cross-tier guard for non-admin partner, courier, and customer routes
+ * whenever an ADMIN caller attempts to mutate a resource:
+ * - Verifies active DB ADMIN role via requireAdmin()
+ * - Strictly blocks GLOBAL Super Admins (403) via requireOperationalAdmin()
+ * - Strictly enforces city/regional jurisdiction via canAdminAccessCity()
+ */
+export async function requireScopedOperationalAdminForCity(
+  city: string | null | undefined,
+  actionLabel = 'perform this operational action'
+): Promise<AdminAuthResult> {
+  const authRes = await requireAdmin();
+  if (!authRes.ok) {
+    return authRes;
+  }
+  const opGuard = requireOperationalAdmin(authRes.ctx);
+  if (!opGuard.ok) {
+    return opGuard;
+  }
+  if (!canAdminAccessCity(authRes.ctx, city)) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Forbidden — ${city || 'this location'} is outside your administrative jurisdiction to ${actionLabel}.`,
+    };
+  }
+  return authRes;
+}

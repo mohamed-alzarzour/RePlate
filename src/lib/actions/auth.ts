@@ -17,6 +17,7 @@ import {
   normalizeEmail,
   strongPasswordSchema,
 } from '@/lib/security';
+import { getPlatformSettings } from '@/lib/system-settings';
 
 const loginSchema = z.object({
   email: z.string().trim().email('Invalid email address'),
@@ -109,11 +110,17 @@ export async function loginAction(
     if (candidate && !candidate.isActive) {
       const matchesPassword = await bcrypt.compare(validated.data.password, candidate.passwordHash);
       if (matchesPassword) {
-        const supportEmail = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || 'support@replate.com';
+        const settings = await getPlatformSettings();
+        const contactParts = [
+          settings.supportEmail,
+          settings.supportPhone ? `or ${settings.supportPhone}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
         return {
           success: false,
           suspended: true,
-          error: `Your account has been suspended or deactivated. Please contact ${supportEmail} for assistance.`,
+          error: `Your account has been suspended or deactivated. Please contact ${contactParts} for assistance.`,
         };
       }
     }
@@ -151,6 +158,16 @@ export async function registerAction(
       return {
         success: false,
         error: 'Too many registration attempts. Please try again shortly.',
+      };
+    }
+
+    const platformSettings = await getPlatformSettings();
+    if (platformSettings.maintenanceMode || !platformSettings.registrationsEnabled) {
+      return {
+        success: false,
+        error: platformSettings.maintenanceMode
+          ? platformSettings.maintenanceMessage
+          : 'New account registrations are temporarily paused. Please try again later.',
       };
     }
 

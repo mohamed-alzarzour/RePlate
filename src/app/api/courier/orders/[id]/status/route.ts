@@ -9,6 +9,7 @@ import { recomputeOrderGroupStatus } from '@/lib/services/order-cancellation';
 import { normalizePickupCode } from '@/lib/rescue-utils';
 import { areCitiesMatching } from '@/lib/city-match';
 import { getEffectiveAdminCities, resolveAdminTier } from '@/lib/admin-hierarchy';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 
 const courierStatusSchema = z.object({
   status: z.enum(['RELEASE', 'PICKED_UP', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED']),
@@ -79,7 +80,15 @@ export async function PATCH(
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    if (session.user.role !== 'ADMIN' && order.courierId !== session.user.id) {
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        order.restaurant.city,
+        'update courier delivery status'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (order.courierId !== session.user.id) {
       return NextResponse.json(
         { error: 'Forbidden — You are not assigned to this delivery' },
         { status: 403 }

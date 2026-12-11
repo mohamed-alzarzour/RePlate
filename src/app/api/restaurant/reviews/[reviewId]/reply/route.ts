@@ -4,6 +4,9 @@ import { revalidateTag } from 'next/cache';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const replySchema = z.object({
   message: z
@@ -47,7 +50,15 @@ export async function POST(
       return NextResponse.json({ error: 'Review not found' }, { status: 404 });
     }
 
-    if (session.user.role !== 'ADMIN' && review.restaurant.ownerId !== session.user.id) {
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        review.restaurant.city,
+        'reply to restaurant reviews'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (review.restaurant.ownerId !== session.user.id) {
       return NextResponse.json(
         { error: 'Forbidden — You can only reply to reviews for your own restaurant' },
         { status: 403 }
@@ -84,6 +95,22 @@ export async function POST(
       revalidateTag('restaurant-menu', 'default');
     } catch {
       // Ignore outside Next.js cache context
+    }
+
+    if (session.user.role === 'ADMIN') {
+      await createAuditLog({
+        action: 'RESTAURANT_EDITED_BY_ADMIN',
+        adminId: session.user.id,
+        adminScopeRegion: review.restaurant.city,
+        targetId: reviewId,
+        targetType: 'REVIEW',
+        details: buildRichAuditDetails({
+          summary: `Posted review reply on behalf of "${review.restaurant.name}" (${review.restaurant.city})`,
+          entityName: review.restaurant.name,
+          city: review.restaurant.city,
+        }),
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({ success: true, response });

@@ -69,12 +69,18 @@ export async function GET(request: NextRequest) {
     };
 
     const allowedAdminIds = getVisibleLogAdminIds(callerNode, allAdmins);
-    const regionHistoryMatchers =
+    const rawRegionCities =
       callerTier === 'REGION'
-        ? expandCityMatchers([
+        ? [
             ...getEffectiveAdminCities(callerNode, allAdmins, 'region'),
             ...(callerNode.adminScopeRegion ? [callerNode.adminScopeRegion] : []),
-          ])
+          ]
+        : [];
+    const regionHistoryMatchers =
+      rawRegionCities.length > 0
+        ? typeof expandCityMatchers === 'function'
+          ? expandCityMatchers(rawRegionCities)
+          : Array.from(new Set(rawRegionCities))
         : [];
 
     // Strictly reject explicit requests for another admin's logs outside caller's pyramid scope

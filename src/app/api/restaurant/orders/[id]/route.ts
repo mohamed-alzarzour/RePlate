@@ -13,6 +13,9 @@ import {
   OrderCancellationError,
   recomputeOrderGroupStatus,
 } from '@/lib/services/order-cancellation';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const updateOrderSchema = z.object({
   status: z.enum([
@@ -55,7 +58,15 @@ export async function PATCH(
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    if (session.user.role !== 'ADMIN' && order.restaurant.ownerId !== session.user.id) {
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        order.restaurant.city,
+        'update restaurant order status'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (order.restaurant.ownerId !== session.user.id) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
@@ -97,6 +108,23 @@ export async function PATCH(
         notifyCustomer: true,
         notifyRestaurant: false,
       });
+
+      if (actorRole === 'ADMIN') {
+        await createAuditLog({
+          action: 'ORDER_CANCELLED',
+          adminId: session.user.id,
+          adminScopeRegion: order.restaurant.city,
+          targetId: orderId,
+          targetType: 'ORDER',
+          details: buildRichAuditDetails({
+            summary: `Cancelled order ${outcome.order.orderNumber} via partner order endpoint (${order.restaurant.name})`,
+            entityName: outcome.order.orderNumber,
+            city: order.restaurant.city,
+            reason: validated.data.note || null,
+          }),
+          ipAddress: getClientIP(request),
+        });
+      }
 
       return NextResponse.json({
         success: true,

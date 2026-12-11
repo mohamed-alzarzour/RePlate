@@ -5,6 +5,7 @@ import { CuisineType, DayOfWeek, type Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 import { normalizeCuisineType } from '@/lib/search-params';
 
 export async function GET(request: NextRequest) {
@@ -427,6 +428,16 @@ export async function POST(request: NextRequest) {
     }
 
     const d = parsed.data;
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        d.city,
+        'register a restaurant via partner endpoint'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    }
+
     const cuisines = (d.cuisineTypes ?? ['TURKISH'])
       .map((c) => normalizeCuisineType(c))
       .filter((c): c is CuisineType => Boolean(c));

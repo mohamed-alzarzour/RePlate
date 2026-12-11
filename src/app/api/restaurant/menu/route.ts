@@ -5,6 +5,7 @@ import { Allergen, DietaryTag, type Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 
 const optionChoiceSchema = z.object({
   name: z.string().trim().min(1, 'Choice name is required').max(80),
@@ -68,7 +69,18 @@ export async function POST(request: NextRequest) {
       select: { id: true, ownerId: true, city: true },
     });
 
-    if (!restaurant || (session.user.role !== 'ADMIN' && restaurant.ownerId !== session.user.id)) {
+    if (!restaurant) {
+      return NextResponse.json({ error: 'Restaurant not found or unauthorized' }, { status: 403 });
+    }
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        restaurant.city,
+        'create restaurant menu items'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (restaurant.ownerId !== session.user.id) {
       return NextResponse.json({ error: 'Restaurant not found or unauthorized' }, { status: 403 });
     }
 

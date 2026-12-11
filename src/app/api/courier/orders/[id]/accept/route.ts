@@ -16,15 +16,22 @@ export async function POST(
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
-    if (session.user.role !== 'COURIER' && session.user.role !== 'ADMIN') {
-      return NextResponse.json({ error: 'Forbidden — Courier role required' }, { status: 403 });
+    if (session.user.role !== 'COURIER') {
+      return NextResponse.json(
+        {
+          error:
+            session.user.role === 'ADMIN'
+              ? 'Administrators cannot self-accept courier deliveries. Use Reassign Courier inside Admin Orders instead.'
+              : 'Forbidden — Courier role required',
+        },
+        { status: 403 }
+      );
     }
 
     const { id: orderId } = await params;
-    const isAdmin = session.user.role === 'ADMIN';
 
     // Strict courier readiness, city isolation, and concurrent delivery cap checks
-    if (!isAdmin) {
+    {
       const profile = await prisma.courierProfile.findUnique({
         where: { userId: session.user.id },
         select: { city: true, isAvailable: true },

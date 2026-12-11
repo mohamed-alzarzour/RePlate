@@ -1,11 +1,14 @@
 // API Route: POST /api/restaurant/early-close
-// Allows a restaurant owner to close their store early for the day (auto-reopens next opening day) or reopen immediately.
+// Allows a restaurant owner (or scoped operational admin) to close a store early for the day or reopen immediately.
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { computeNextOpeningDate } from '@/lib/search-params';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { createAuditLog, getClientIP } from '@/lib/auditLog';
+import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const earlyCloseSchema = z.object({
   restaurantId: z.string().trim().min(1, 'Restaurant ID is required'),
@@ -47,6 +50,7 @@ export async function POST(request: NextRequest) {
         ownerId: true,
         name: true,
         slug: true,
+        city: true,
         timezone: true,
         operatingHours: {
           select: {
@@ -63,7 +67,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Restaurant not found' }, { status: 404 });
     }
 
-    if (session.user.role !== 'ADMIN' && restaurant.ownerId !== session.user.id) {
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        restaurant.city,
+        'toggle early store closing'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (restaurant.ownerId !== session.user.id) {
       return NextResponse.json(
         { error: 'Forbidden — You do not own this restaurant' },
         { status: 403 }
@@ -126,6 +138,23 @@ export async function POST(request: NextRequest) {
       revalidateTag(`restaurant-${updated.slug}`, 'default');
     } catch {
       // Ignore outside Next.js request cache context (e.g., unit tests)
+    }
+
+    if (session.user.role === 'ADMIN') {
+      await createAuditLog({
+        action: 'RESTAURANT_EDITED_BY_ADMIN',
+        adminId: session.user.id,
+        adminScopeRegion: restaurant.city,
+        targetId: restaurantId,
+        targetType: 'RESTAURANT',
+        details: buildRichAuditDetails({
+          summary: `${closeEarly ? 'Closed early' : 'Reopened'} restaurant "${restaurant.name}" (${restaurant.city})`,
+          entityName: restaurant.name,
+          city: restaurant.city,
+          reason: reason || null,
+        }),
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({

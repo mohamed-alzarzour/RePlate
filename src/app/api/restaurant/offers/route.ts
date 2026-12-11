@@ -5,6 +5,7 @@ import { revalidateTag } from 'next/cache';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 
 const createOfferSchema = z.object({
   restaurantId: z.string().min(1, 'Restaurant ID is required'),
@@ -105,10 +106,21 @@ export async function POST(request: NextRequest) {
 
     const restaurant = await prisma.restaurant.findUnique({
       where: { id: data.restaurantId },
-      select: { id: true, ownerId: true },
+      select: { id: true, ownerId: true, city: true },
     });
 
-    if (!restaurant || (authRes.role !== 'ADMIN' && restaurant.ownerId !== authRes.userId)) {
+    if (!restaurant) {
+      return NextResponse.json({ error: 'Restaurant not found or unauthorized' }, { status: 403 });
+    }
+    if (authRes.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        restaurant.city,
+        'create restaurant offers'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (restaurant.ownerId !== authRes.userId) {
       return NextResponse.json({ error: 'Restaurant not found or unauthorized' }, { status: 403 });
     }
 
@@ -174,13 +186,21 @@ export async function PATCH(request: NextRequest) {
     const { id, ...updates } = parsed.data;
     const existing = await prisma.offer.findUnique({
       where: { id },
-      include: { restaurant: { select: { id: true, ownerId: true } } },
+      include: { restaurant: { select: { id: true, ownerId: true, city: true } } },
     });
 
     if (!existing) {
       return NextResponse.json({ error: 'Offer not found' }, { status: 404 });
     }
-    if (authRes.role !== 'ADMIN' && existing.restaurant?.ownerId !== authRes.userId) {
+    if (authRes.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        existing.restaurant?.city,
+        'update restaurant offers'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (existing.restaurant?.ownerId !== authRes.userId) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
@@ -250,13 +270,21 @@ export async function DELETE(request: NextRequest) {
 
     const existing = await prisma.offer.findUnique({
       where: { id: offerId },
-      include: { restaurant: { select: { id: true, ownerId: true } } },
+      include: { restaurant: { select: { id: true, ownerId: true, city: true } } },
     });
 
     if (!existing) {
       return NextResponse.json({ error: 'Offer not found' }, { status: 404 });
     }
-    if (authRes.role !== 'ADMIN' && existing.restaurant?.ownerId !== authRes.userId) {
+    if (authRes.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        existing.restaurant?.city,
+        'delete restaurant offers'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (existing.restaurant?.ownerId !== authRes.userId) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 

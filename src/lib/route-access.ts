@@ -39,7 +39,10 @@ export function evaluateRouteAccess({
     if (!isAuthenticated) {
       return loginRedirect(pathname);
     }
-    if (role !== 'RESTAURANT_OWNER' && role !== 'ADMIN') {
+    if (role === 'ADMIN') {
+      return { action: 'redirect', destination: '/admin' };
+    }
+    if (role !== 'RESTAURANT_OWNER') {
       return { action: 'redirect', destination: '/?error=unauthorized' };
     }
     return { action: 'allow' };
@@ -61,7 +64,10 @@ export function evaluateRouteAccess({
     if (!isAuthenticated) {
       return loginRedirect(pathname);
     }
-    if (role !== 'COURIER' && role !== 'ADMIN') {
+    if (role === 'ADMIN') {
+      return { action: 'redirect', destination: '/admin' };
+    }
+    if (role !== 'COURIER') {
       return { action: 'redirect', destination: '/?error=unauthorized' };
     }
     return { action: 'allow' };

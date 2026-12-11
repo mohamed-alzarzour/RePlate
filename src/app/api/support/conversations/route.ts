@@ -4,7 +4,12 @@ import { Prisma, TicketStatus } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin, buildScopedTicketWhere } from '@/lib/admin-auth';
+import {
+  requireAdmin,
+  requireOperationalAdmin,
+  canAdminAccessCity,
+  buildScopedTicketWhere,
+} from '@/lib/admin-auth';
 import { andWhere } from '@/lib/admin-jurisdiction';
 import {
   resolveSupportTicketContext,
@@ -115,6 +120,18 @@ export async function POST(request: NextRequest) {
 
     const { issueType, subject, initialMessage, orderId, restaurantId, city, userId } = validated.data;
     const isAdmin = session.user.role === 'ADMIN';
+    let adminCtx: Awaited<ReturnType<typeof requireAdmin>> | null = null;
+    if (isAdmin) {
+      adminCtx = await requireAdmin();
+      if (!adminCtx.ok) {
+        return NextResponse.json({ error: adminCtx.error }, { status: adminCtx.status });
+      }
+      const opGuard = requireOperationalAdmin(adminCtx.ctx);
+      if (!opGuard.ok) {
+        return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+      }
+    }
+
     let ticketUserId = session.user.id;
     let ticketUserRole = session.user.role || 'CUSTOMER';
 
@@ -141,6 +158,13 @@ export async function POST(request: NextRequest) {
 
     if (!routing.ok) {
       return NextResponse.json({ error: routing.error }, { status: routing.status });
+    }
+
+    if (isAdmin && adminCtx?.ok && !canAdminAccessCity(adminCtx.ctx, routing.region)) {
+      return NextResponse.json(
+        { error: 'Forbidden — Cannot create customer support conversations outside your city jurisdiction' },
+        { status: 403 }
+      );
     }
 
     const ticketSubject = subject || ISSUE_TYPE_LABELS[issueType] || 'Support Request';

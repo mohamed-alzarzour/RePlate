@@ -26,6 +26,7 @@ import {
 } from '@/lib/delivery-pricing';
 import { getEffectivePricingRuleForRestaurant } from '@/lib/delivery-pricing-server';
 import { formatMoney, isStripeCardCurrencySupported, normalizeCurrencyCode } from '@/lib/currency';
+import { getPlatformSettings } from '@/lib/system-settings';
 
 const checkoutItemSchema = z.object({
   menuItemId: z.string().min(1, 'Menu item ID is required'),
@@ -87,6 +88,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: 'Too many checkout attempts. Please wait a minute.' },
         { status: 429 }
+      );
+    }
+
+    const platformSettings = await getPlatformSettings();
+    if (platformSettings.maintenanceMode || !platformSettings.checkoutEnabled) {
+      return NextResponse.json(
+        {
+          error: platformSettings.maintenanceMode
+            ? platformSettings.maintenanceMessage
+            : 'Checkout is temporarily paused by platform administrators. Please try again shortly.',
+        },
+        { status: 503 }
       );
     }
 

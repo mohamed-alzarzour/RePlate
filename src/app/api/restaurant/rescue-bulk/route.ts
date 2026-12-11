@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { RescueReason } from '@prisma/client';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 import { getRescueWindowForTimezone } from '@/lib/rescue-utils';
 import { getZonedDateParts, zonedWallTimeToUtc } from '@/lib/search-params';
 
@@ -98,9 +99,20 @@ export async function GET(request: NextRequest) {
 
     const restaurant = await prisma.restaurant.findUnique({
       where: { id: restaurantId },
-      select: { id: true, ownerId: true },
+      select: { id: true, ownerId: true, city: true },
     });
-    if (!restaurant || (restaurant.ownerId !== session.user.id && session.user.role !== 'ADMIN')) {
+    if (!restaurant) {
+      return NextResponse.json({ error: 'Restaurant not found or unauthorized' }, { status: 403 });
+    }
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        restaurant.city,
+        'view restaurant rescue settings'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (restaurant.ownerId !== session.user.id) {
       return NextResponse.json({ error: 'Restaurant not found or unauthorized' }, { status: 403 });
     }
 
@@ -157,10 +169,21 @@ export async function POST(request: NextRequest) {
 
     const restaurant = await prisma.restaurant.findUnique({
       where: { id: restaurantId },
-      select: { id: true, ownerId: true, timezone: true },
+      select: { id: true, ownerId: true, city: true, timezone: true },
     });
 
-    if (!restaurant || (restaurant.ownerId !== session.user.id && session.user.role !== 'ADMIN')) {
+    if (!restaurant) {
+      return NextResponse.json({ error: 'Restaurant not found or unauthorized' }, { status: 403 });
+    }
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        restaurant.city,
+        'manage restaurant rescue listings'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (restaurant.ownerId !== session.user.id) {
       return NextResponse.json({ error: 'Restaurant not found or unauthorized' }, { status: 403 });
     }
 

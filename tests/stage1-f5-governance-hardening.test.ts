@@ -15,8 +15,10 @@ const mockTx = {
 const mockPrisma = {
   $transaction: vi.fn(async (cb: (tx: typeof mockTx) => unknown) => cb(mockTx)),
   user: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), count: vi.fn() },
-  restaurant: { findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn() },
-  order: { findMany: vi.fn(), count: vi.fn() },
+  restaurant: { findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn(), count: vi.fn() },
+  order: { findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn() },
+  review: { findUnique: vi.fn() },
+  reviewResponse: { upsert: vi.fn() },
   courierApplication: { findMany: vi.fn() },
   courierProfile: { findMany: vi.fn() },
   modificationRequest: { findUnique: vi.fn(), findMany: vi.fn(), groupBy: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
@@ -24,6 +26,7 @@ const mockPrisma = {
   supportTicket: { findUnique: vi.fn(), findMany: vi.fn(), count: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   auditLog: { findMany: vi.fn(), count: vi.fn(), create: vi.fn() },
   notification: { create: vi.fn(), createMany: vi.fn() },
+  systemSetting: { findUnique: vi.fn(), upsert: vi.fn() },
 };
 
 vi.mock('@/lib/auth', () => ({ auth: () => mockAuth() }));
@@ -640,5 +643,218 @@ describe('Phase F5 — Task 10: Governance Health Radar, Atomic Cleanup, Last-Su
       expect.arrayContaining([expect.objectContaining({ id: 'city_bolu' })])
     );
     expect(JSON.stringify(mockPrisma.supportTicket.findMany.mock.calls[0][0].where)).toContain('city_bolu');
+  });
+});
+
+describe('Phase F5 — Task 11: Platform System Settings, Broadcasts & Cross-Tier Non-Admin RBAC Hardening', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPrisma.$transaction.mockImplementation(async (cb: (tx: typeof mockTx) => unknown) => cb(mockTx));
+    mockPrisma.systemSetting.findUnique.mockResolvedValue(null);
+    mockPrisma.systemSetting.upsert.mockResolvedValue({ key: 'platform_config', value: {} });
+  });
+
+  it('PUT /api/admin/settings and POST /api/admin/broadcast allow GLOBAL Super Admin only (200 + audit logs), block REGION/CITY (403), and maintenanceMode/checkoutEnabled=false blocks POST /api/checkout with 503', async () => {
+    const settingsMod = await import('@/app/api/admin/settings/route');
+    const broadcastMod = await import('@/app/api/admin/broadcast/route');
+    const checkoutMod = await import('@/app/api/checkout/route');
+
+    // 1. Regional Admin blocked on PUT /api/admin/settings (403)
+    mockCallerRegional('reg_tr', 'Turkey', ['Karabük']);
+    mockPrisma.user.findMany.mockResolvedValueOnce([]);
+    const resRegSettings = await settingsMod.PUT(
+      new NextRequest('http://localhost:3000/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ maintenanceMode: true }),
+      })
+    );
+    expect(resRegSettings.status).toBe(403);
+
+    // 2. Global Super Admin updates settings -> 200 & writes SETTINGS_CHANGED
+    mockCallerGlobal('super_1');
+    const resGlobSettings = await settingsMod.PUT(
+      new NextRequest('http://localhost:3000/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          maintenanceMode: true,
+          maintenanceMessage: 'Scheduled database maintenance.',
+          checkoutEnabled: false,
+          supportEmail: 'help@replate.com',
+        }),
+      })
+    );
+    expect(resGlobSettings.status).toBe(200);
+    expect(mockPrisma.systemSetting.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { key: 'platform_config' },
+      })
+    );
+    expect(mockCreateAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SETTINGS_CHANGED', targetType: 'SYSTEM' })
+    );
+
+    // 3. Regional Admin blocked on POST /api/admin/broadcast (403)
+    mockCallerRegional('reg_tr', 'Turkey', ['Karabük']);
+    mockPrisma.user.findMany.mockResolvedValueOnce([]);
+    const resRegBroad = await broadcastMod.POST(
+      new NextRequest('http://localhost:3000/api/admin/broadcast', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          audience: 'ALL_ADMINS',
+          title: 'Notice',
+          message: 'System maintenance tonight.',
+        }),
+      })
+    );
+    expect(resRegBroad.status).toBe(403);
+
+    // 4. Global Super Admin sends targeted broadcast -> 200, creates notifications, writes SYSTEM_BROADCAST_SENT
+    mockCallerGlobal('super_1');
+    mockPrisma.user.findMany.mockResolvedValueOnce([
+      { id: 'admin_kbk' },
+      { id: 'admin_bolu' },
+    ]);
+    mockPrisma.notification.createMany.mockResolvedValueOnce({ count: 2 });
+    const resGlobBroad = await broadcastMod.POST(
+      new NextRequest('http://localhost:3000/api/admin/broadcast', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          audience: 'ALL_ADMINS',
+          title: 'Scheduled Upgrade',
+          message: 'Deployment starts at 03:00 UTC.',
+        }),
+      })
+    );
+    expect(resGlobBroad.status).toBe(200);
+    const broadJson = await resGlobBroad.json();
+    expect(broadJson.recipientCount).toBe(2);
+    expect(mockPrisma.notification.createMany).toHaveBeenCalled();
+    expect(mockCreateAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'SYSTEM_BROADCAST_SENT', targetType: 'SYSTEM' })
+    );
+
+    // 5. When maintenanceMode=true or checkoutEnabled=false, POST /api/checkout returns 503
+    mockAuth.mockResolvedValue({ user: { id: 'cust_1', role: 'CUSTOMER' } });
+    mockPrisma.systemSetting.findUnique.mockResolvedValueOnce({
+      key: 'platform_config',
+      value: {
+        maintenanceMode: true,
+        maintenanceMessage: 'Scheduled database maintenance.',
+        checkoutEnabled: false,
+      },
+    });
+    const resCheckout = await checkoutMod.POST(
+      new NextRequest('http://localhost:3000/api/checkout', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          items: [{ menuItemId: 'm1', restaurantId: 'r1', quantity: 1 }],
+          deliveryType: 'PICKUP',
+          paymentMethod: 'CASH',
+        }),
+      })
+    );
+    expect(resCheckout.status).toBe(503);
+    expect((await resCheckout.json()).error).toMatch(/maintenance/i);
+  });
+
+  it('closes cross-tier bypasses: Global Super Admin and out-of-city City Admin receive 403 on partner order status, early-close, and review reply routes', async () => {
+    const partnerOrderMod = await import('@/app/api/restaurant/orders/[id]/route');
+    const earlyCloseMod = await import('@/app/api/restaurant/early-close/route');
+    const reviewReplyMod = await import('@/app/api/restaurant/reviews/[reviewId]/reply/route');
+
+    const mockCityAdminAnkara = () => {
+      mockAuth.mockResolvedValue({ user: { id: 'admin_ank', email: 'ank@replate.com', role: 'ADMIN' } });
+      mockPrisma.user.findUnique.mockResolvedValueOnce({
+        id: 'admin_ank',
+        name: 'Ankara City Admin',
+        email: 'ank@replate.com',
+        role: 'ADMIN',
+        isActive: true,
+        adminTier: 'CITY',
+        adminScopeRegion: 'Turkey',
+        supervisorId: null,
+        adminJurisdiction: ['Ankara'],
+      });
+    };
+
+    // 1. Global Super Admin calling PATCH /api/restaurant/orders/[id] -> 403
+    mockCallerGlobal('super_1');
+    mockPrisma.order.findUnique.mockResolvedValueOnce({
+      id: 'ord_kbk',
+      status: 'PENDING',
+      deliveryType: 'DELIVERY',
+      restaurant: { id: 'r_kbk', ownerId: 'owner_1', name: 'Safranbolu', city: 'Karabük' },
+      items: [],
+    });
+    const resOrderGlobal = await partnerOrderMod.PATCH(
+      new NextRequest('http://localhost:3000/api/restaurant/orders/ord_kbk', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'CONFIRMED' }),
+      }),
+      { params: Promise.resolve({ id: 'ord_kbk' }) }
+    );
+    expect(resOrderGlobal.status).toBe(403);
+
+    // 2. Out-of-city Ankara City Admin calling PATCH /api/restaurant/orders/[id] for Karabük store -> 403
+    mockCityAdminAnkara();
+    mockPrisma.order.findUnique.mockResolvedValueOnce({
+      id: 'ord_kbk',
+      status: 'PENDING',
+      deliveryType: 'DELIVERY',
+      restaurant: { id: 'r_kbk', ownerId: 'owner_1', name: 'Safranbolu', city: 'Karabük' },
+      items: [],
+    });
+    const resOrderOutCity = await partnerOrderMod.PATCH(
+      new NextRequest('http://localhost:3000/api/restaurant/orders/ord_kbk', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'CONFIRMED' }),
+      }),
+      { params: Promise.resolve({ id: 'ord_kbk' }) }
+    );
+    expect(resOrderOutCity.status).toBe(403);
+
+    // 3. Global Super Admin calling POST /api/restaurant/early-close -> 403
+    mockCallerGlobal('super_1');
+    mockPrisma.restaurant.findUnique.mockResolvedValueOnce({
+      id: 'r_kbk',
+      ownerId: 'owner_1',
+      name: 'Safranbolu',
+      slug: 'safranbolu',
+      city: 'Karabük',
+      timezone: 'Europe/Istanbul',
+      operatingHours: [],
+    });
+    const resEarlyGlobal = await earlyCloseMod.POST(
+      new NextRequest('http://localhost:3000/api/restaurant/early-close', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ restaurantId: 'r_kbk', closeEarly: true }),
+      })
+    );
+    expect(resEarlyGlobal.status).toBe(403);
+
+    // 4. Out-of-city Ankara City Admin calling POST /api/restaurant/reviews/[reviewId]/reply for Karabük restaurant -> 403
+    mockCityAdminAnkara();
+    mockPrisma.review.findUnique.mockResolvedValueOnce({
+      id: 'rev_kbk',
+      userId: 'cust_1',
+      restaurant: { ownerId: 'owner_1', name: 'Safranbolu', city: 'Karabük', slug: 'safranbolu' },
+    });
+    const resReplyOutCity = await reviewReplyMod.POST(
+      new NextRequest('http://localhost:3000/api/restaurant/reviews/rev_kbk/reply', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'Unauthorized admin reply' }),
+      }),
+      { params: Promise.resolve({ reviewId: 'rev_kbk' }) }
+    );
+    expect(resReplyOutCity.status).toBe(403);
   });
 });

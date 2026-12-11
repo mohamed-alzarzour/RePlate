@@ -6,6 +6,7 @@ import { Allergen, DietaryTag, type Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 
 const optionChoiceSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -88,7 +89,15 @@ export async function PUT(
       return NextResponse.json({ error: 'Menu item not found' }, { status: 404 });
     }
 
-    if (session.user.role !== 'ADMIN' && menuItem.restaurant.ownerId !== session.user.id) {
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        menuItem.restaurant.city,
+        'update restaurant menu items'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (menuItem.restaurant.ownerId !== session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
     }
 
@@ -358,14 +367,22 @@ export async function DELETE(
 
     const menuItem = await prisma.menuItem.findUnique({
       where: { id: itemId },
-      include: { restaurant: { select: { ownerId: true } } },
+      include: { restaurant: { select: { ownerId: true, city: true } } },
     });
 
     if (!menuItem) {
       return NextResponse.json({ error: 'Menu item not found' }, { status: 404 });
     }
 
-    if (session.user.role !== 'ADMIN' && menuItem.restaurant.ownerId !== session.user.id) {
+    if (session.user.role === 'ADMIN') {
+      const adminGuard = await requireScopedOperationalAdminForCity(
+        menuItem.restaurant.city,
+        'delete restaurant menu items'
+      );
+      if (!adminGuard.ok) {
+        return NextResponse.json({ error: adminGuard.error }, { status: adminGuard.status });
+      }
+    } else if (menuItem.restaurant.ownerId !== session.user.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
     }
 

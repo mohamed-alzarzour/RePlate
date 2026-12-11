@@ -34,7 +34,7 @@ describe('evaluateRouteAccess', () => {
     });
   });
 
-  it('blocks CUSTOMER and COURIER from /restaurant/dashboard but allows RESTAURANT_OWNER and ADMIN', () => {
+  it('blocks CUSTOMER and COURIER from /restaurant/dashboard, redirects ADMIN to /admin, and allows RESTAURANT_OWNER', () => {
     expect(
       evaluateRouteAccess({
         pathname: '/restaurant/dashboard',
@@ -65,7 +65,7 @@ describe('evaluateRouteAccess', () => {
         isAuthenticated: true,
         role: 'ADMIN',
       })
-    ).toEqual({ action: 'allow' });
+    ).toEqual({ action: 'redirect', destination: '/admin' });
   });
 
   it('restricts /admin/* strictly to ADMIN users', () => {
@@ -85,7 +85,7 @@ describe('evaluateRouteAccess', () => {
     ).toEqual({ action: 'allow' });
   });
 
-  it('restricts /courier/* to COURIER and ADMIN users', () => {
+  it('restricts /courier/* strictly to COURIER users and redirects ADMIN to /admin', () => {
     expect(evaluateRouteAccess({ pathname: '/courier', isAuthenticated: false })).toEqual({
       action: 'redirect',
       destination: '/login?callbackUrl=%2Fcourier',
@@ -98,7 +98,7 @@ describe('evaluateRouteAccess', () => {
     ).toEqual({ action: 'allow' });
     expect(
       evaluateRouteAccess({ pathname: '/courier', isAuthenticated: true, role: 'ADMIN' })
-    ).toEqual({ action: 'allow' });
+    ).toEqual({ action: 'redirect', destination: '/admin' });
   });
 
   it('protects /profile/* and /tracking/* for authenticated users only', () => {
