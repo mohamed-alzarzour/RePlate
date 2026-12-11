@@ -335,17 +335,52 @@ export async function PATCH(request: NextRequest) {
       }
 
       if (session.user.role === 'RESTAURANT_OWNER') {
+        const sensitiveChanges: Array<{ field: string; label: string; from: unknown; to: unknown }> = [];
+        if (data.name !== undefined && data.name !== restaurant.name) {
+          sensitiveChanges.push({ field: 'name', label: 'Restaurant Name', from: restaurant.name, to: data.name });
+        }
+        if (data.phone !== undefined && data.phone !== restaurant.phone) {
+          sensitiveChanges.push({ field: 'phone', label: 'Phone', from: restaurant.phone, to: data.phone });
+        }
+        if (data.description !== undefined && data.description !== restaurant.description) {
+          sensitiveChanges.push({ field: 'description', label: 'Description', from: restaurant.description, to: data.description });
+        }
+        if (data.address !== undefined) {
+          sensitiveChanges.push({
+            field: 'address',
+            label: 'Address',
+            from: `${restaurant.address}, ${restaurant.city}`,
+            to: `${data.address.street || restaurant.address}, ${data.address.city || restaurant.city}`,
+          });
+        }
+        if (data.operatingHours !== undefined) {
+          sensitiveChanges.push({
+            field: 'operatingHours',
+            label: 'Operating Hours',
+            from: 'Previous weekly schedule',
+            to: `${data.operatingHours.length} day schedule submitted`,
+          });
+        }
+
+        const changeSummary =
+          sensitiveChanges.length > 0
+            ? sensitiveChanges
+                .map((c) => `${c.label}: "${String(c.from ?? '—')}" → "${String(c.to ?? '—')}"`)
+                .join('; ')
+            : Object.keys(modificationData).join(', ');
+
         await recordPortalActivity({
           actorId: session.user.id,
           actorRole: 'RESTAURANT_OWNER',
           action: 'PARTNER_SETTINGS_CHANGE_REQUESTED',
-          summary: `Submitted profile change request (${Object.keys(modificationData).join(', ')}) for admin review`,
+          summary: `Submitted profile/schedule edit request for admin review (${changeSummary})`,
           restaurantId: restaurant.id,
           city: restaurant.city,
           metadata: {
             modificationId: pendingRequest.id,
             requestedFields: Object.keys(modificationData),
             directUpdatedFields: Object.keys(directUpdate),
+            changes: sensitiveChanges,
           },
           ipAddress: getClientIP(request),
         });
@@ -367,18 +402,57 @@ export async function PATCH(request: NextRequest) {
 
     if (session.user.role === 'RESTAURANT_OWNER' && Object.keys(directUpdate).length > 0) {
       const openingModeChanged = data.autoOpenEnabled !== undefined;
+      const directChanges: Array<{ field: string; label: string; from: unknown; to: unknown }> = [];
+      const trackField = (field: string, label: string, fromVal: unknown, toVal: unknown) => {
+        if (toVal !== undefined && JSON.stringify(fromVal) !== JSON.stringify(toVal)) {
+          directChanges.push({ field, label, from: fromVal, to: toVal });
+        }
+      };
+      trackField('autoOpenEnabled', 'Daily Opening Mode', restaurant.autoOpenEnabled ? 'Automatic' : 'Manual', data.autoOpenEnabled !== undefined ? (data.autoOpenEnabled ? 'Automatic' : 'Manual') : undefined);
+      trackField('isRescueActive', 'Nightly Rescue Mode', restaurant.isRescueActive ? 'Active' : 'Off', data.isRescueActive !== undefined ? (data.isRescueActive ? 'Active' : 'Off') : undefined);
+      trackField('deliveryFee', 'Delivery Fee', restaurant.deliveryFee, data.deliveryFee);
+      trackField('minimumOrderAmount', 'Min Order Amount', restaurant.minimumOrderAmount, data.minimumOrderAmount);
+      trackField('estimatedPrepTime', 'Estimated Prep Time (min)', restaurant.estimatedPrepTime, data.estimatedPrepTime);
+      trackField('deliveryRadius', 'Delivery Radius (km)', restaurant.deliveryRadius, data.deliveryRadius);
+      trackField('email', 'Contact Email', restaurant.email, data.email);
+      trackField('website', 'Website', restaurant.website, data.website);
+      trackField('priceRange', 'Price Range', restaurant.priceRange, data.priceRange);
+      trackField('capacity', 'Seating Capacity', restaurant.capacity, data.capacity);
+      trackField('themeColor', 'Theme Color', restaurant.themeColor, data.themeColor);
+      if (data.imageUrl !== undefined && data.imageUrl !== restaurant.imageUrl) {
+        directChanges.push({ field: 'imageUrl', label: 'Logo Image', from: restaurant.imageUrl ? 'Previous logo' : 'None', to: data.imageUrl ? 'Updated logo' : 'Removed' });
+      }
+      if (data.coverImage !== undefined && data.coverImage !== restaurant.coverImage) {
+        directChanges.push({ field: 'coverImage', label: 'Cover Banner', from: restaurant.coverImage ? 'Previous banner' : 'None', to: data.coverImage ? 'Updated banner' : 'Removed' });
+      }
+      if (data.cuisineTypes !== undefined) {
+        directChanges.push({ field: 'cuisineTypes', label: 'Cuisines', from: restaurant.cuisineTypes.join(', '), to: data.cuisineTypes.join(', ') });
+      }
+      if (data.paymentMethods !== undefined) {
+        directChanges.push({ field: 'paymentMethods', label: 'Payment Methods', from: restaurant.paymentMethods.join(', '), to: data.paymentMethods.join(', ') });
+      }
+      if (data.enabledCategories !== undefined) {
+        directChanges.push({ field: 'enabledCategories', label: 'Menu Categories', from: restaurant.enabledCategories.join(', '), to: data.enabledCategories.join(', ') });
+      }
+
+      const diffText =
+        directChanges.length > 0
+          ? directChanges.map((c) => `${c.label}: ${String(c.from ?? '—')} → ${String(c.to ?? '—')}`).join('; ')
+          : Object.keys(directUpdate).join(', ');
+
       await recordPortalActivity({
         actorId: session.user.id,
         actorRole: 'RESTAURANT_OWNER',
         action: openingModeChanged ? 'PARTNER_OPENING_MODE_CHANGED' : 'PARTNER_SETTINGS_UPDATED',
         summary: openingModeChanged
-          ? `Changed daily opening mode to ${data.autoOpenEnabled ? 'Automatic Daily Schedule' : 'Manual Daily Open'} (fields: ${Object.keys(directUpdate).join(', ')})`
-          : `Updated restaurant settings (${Object.keys(directUpdate).join(', ')})`,
+          ? `Changed daily opening mode to ${data.autoOpenEnabled ? 'Automatic Daily Schedule' : 'Manual Daily Open'} (${diffText})`
+          : `Updated restaurant settings: ${diffText}`,
         restaurantId: restaurant.id,
         city: restaurant.city,
         metadata: {
           updatedFields: Object.keys(directUpdate),
           autoOpenEnabled: data.autoOpenEnabled,
+          changes: directChanges,
         },
         ipAddress: getClientIP(request),
       });
@@ -531,6 +605,26 @@ export async function POST(request: NextRequest) {
       },
       include: { operatingHours: true },
     });
+
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_RESTAURANT_CREATED',
+        summary: `Registered new restaurant branch "${restaurant.name}" in ${restaurant.city} (delivery fee ${d.deliveryFee}, min order ${d.minimumOrderAmount}, pending admin approval)`,
+        restaurantId: restaurant.id,
+        city: restaurant.city,
+        metadata: {
+          name: restaurant.name,
+          city: restaurant.city,
+          address: restaurant.address,
+          deliveryFee: d.deliveryFee,
+          minimumOrderAmount: d.minimumOrderAmount,
+          cuisines: restaurant.cuisineTypes,
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
 
     try {
       revalidateTag('homepage', 'default');

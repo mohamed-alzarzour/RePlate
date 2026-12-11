@@ -15,6 +15,8 @@ import {
   OrderCancellationError,
   recomputeOrderGroupStatus,
 } from '@/lib/services/order-cancellation';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 interface RouteParams {
   params: Promise<{ orderId: string }>;
@@ -304,6 +306,24 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
         notifyCustomer: true,
         notifyRestaurant: actorRole === 'ADMIN',
       });
+      if (actorRole === 'RESTAURANT_OWNER') {
+        await recordPortalActivity({
+          actorId: session.user.id,
+          actorRole: 'RESTAURANT_OWNER',
+          action: 'PARTNER_ORDER_CANCELLED',
+          summary: `Cancelled order #${order.orderNumber} (from ${order.status})${note ? ` — ${note}` : ''}`,
+          restaurantId: order.restaurantId,
+          orderId: order.id,
+          city: order.restaurant.city,
+          metadata: {
+            orderNumber: order.orderNumber,
+            fromStatus: order.status,
+            note: note || null,
+            refundId: outcome.refundId ?? null,
+          },
+          ipAddress: getClientIP(request),
+        });
+      }
       return NextResponse.json({
         success: true,
         refundId: outcome.refundId,
@@ -352,6 +372,25 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       note,
       timestamp: new Date().toISOString(),
     });
+
+    if (actorRole === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_ORDER_STATUS_UPDATED',
+        summary: `Updated order #${order.orderNumber} from ${order.status} to ${status}${note ? ` (${note})` : ''}`,
+        restaurantId: order.restaurantId,
+        orderId: order.id,
+        city: order.restaurant.city,
+        metadata: {
+          orderNumber: order.orderNumber,
+          fromStatus: order.status,
+          toStatus: status,
+          note: note || null,
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
 
     return NextResponse.json({ success: true, order: updatedOrder });
   } catch (error) {

@@ -114,7 +114,16 @@ export async function POST(
 
     const ticket = await prisma.supportTicket.findUnique({
       where: { id: ticketId },
-      select: { id: true, userId: true, channel: true, targetAdminId: true, region: true, status: true },
+      select: {
+        id: true,
+        userId: true,
+        channel: true,
+        targetAdminId: true,
+        region: true,
+        status: true,
+        restaurantId: true,
+        subject: true,
+      },
     });
 
     if (!ticket) {
@@ -187,6 +196,25 @@ export async function POST(
         action: 'COURIER_SUPPORT_MESSAGE_SENT',
         summary: `Replied on support ticket #${ticket.id.slice(-6)}: "${validated.data.content.slice(0, 140)}"`,
         city: ticket.region,
+        metadata: { ticketId: ticket.id, messageId: message.id },
+        ipAddress: getClientIP(request),
+      });
+    } else if (!isAdmin && session.user.role === 'RESTAURANT_OWNER') {
+      let targetRestaurantId = ticket.restaurantId ?? null;
+      if (!targetRestaurantId && typeof prisma.restaurant?.findFirst === 'function') {
+        const owned = await prisma.restaurant.findFirst({
+          where: { ownerId: session.user.id },
+          select: { id: true },
+        });
+        targetRestaurantId = owned?.id ?? null;
+      }
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_SUPPORT_MESSAGE_SENT',
+        summary: `Replied on support ticket "${ticket.subject || `#${ticket.id.slice(-6)}`}": "${validated.data.content.slice(0, 140)}"`,
+        city: ticket.region,
+        restaurantId: targetRestaurantId,
         metadata: { ticketId: ticket.id, messageId: message.id },
         ipAddress: getClientIP(request),
       });

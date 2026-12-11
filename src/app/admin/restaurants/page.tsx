@@ -23,12 +23,22 @@ import {
   ScrollText,
   Clock,
   Shield,
+  ArrowRight,
 } from 'lucide-react';
 import {
   RegionalCreateRestaurantModal,
   RegionalDirectEditRestaurantModal,
 } from './RegionalRestaurantModals';
 import { ReviewsModerationPanel } from '@/presentation/components/features/admin/ReviewsModerationPanel';
+import {
+  LogHistoryFilterBar,
+  LogPageBar,
+} from '@/presentation/components/features/admin/LogPaginationControls';
+import type {
+  LogDayBucket,
+  LogPaginationMeta,
+  LogRangePreset,
+} from '@/lib/log-pagination';
 
 interface AdminRestaurant {
   id: string;
@@ -47,11 +57,13 @@ interface AdminRestaurant {
 
 interface PartnerActivityLogEntry {
   id: string;
+  category?: 'PARTNER_PORTAL' | 'MOD_REQUEST' | 'ADMIN_AUDIT';
   actorRole: string;
   action: string;
   summary: string;
   orderId: string | null;
   city: string | null;
+  changes?: Array<{ field: string; label: string; from: unknown; to: unknown }>;
   metadata: Record<string, unknown> | null;
   ipAddress: string | null;
   createdAt: string;
@@ -78,12 +90,39 @@ export default function AdminRestaurantsPage() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [editingRestaurantId, setEditingRestaurantId] = useState<string | null>(null);
 
-  // Admin-only Partner Activity Logs inspector modal
+  // Admin-only Partner Activity Logs inspector modal (20/page + Day-by-Day history)
   const [activityTarget, setActivityTarget] = useState<AdminRestaurant | null>(null);
   const [activityLogs, setActivityLogs] = useState<PartnerActivityLogEntry[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState<string | null>(null);
   const [activityActionFilter, setActivityActionFilter] = useState('');
+  const [activityCategory, setActivityCategory] = useState<
+    'ALL' | 'PARTNER_PORTAL' | 'MOD_REQUEST' | 'ADMIN_AUDIT'
+  >('ALL');
+  const [activityPage, setActivityPage] = useState(1);
+  const [activityRange, setActivityRange] = useState<LogRangePreset>('all');
+  const [activityDate, setActivityDate] = useState('');
+  const [activityFrom, setActivityFrom] = useState('');
+  const [activityTo, setActivityTo] = useState('');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityPagination, setActivityPagination] = useState<LogPaginationMeta>({
+    page: 1,
+    limit: 20,
+    total: 0,
+    totalPages: 1,
+    hasPrev: false,
+    hasNext: false,
+    startItem: 0,
+    endItem: 0,
+  });
+  const [activityAvailableDays, setActivityAvailableDays] = useState<LogDayBucket[]>([]);
+  const [activityActiveDate, setActivityActiveDate] = useState<string | null>(null);
+  const [activityCategoryCounts, setActivityCategoryCounts] = useState({
+    ALL: 0,
+    PARTNER_PORTAL: 0,
+    MOD_REQUEST: 0,
+    ADMIN_AUDIT: 0,
+  });
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'active' | 'suspended'>('all');
   const [activeSection, setActiveSection] = useState<'restaurants' | 'reviews'>('restaurants');
@@ -165,29 +204,121 @@ export default function AdminRestaurantsPage() {
     }
   };
 
+  const fetchPartnerLogs = useCallback(
+    async (
+      restaurantId: string,
+      opts: {
+        action?: string;
+        category?: 'ALL' | 'PARTNER_PORTAL' | 'MOD_REQUEST' | 'ADMIN_AUDIT';
+        page?: number;
+        range?: LogRangePreset;
+        date?: string;
+        from?: string;
+        to?: string;
+        q?: string;
+      }
+    ) => {
+      setActivityLoading(true);
+      setActivityError(null);
+      try {
+        const params = new URLSearchParams({
+          page: String(opts.page ?? 1),
+          limit: '20',
+          category: opts.category ?? 'ALL',
+        });
+        if (opts.action) params.set('action', opts.action);
+        if (opts.date) {
+          params.set('date', opts.date);
+        } else if (opts.range && opts.range !== 'all') {
+          params.set('range', opts.range);
+        }
+        if (opts.from) params.set('from', opts.from);
+        if (opts.to) params.set('to', opts.to);
+        if (opts.q?.trim()) params.set('q', opts.q.trim());
+
+        const res = await fetch(
+          `/api/admin/restaurants/${encodeURIComponent(restaurantId)}/activity?${params.toString()}`,
+          { cache: 'no-store' }
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load partner activity logs');
+        setActivityLogs(data.logs || []);
+        if (data.pagination) setActivityPagination(data.pagination);
+        setActivityAvailableDays(data.availableDays || []);
+        setActivityActiveDate(data.activeDate ?? null);
+        if (data.categoryCounts) setActivityCategoryCounts(data.categoryCounts);
+      } catch (err) {
+        setActivityError(
+          err instanceof Error ? err.message : 'Failed to load partner activity logs'
+        );
+        setActivityLogs([]);
+      } finally {
+        setActivityLoading(false);
+      }
+    },
+    []
+  );
+
   const openPartnerLogs = async (restaurant: AdminRestaurant, actionFilter = '') => {
     setActivityTarget(restaurant);
     setActivityActionFilter(actionFilter);
-    setActivityLoading(true);
-    setActivityError(null);
-    try {
-      const qs = actionFilter ? `?action=${encodeURIComponent(actionFilter)}` : '';
-      const res = await fetch(
-        `/api/admin/restaurants/${encodeURIComponent(restaurant.id)}/activity${qs}`,
-        { cache: 'no-store' }
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load partner activity logs');
-      setActivityLogs(data.logs || []);
-    } catch (err) {
-      setActivityError(
-        err instanceof Error ? err.message : 'Failed to load partner activity logs'
-      );
-      setActivityLogs([]);
-    } finally {
-      setActivityLoading(false);
-    }
+    setActivityCategory('ALL');
+    setActivityPage(1);
+    setActivityRange('all');
+    setActivityDate('');
+    setActivityFrom('');
+    setActivityTo('');
+    setActivitySearch('');
+    await fetchPartnerLogs(restaurant.id, {
+      action: actionFilter,
+      category: 'ALL',
+      page: 1,
+      range: 'all',
+    });
   };
+
+  // Support direct deep-links from Admin Search Panel (?openLogs=<restaurantId>)
+  useEffect(() => {
+    if (typeof window === 'undefined' || restaurants.length === 0) return;
+    const openLogsId = new URLSearchParams(window.location.search).get('openLogs');
+    if (!openLogsId || activityTarget?.id === openLogsId) return;
+    const match = restaurants.find((r) => r.id === openLogsId);
+    if (match) {
+      const t = setTimeout(() => {
+        void openPartnerLogs(match);
+      }, 0);
+      return () => clearTimeout(t);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restaurants]);
+
+  useEffect(() => {
+    if (!activityTarget) return;
+    const timer = setTimeout(() => {
+      void fetchPartnerLogs(activityTarget.id, {
+        action: activityActionFilter,
+        category: activityCategory,
+        page: activityPage,
+        range: activityRange,
+        date: activityDate,
+        from: activityFrom,
+        to: activityTo,
+        q: activitySearch,
+      });
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [
+    activityTarget,
+    activityActionFilter,
+    activityCategory,
+    activityPage,
+    activityRange,
+    activityDate,
+    activityFrom,
+    activityTo,
+    activitySearch,
+    fetchPartnerLogs,
+  ]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -544,7 +675,7 @@ export default function AdminRestaurantsPage() {
           onClick={() => setActivityTarget(null)}
         >
           <div
-            className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-5 border-b border-gray-100 flex items-center justify-between gap-3">
@@ -577,37 +708,136 @@ export default function AdminRestaurantsPage() {
               </button>
             </div>
 
-            <div className="px-5 py-3 bg-gray-50 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-gray-600">
-                Forensic partner portal actions (orders, menu changes, store open/close, rescue,
-                offers, review replies) — hidden from partners.
-              </span>
-              <select
-                value={activityActionFilter}
-                onChange={(e) => void openPartnerLogs(activityTarget, e.target.value)}
-                aria-label="Filter partner log action"
-                className="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-medium"
-              >
-                <option value="">All Actions</option>
-                <option value="PARTNER_ORDER_STATUS_UPDATED">Order Status Updates</option>
-                <option value="PARTNER_ORDER_CANCELLED">Order Cancellations</option>
-                <option value="PARTNER_STORE_OPENED">Store Manual Opens</option>
-                <option value="PARTNER_STORE_CLOSED_EARLY">Store Early Closes</option>
-                <option value="PARTNER_OPENING_MODE_CHANGED">Opening Mode Changes</option>
-                <option value="PARTNER_MENU_ITEM_CREATED">Menu Items Created</option>
-                <option value="PARTNER_MENU_ITEM_UPDATED">Menu Stock / Updates</option>
-                <option value="PARTNER_MENU_ITEM_UPDATE_REQUESTED">Menu Edit Requests</option>
-                <option value="PARTNER_MENU_ITEM_DELETED">Menu Items Deleted</option>
-                <option value="PARTNER_RESCUE_MODE_TOGGLED">Rescue Mode Toggles</option>
-                <option value="PARTNER_RESCUE_ITEMS_UPDATED">Rescue Inventory Updates</option>
-                <option value="PARTNER_RESCUE_PIN_VERIFIED">Rescue PIN Verifications</option>
-                <option value="PARTNER_RESCUE_MANUAL_OVERRIDE">Rescue Manual Overrides</option>
-                <option value="PARTNER_OFFER_CREATED">Offers Created</option>
-                <option value="PARTNER_REVIEW_REPLIED">Review Replies</option>
-              </select>
-            </div>
+            <div className="p-5 overflow-y-auto flex-1 space-y-3">
+              {/* Day-by-Day & Date Range Filter Bar + Search */}
+              <LogHistoryFilterBar
+                range={activityRange}
+                selectedDate={activityDate}
+                dateFrom={activityFrom}
+                dateTo={activityTo}
+                searchQuery={activitySearch}
+                searchPlaceholder="Search action, menu item, order #, task, note..."
+                availableDays={activityAvailableDays}
+                accent="purple"
+                onSelectRange={(nextRange) => {
+                  setActivityRange(nextRange);
+                  setActivityDate('');
+                  if (nextRange !== 'custom') {
+                    setActivityFrom('');
+                    setActivityTo('');
+                  }
+                  setActivityPage(1);
+                }}
+                onSelectDate={(isoDay) => {
+                  setActivityDate(isoDay);
+                  setActivityRange('day');
+                  setActivityFrom('');
+                  setActivityTo('');
+                  setActivityPage(1);
+                }}
+                onDateFromChange={(val) => {
+                  setActivityFrom(val);
+                  setActivityRange('custom');
+                  setActivityDate('');
+                  setActivityPage(1);
+                }}
+                onDateToChange={(val) => {
+                  setActivityTo(val);
+                  setActivityRange('custom');
+                  setActivityDate('');
+                  setActivityPage(1);
+                }}
+                onSearchChange={(q) => {
+                  setActivitySearch(q);
+                  setActivityPage(1);
+                }}
+              />
 
-            <div className="p-5 overflow-y-auto flex-1 space-y-2.5">
+              {/* Category Pills + Specific Action Dropdown */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { id: 'ALL' as const, label: `All (${activityCategoryCounts.ALL})` },
+                    {
+                      id: 'PARTNER_PORTAL' as const,
+                      label: `Owner Activity (${activityCategoryCounts.PARTNER_PORTAL})`,
+                    },
+                    {
+                      id: 'MOD_REQUEST' as const,
+                      label: `Edit Requests (${activityCategoryCounts.MOD_REQUEST})`,
+                    },
+                    {
+                      id: 'ADMIN_AUDIT' as const,
+                      label: `Admin Audits (${activityCategoryCounts.ADMIN_AUDIT})`,
+                    },
+                  ].map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => {
+                        setActivityCategory(pill.id);
+                        setActivityPage(1);
+                      }}
+                      className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                        activityCategory === pill.id
+                          ? 'bg-purple-600 text-white'
+                          : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  value={activityActionFilter}
+                  onChange={(e) => {
+                    setActivityActionFilter(e.target.value);
+                    setActivityPage(1);
+                  }}
+                  aria-label="Filter partner log action"
+                  className="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-medium"
+                >
+                  <option value="">All Specific Actions</option>
+                  <option value="PARTNER_RESTAURANT_CREATED">Restaurant / Branch Created</option>
+                  <option value="PARTNER_SETTINGS_UPDATED">Settings Updated</option>
+                  <option value="PARTNER_SETTINGS_CHANGE_REQUESTED">Profile / Schedule Requests</option>
+                  <option value="PARTNER_OPENING_MODE_CHANGED">Opening Mode Changes</option>
+                  <option value="PARTNER_STORE_OPENED">Store Manual Opens</option>
+                  <option value="PARTNER_STORE_CLOSED_EARLY">Store Early Closes</option>
+                  <option value="PARTNER_ORDER_STATUS_UPDATED">Order Status Updates</option>
+                  <option value="PARTNER_ORDER_CANCELLED">Order Cancellations</option>
+                  <option value="PARTNER_MENU_ITEM_CREATED">Menu Items Created</option>
+                  <option value="PARTNER_MENU_ITEM_UPDATED">Menu Stock / Updates</option>
+                  <option value="PARTNER_MENU_ITEM_UPDATE_REQUESTED">Menu Edit Requests</option>
+                  <option value="PARTNER_MENU_ITEM_DELETED">Menu Items Deleted</option>
+                  <option value="PARTNER_RESCUE_MODE_TOGGLED">Rescue Mode Toggles</option>
+                  <option value="PARTNER_RESCUE_ITEMS_UPDATED">Rescue Inventory Updates</option>
+                  <option value="PARTNER_RESCUE_PIN_VERIFIED">Rescue PIN Verifications</option>
+                  <option value="PARTNER_RESCUE_MANUAL_OVERRIDE">Rescue Manual Overrides</option>
+                  <option value="PARTNER_OFFER_CREATED">Offers Created</option>
+                  <option value="PARTNER_OFFER_UPDATED">Offers Updated</option>
+                  <option value="PARTNER_OFFER_DELETED">Offers Deleted</option>
+                  <option value="PARTNER_REVIEW_REPLIED">Review Replies</option>
+                  <option value="PARTNER_TASK_CREATED">Kitchen Tasks Created</option>
+                  <option value="PARTNER_TASK_COMPLETED">Kitchen Tasks Completed</option>
+                  <option value="PARTNER_TASK_REOPENED">Kitchen Tasks Reopened</option>
+                  <option value="PARTNER_TASK_DELETED">Kitchen Tasks Deleted</option>
+                  <option value="PARTNER_SUPPORT_TICKET_OPENED">Support Tickets Opened</option>
+                  <option value="PARTNER_SUPPORT_MESSAGE_SENT">Support Replies Sent</option>
+                  <option value="PARTNER_MEDIA_UPLOADED">Photos / Banners Uploaded</option>
+                  <option value="PARTNER_PROFILE_UPDATED">Owner Profile Updated</option>
+                  <option value="PARTNER_PASSWORD_CHANGED">Owner Password Changed</option>
+                </select>
+              </div>
+
+              <LogPageBar
+                pagination={activityPagination}
+                activeDate={activityActiveDate}
+                accent="purple"
+                onPageChange={(nextPage) => setActivityPage(nextPage)}
+              />
+
               {activityLoading ? (
                 <div className="py-12 flex justify-center">
                   <Loader2 className="w-7 h-7 animate-spin text-purple-600" />
@@ -620,39 +850,86 @@ export default function AdminRestaurantsPage() {
               ) : activityLogs.length === 0 ? (
                 <div className="py-14 text-center text-gray-500">
                   <ScrollText className="w-10 h-10 mx-auto mb-2 text-gray-300" />
-                  <p className="font-medium text-sm">No partner portal activity recorded yet.</p>
+                  <p className="font-medium text-sm">
+                    No restaurant partner logs match the selected day or filter.
+                  </p>
                   <p className="text-xs text-gray-400 mt-1">
-                    Actions performed by this restaurant owner in their Partner Portal will appear
-                    here automatically.
+                    Every owner action (orders, menu, settings, schedule, tasks, offers, rescue,
+                    reviews, support, uploads, and profile edits) is recorded here automatically.
                   </p>
                 </div>
               ) : (
-                activityLogs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="p-3.5 rounded-xl border border-gray-200 bg-white space-y-1 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2 py-0.5 bg-purple-50 text-purple-800 border border-purple-200 rounded-md font-mono text-[10px] font-bold">
-                          {log.action.replace(/^PARTNER_/, '').replace(/_/g, ' ')}
+                <div className="space-y-2.5">
+                  {activityLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="p-3.5 rounded-xl border border-gray-200 bg-white space-y-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-bold border ${
+                              log.category === 'ADMIN_AUDIT'
+                                ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                : log.category === 'MOD_REQUEST'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-purple-50 text-purple-800 border-purple-200'
+                            }`}
+                          >
+                            {log.action.replace(/^PARTNER_/, '').replace(/_/g, ' ')}
+                          </span>
+                          <span className="font-semibold text-gray-800">
+                            {log.actor?.name || 'Partner'}
+                          </span>
+                          <span className="text-gray-400">({log.actor?.email})</span>
+                        </div>
+                        <span className="text-[11px] text-gray-400 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {new Date(log.createdAt).toLocaleString()}
                         </span>
-                        <span className="font-semibold text-gray-800">
-                          {log.actor?.name || 'Partner'}
-                        </span>
-                        <span className="text-gray-400">({log.actor?.email})</span>
                       </div>
-                      <span className="text-[11px] text-gray-400 inline-flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        {new Date(log.createdAt).toLocaleString()}
-                      </span>
+
+                      <p className="text-gray-700 leading-relaxed">{log.summary}</p>
+
+                      {log.changes && log.changes.length > 0 && (
+                        <div className="bg-gray-50 border border-gray-200 rounded-lg divide-y divide-gray-100 overflow-hidden">
+                          {log.changes.slice(0, 6).map((ch, idx) => (
+                            <div
+                              key={`${log.id}-ch-${idx}`}
+                              className="px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 text-[11px]"
+                            >
+                              <span className="font-semibold text-gray-700">{ch.label}:</span>
+                              <span className="px-1.5 py-0.5 bg-red-50 text-red-700 rounded line-through max-w-[200px] truncate">
+                                {typeof ch.from === 'object' && ch.from !== null
+                                  ? JSON.stringify(ch.from)
+                                  : String(ch.from ?? '—')}
+                              </span>
+                              <ArrowRight className="w-3 h-3 text-gray-400 shrink-0" />
+                              <span className="px-1.5 py-0.5 bg-emerald-50 text-emerald-700 rounded font-semibold max-w-[200px] truncate">
+                                {typeof ch.to === 'object' && ch.to !== null
+                                  ? JSON.stringify(ch.to)
+                                  : String(ch.to ?? '—')}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {log.ipAddress && (
+                        <p className="text-[10px] text-gray-400 font-mono">IP: {log.ipAddress}</p>
+                      )}
                     </div>
-                    <p className="text-gray-700 leading-relaxed">{log.summary}</p>
-                    {log.ipAddress && (
-                      <p className="text-[10px] text-gray-400 font-mono">IP: {log.ipAddress}</p>
-                    )}
-                  </div>
-                ))
+                  ))}
+                </div>
+              )}
+
+              {activityPagination.totalPages > 1 && (
+                <LogPageBar
+                  pagination={activityPagination}
+                  activeDate={activityActiveDate}
+                  accent="purple"
+                  onPageChange={(nextPage) => setActivityPage(nextPage)}
+                />
               )}
             </div>
           </div>

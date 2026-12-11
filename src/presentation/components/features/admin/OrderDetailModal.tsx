@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -17,6 +18,13 @@ import {
   RotateCcw,
   ShieldAlert,
   Wrench,
+  XCircle,
+  Copy,
+  Check,
+  ScrollText,
+  Clock,
+  Store,
+  Search,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/currency';
 
@@ -57,8 +65,72 @@ interface AdminOrderDetail {
     id: string;
     status: string;
     note?: string | null;
+    changedBy?: string | null;
     createdAt: string;
+    actor?: {
+      id: string;
+      name: string;
+      email: string;
+      role: string;
+      employeeNumber?: string | null;
+    } | null;
   }>;
+  cancellationReason?: string | null;
+  cancelledAt?: string | null;
+}
+
+interface CancellationSummary {
+  status: string;
+  channel: string;
+  reason: string | null;
+  cancelledAt: string | null;
+  paymentStatus: string;
+  paymentMethod: string | null;
+  refundedAmount: number;
+  total: number;
+  cancelledBy: {
+    id: string | null;
+    name: string;
+    email: string | null;
+    role: string;
+    employeeNumber: string | null;
+  } | null;
+}
+
+interface OrderActivityEntry {
+  id: string;
+  source: 'STATUS_HISTORY' | 'ADMIN_AUDIT' | 'PORTAL_LOG';
+  title: string;
+  description: string;
+  actorName: string | null;
+  actorRole: string | null;
+  actorEmail: string | null;
+  timestamp: string;
+}
+
+function getOrderStatusBadgeClass(status: string): string {
+  switch (status) {
+    case 'CANCELLED':
+      return 'bg-red-100 text-red-800 border border-red-200';
+    case 'REFUNDED':
+      return 'bg-purple-100 text-purple-800 border border-purple-200';
+    case 'DELIVERED':
+      return 'bg-emerald-100 text-emerald-800 border border-emerald-200';
+    case 'PENDING':
+      return 'bg-amber-100 text-amber-800 border border-amber-200';
+    default:
+      return 'bg-blue-100 text-blue-700 border border-blue-200';
+  }
+}
+
+function formatRoleLabel(role: string | null | undefined): string {
+  if (!role) return 'System';
+  const r = role.toUpperCase();
+  if (r === 'RESTAURANT_OWNER') return 'Restaurant Owner';
+  if (r === 'ADMIN') return 'Administrator';
+  if (r === 'COURIER') return 'Courier';
+  if (r === 'CUSTOMER') return 'Customer';
+  return role;
 }
 
 interface AvailableCourierOption {
@@ -79,10 +151,13 @@ interface OrderDetailModalProps {
 
 export function OrderDetailModal({ orderId, isOpen, onClose, onUpdated }: OrderDetailModalProps) {
   const [order, setOrder] = useState<AdminOrderDetail | null>(null);
+  const [cancellationSummary, setCancellationSummary] = useState<CancellationSummary | null>(null);
+  const [orderActivityTrail, setOrderActivityTrail] = useState<OrderActivityEntry[]>([]);
   const [availableCouriers, setAvailableCouriers] = useState<AvailableCourierOption[]>([]);
   const [isReadOnlyOversight, setIsReadOnlyOversight] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [copiedOrderNum, setCopiedOrderNum] = useState(false);
 
   // Operational City/Regional Admin intervention controls
   const [activeTool, setActiveTool] = useState<
@@ -105,6 +180,8 @@ export function OrderDetailModal({ orderId, isOpen, onClose, onUpdated }: OrderD
         throw new Error(data.error || 'Failed to load order');
       }
       setOrder(data.order);
+      setCancellationSummary(data.cancellationSummary || null);
+      setOrderActivityTrail(data.orderActivityTrail || []);
       setAvailableCouriers(data.availableCouriers || []);
       setIsReadOnlyOversight(Boolean(data.isReadOnlyOversight));
       setError(null);
@@ -127,6 +204,8 @@ export function OrderDetailModal({ orderId, isOpen, onClose, onUpdated }: OrderD
           throw new Error(data.error || 'Failed to load order');
         }
         setOrder(data.order);
+        setCancellationSummary(data.cancellationSummary || null);
+        setOrderActivityTrail(data.orderActivityTrail || []);
         setAvailableCouriers(data.availableCouriers || []);
         setIsReadOnlyOversight(Boolean(data.isReadOnlyOversight));
         setError(null);
@@ -199,14 +278,48 @@ export function OrderDetailModal({ orderId, isOpen, onClose, onUpdated }: OrderD
           className="relative w-full max-w-2xl bg-white rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
         >
           <div className="flex items-center justify-between p-5 border-b border-gray-100 bg-gray-50/70">
-            <div>
-              <h2 className="text-lg font-bold text-gray-900">
-                Order #{order?.orderNumber?.slice(0, 12) || orderId.slice(0, 10)}
-              </h2>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-bold text-gray-900 font-mono break-all">
+                  Order #{order?.orderNumber || orderId}
+                </h2>
+                {order?.orderNumber && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(order.orderNumber);
+                      setCopiedOrderNum(true);
+                      setTimeout(() => setCopiedOrderNum(false), 1800);
+                    }}
+                    title="Copy full order number"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-gray-200 text-[11px] font-semibold text-gray-600 hover:bg-gray-100"
+                  >
+                    {copiedOrderNum ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-600" /> Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" /> Copy #
+                      </>
+                    )}
+                  </button>
+                )}
+                {order?.orderNumber && (
+                  <Link
+                    href={`/admin/search?q=${encodeURIComponent(order.orderNumber)}`}
+                    onClick={onClose}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-50 border border-purple-200 text-[11px] font-semibold text-purple-700 hover:bg-purple-100"
+                  >
+                    <Search className="w-3 h-3" /> Full Search View
+                  </Link>
+                )}
+              </div>
               {order && (
                 <p className="text-xs text-gray-500 mt-0.5">
                   {new Date(order.createdAt).toLocaleString()} • {order.deliveryType} • Payment:{' '}
                   {order.paymentStatus}
+                  {order.paymentMethod ? ` (${order.paymentMethod.replace(/_/g, ' ')})` : ''}
                 </p>
               )}
             </div>
@@ -271,23 +384,127 @@ export function OrderDetailModal({ orderId, isOpen, onClose, onUpdated }: OrderD
                   </div>
                 )}
 
+                {/* Cancellation & Refund Forensics Banner — ALWAYS explains WHO cancelled, HOW, and WHY */}
+                {cancellationSummary && (
+                  <div className="p-4 rounded-2xl border border-red-200 bg-red-50/70 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-bold text-red-900">
+                        <XCircle className="w-4 h-4 text-red-600 shrink-0" />
+                        <span>
+                          Order {cancellationSummary.status === 'REFUNDED' ? 'Refunded' : 'Cancelled'} — Forensics Summary
+                        </span>
+                      </div>
+                      {cancellationSummary.cancelledAt && (
+                        <span className="text-[11px] text-red-700 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {new Date(cancellationSummary.cancelledAt).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      <div className="bg-white/90 border border-red-200/70 rounded-xl p-2.5">
+                        <p className="text-[10px] uppercase font-bold tracking-wide text-gray-500">
+                          Cancelled By
+                        </p>
+                        {cancellationSummary.cancelledBy ? (
+                          <div className="mt-0.5 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-gray-900">
+                                {cancellationSummary.cancelledBy.name}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
+                                {formatRoleLabel(cancellationSummary.cancelledBy.role)}
+                              </span>
+                              {cancellationSummary.cancelledBy.employeeNumber && (
+                                <span className="font-mono text-[10px] text-gray-500">
+                                  {cancellationSummary.cancelledBy.employeeNumber}
+                                </span>
+                              )}
+                            </div>
+                            {cancellationSummary.cancelledBy.email && (
+                              <p className="text-[11px] text-gray-500">
+                                {cancellationSummary.cancelledBy.email}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="font-semibold text-gray-800 mt-0.5">
+                            System / Automated Process
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="bg-white/90 border border-red-200/70 rounded-xl p-2.5">
+                        <p className="text-[10px] uppercase font-bold tracking-wide text-gray-500">
+                          How It Was Cancelled
+                        </p>
+                        <p className="font-bold text-gray-900 mt-0.5">
+                          {cancellationSummary.channel}
+                        </p>
+                        <p className="text-[11px] text-gray-500 mt-0.5">
+                          Payment: <strong>{cancellationSummary.paymentStatus}</strong>
+                          {cancellationSummary.refundedAmount > 0
+                            ? ` · Refunded ${formatMoney(cancellationSummary.refundedAmount, currency)}`
+                            : cancellationSummary.paymentStatus === 'COMPLETED'
+                              ? ' · No refund recorded yet'
+                              : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="bg-white/90 border border-red-200/70 rounded-xl p-2.5">
+                      <p className="text-[10px] uppercase font-bold tracking-wide text-gray-500">
+                        Cancellation Reason / Note
+                      </p>
+                      <p className="text-gray-900 font-medium mt-0.5">
+                        {cancellationSummary.reason || 'No cancellation reason was entered.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid sm:grid-cols-2 gap-3 text-sm">
                   <div className="bg-gray-50 p-3.5 rounded-xl border border-gray-100">
                     <p className="text-xs text-gray-500 mb-1">Status</p>
-                    <span className="font-semibold px-2.5 py-0.5 bg-blue-100 text-blue-700 rounded-full text-xs">
+                    <span
+                      className={`font-semibold px-2.5 py-0.5 rounded-full text-xs ${getOrderStatusBadgeClass(order.status)}`}
+                    >
                       {order.status.replace(/_/g, ' ')}
                     </span>
                   </div>
                   <div className="bg-gray-50 p-3.5 rounded-xl border border-gray-100">
-                    <p className="text-xs text-gray-500 mb-1">Restaurant</p>
+                    <p className="text-xs text-gray-500 mb-1 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1">
+                        <Store className="w-3.5 h-3.5" /> Restaurant
+                      </span>
+                      {order.restaurant?.id && (
+                        <Link
+                          href={`/admin/restaurants?openLogs=${encodeURIComponent(order.restaurant.id)}`}
+                          onClick={onClose}
+                          className="text-[11px] font-semibold text-purple-600 hover:underline"
+                        >
+                          Partner Logs →
+                        </Link>
+                      )}
+                    </p>
                     <p className="font-semibold text-gray-900">
                       {order.restaurant?.name || 'Unknown'} ({order.restaurant?.city || '-'})
                     </p>
                   </div>
                   {order.customer && (
                     <div className="bg-gray-50 p-3.5 rounded-xl border border-gray-100">
-                      <p className="text-xs text-gray-500 mb-1 flex items-center gap-1">
-                        <User className="w-3.5 h-3.5" /> Customer
+                      <p className="text-xs text-gray-500 mb-1 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1">
+                          <User className="w-3.5 h-3.5" /> Customer
+                        </span>
+                        <Link
+                          href={`/admin/search?q=${encodeURIComponent(order.customer.email)}`}
+                          onClick={onClose}
+                          className="text-[11px] font-semibold text-blue-600 hover:underline"
+                        >
+                          Inspect →
+                        </Link>
                       </p>
                       <p className="font-semibold text-gray-900">{order.customer.name}</p>
                       <p className="text-xs text-gray-500">
@@ -297,9 +514,24 @@ export function OrderDetailModal({ orderId, isOpen, onClose, onUpdated }: OrderD
                     </div>
                   )}
                   <div className="bg-gray-50 p-3.5 rounded-xl border border-gray-100">
-                    <p className="text-xs text-gray-500 mb-1 flex items-center gap-1">
-                      {order.courier ? <Bike className="w-3.5 h-3.5" /> : <MapPin className="w-3.5 h-3.5" />}
-                      {order.courier ? 'Assigned Courier' : 'Delivery Address'}
+                    <p className="text-xs text-gray-500 mb-1 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1">
+                        {order.courier ? (
+                          <Bike className="w-3.5 h-3.5" />
+                        ) : (
+                          <MapPin className="w-3.5 h-3.5" />
+                        )}
+                        {order.courier ? 'Assigned Courier' : 'Delivery Address'}
+                      </span>
+                      {order.courier?.id && (
+                        <Link
+                          href={`/admin/couriers?inspectCourier=${encodeURIComponent(order.courier.id)}&inspectTab=logs`}
+                          onClick={onClose}
+                          className="text-[11px] font-semibold text-purple-600 hover:underline"
+                        >
+                          Courier Logs →
+                        </Link>
+                      )}
                     </p>
                     <p className="font-semibold text-gray-900 text-xs">
                       {order.courier
@@ -641,27 +873,89 @@ export function OrderDetailModal({ orderId, isOpen, onClose, onUpdated }: OrderD
                   </div>
                 </div>
 
-                {order.statusHistory && order.statusHistory.length > 0 && (
-                  <div>
-                    <h3 className="text-sm font-bold text-gray-900 mb-2">Status Timeline</h3>
+                {/* Full Audit, Status & Portal Activity Trail (Always Shows WHO Did What) */}
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900 mb-2 flex items-center gap-2">
+                    <ScrollText className="w-4 h-4 text-purple-600" />
+                    Order Activity &amp; Audit Timeline (
+                    {orderActivityTrail.length > 0
+                      ? orderActivityTrail.length
+                      : order.statusHistory?.length || 0}
+                    )
+                  </h3>
+                  {orderActivityTrail.length > 0 ? (
+                    <div className="space-y-2 text-xs">
+                      {orderActivityTrail.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="p-3 bg-gray-50 border border-gray-200 rounded-xl space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  entry.source === 'ADMIN_AUDIT'
+                                    ? 'bg-purple-100 text-purple-800'
+                                    : entry.source === 'PORTAL_LOG'
+                                      ? 'bg-sky-100 text-sky-800'
+                                      : 'bg-blue-100 text-blue-800'
+                                }`}
+                              >
+                                {entry.source === 'ADMIN_AUDIT'
+                                  ? 'ADMIN AUDIT'
+                                  : entry.source === 'PORTAL_LOG'
+                                    ? 'PORTAL LOG'
+                                    : 'STATUS'}
+                              </span>
+                              <span className="font-bold text-gray-900">{entry.title}</span>
+                            </div>
+                            <span className="text-[11px] text-gray-400">
+                              {new Date(entry.timestamp).toLocaleString()}
+                            </span>
+                          </div>
+                          <p className="text-gray-700">{entry.description}</p>
+                          <p className="text-[11px] text-gray-500">
+                            Actor:{' '}
+                            <strong className="text-gray-800">
+                              {entry.actorName || 'System'}
+                            </strong>{' '}
+                            ({formatRoleLabel(entry.actorRole)})
+                            {entry.actorEmail ? ` · ${entry.actorEmail}` : ''}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : order.statusHistory && order.statusHistory.length > 0 ? (
                     <div className="space-y-1.5 text-xs">
                       {order.statusHistory.map((h) => (
                         <div
                           key={h.id}
-                          className="flex items-center justify-between p-2 bg-gray-50 rounded-lg"
+                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-gray-50 rounded-lg"
                         >
-                          <span className="font-semibold text-gray-800">
-                            {h.status.replace(/_/g, ' ')}
-                            {h.note ? ` — ${h.note}` : ''}
-                          </span>
+                          <div>
+                            <span className="font-semibold text-gray-800">
+                              {h.status.replace(/_/g, ' ')}
+                              {h.note ? ` — ${h.note}` : ''}
+                            </span>
+                            {h.actor && (
+                              <p className="text-[11px] text-gray-500 mt-0.5">
+                                By <strong>{h.actor.name}</strong> ({formatRoleLabel(h.actor.role)})
+                              </p>
+                            )}
+                          </div>
                           <span className="text-gray-400">
                             {new Date(h.createdAt).toLocaleString()}
                           </span>
                         </div>
                       ))}
                     </div>
-                  </div>
-                )}
+                  ) : (
+                    <p className="text-xs text-gray-500 p-3 bg-gray-50 rounded-xl border border-gray-200">
+                      Order placed on {new Date(order.createdAt).toLocaleString()} — no additional
+                      status transitions recorded yet.
+                    </p>
+                  )}
+                </div>
               </div>
             ) : null}
           </div>

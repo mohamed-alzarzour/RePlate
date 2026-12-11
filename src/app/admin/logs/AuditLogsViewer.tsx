@@ -12,8 +12,6 @@ import {
   DollarSign,
   Store,
   Settings,
-  ChevronLeft,
-  ChevronRight,
   ChevronDown,
   ChevronUp,
   Loader2,
@@ -33,6 +31,15 @@ import {
 } from 'lucide-react';
 import { formatAuditLogEntry } from '@/lib/audit-log-formatter';
 import { resolveAdminTier } from '@/lib/admin-hierarchy';
+import {
+  LogHistoryFilterBar,
+  LogPageBar,
+} from '@/presentation/components/features/admin/LogPaginationControls';
+import type {
+  LogDayBucket,
+  LogPaginationMeta,
+  LogRangePreset,
+} from '@/lib/log-pagination';
 
 type AdminTier = 'GLOBAL' | 'REGION' | 'CITY';
 
@@ -239,16 +246,30 @@ export function AuditLogsViewer() {
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
+  const [pagination, setPagination] = useState<LogPaginationMeta>({
+    page: 1,
+    limit: 20,
+    total: 0,
+    totalPages: 1,
+    hasPrev: false,
+    hasNext: false,
+    startItem: 0,
+    endItem: 0,
+  });
+  const [availableDays, setAvailableDays] = useState<LogDayBucket[]>([]);
+  const [activeDate, setActiveDate] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [actionFilter, setActionFilter] = useState('');
   const [targetTypeFilter, setTargetTypeFilter] = useState('');
   const [selectedAdminId, setSelectedAdminId] = useState(initialAdminId);
+  const [range, setRange] = useState<LogRangePreset>('all');
+  const [selectedDate, setSelectedDate] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [expandedJsonIds, setExpandedJsonIds] = useState<Record<string, boolean>>({});
+
+  const total = pagination.total;
 
   useEffect(() => {
     let cancelled = false;
@@ -256,12 +277,17 @@ export function AuditLogsViewer() {
       try {
         const params = new URLSearchParams({
           page: String(page),
-          limit: '30',
+          limit: '20',
         });
         if (actionFilter) params.set('action', actionFilter);
         if (targetTypeFilter) params.set('targetType', targetTypeFilter);
         if (selectedAdminId) params.set('adminId', selectedAdminId);
         if (searchQuery.trim()) params.set('q', searchQuery.trim());
+        if (selectedDate) {
+          params.set('date', selectedDate);
+        } else if (range && range !== 'all') {
+          params.set('range', range);
+        }
         if (fromDate) params.set('from', fromDate);
         if (toDate) params.set('to', toDate);
 
@@ -277,8 +303,11 @@ export function AuditLogsViewer() {
         setLogs(data.logs || []);
         setScope(data.scope || null);
         setVisibleAdmins(data.visibleAdmins || []);
-        setTotalPages(data.pagination?.totalPages || 1);
-        setTotal(data.pagination?.total || 0);
+        if (data.pagination) {
+          setPagination(data.pagination);
+        }
+        setAvailableDays(data.availableDays || []);
+        setActiveDate(data.activeDate ?? null);
       } catch (err) {
         if (!cancelled) {
           setErrorMessage(err instanceof Error ? err.message : 'Failed to load audit logs');
@@ -292,7 +321,17 @@ export function AuditLogsViewer() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [page, actionFilter, targetTypeFilter, selectedAdminId, searchQuery, fromDate, toDate]);
+  }, [
+    page,
+    actionFilter,
+    targetTypeFilter,
+    selectedAdminId,
+    searchQuery,
+    range,
+    selectedDate,
+    fromDate,
+    toDate,
+  ]);
 
   const toggleRawJson = (id: string) => {
     setExpandedJsonIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -453,83 +492,114 @@ export function AuditLogsViewer() {
         </div>
       )}
 
-      {/* Filters */}
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
+      {/* Filters: Search + Action + Entity + Unified Day-by-Day & Date Range History */}
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setLoading(true);
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search action, admin name, email, entity ID..."
+              className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-purple-500 outline-none"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by action"
+            value={actionFilter}
             onChange={(e) => {
               setLoading(true);
-              setSearchQuery(e.target.value);
+              setActionFilter(e.target.value);
               setPage(1);
             }}
-            placeholder="Search action, admin name, email, entity ID..."
-            className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-purple-500 outline-none"
-          />
+            className="px-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
+          >
+            <option value="">All Actions</option>
+            {AUDIT_ACTION_OPTIONS.map((a) => (
+              <option key={a} value={a}>
+                {a.replace(/_/g, ' ')}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by target entity"
+            value={targetTypeFilter}
+            onChange={(e) => {
+              setLoading(true);
+              setTargetTypeFilter(e.target.value);
+              setPage(1);
+            }}
+            className="px-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
+          >
+            <option value="">All Entities</option>
+            {TARGET_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t.replace(/_/g, ' ')}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <select
-          aria-label="Filter by action"
-          value={actionFilter}
-          onChange={(e) => {
+        <LogHistoryFilterBar
+          range={range}
+          selectedDate={selectedDate}
+          dateFrom={fromDate}
+          dateTo={toDate}
+          showSearch={false}
+          availableDays={availableDays}
+          accent="purple"
+          onSelectRange={(nextRange) => {
             setLoading(true);
-            setActionFilter(e.target.value);
+            setRange(nextRange);
+            setSelectedDate('');
+            if (nextRange !== 'custom') {
+              setFromDate('');
+              setToDate('');
+            }
             setPage(1);
           }}
-          className="px-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
-        >
-          <option value="">All Actions</option>
-          {AUDIT_ACTION_OPTIONS.map((a) => (
-            <option key={a} value={a}>
-              {a.replace(/_/g, ' ')}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label="Filter by target entity"
-          value={targetTypeFilter}
-          onChange={(e) => {
+          onSelectDate={(isoDay) => {
             setLoading(true);
-            setTargetTypeFilter(e.target.value);
+            setSelectedDate(isoDay);
+            setRange('day');
+            setFromDate('');
+            setToDate('');
             setPage(1);
           }}
-          className="px-3 py-2 border border-gray-200 rounded-xl text-xs bg-white"
-        >
-          <option value="">All Entities</option>
-          {TARGET_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t.replace(/_/g, ' ')}
-            </option>
-          ))}
-        </select>
-
-        <input
-          type="date"
-          aria-label="From date"
-          value={fromDate}
-          onChange={(e) => {
+          onDateFromChange={(val) => {
             setLoading(true);
-            setFromDate(e.target.value);
+            setFromDate(val);
+            setRange('custom');
+            setSelectedDate('');
             setPage(1);
           }}
-          className="px-3 py-2 border border-gray-200 rounded-xl text-xs"
-        />
-
-        <input
-          type="date"
-          aria-label="To date"
-          value={toDate}
-          onChange={(e) => {
+          onDateToChange={(val) => {
             setLoading(true);
-            setToDate(e.target.value);
+            setToDate(val);
+            setRange('custom');
+            setSelectedDate('');
             setPage(1);
           }}
-          className="px-3 py-2 border border-gray-200 rounded-xl text-xs"
         />
       </div>
+
+      {/* Top Pagination Bar (20 per page) */}
+      <LogPageBar
+        pagination={pagination}
+        activeDate={activeDate}
+        accent="purple"
+        onPageChange={(nextPage) => {
+          setLoading(true);
+          setPage(nextPage);
+        }}
+      />
 
       {/* Rich Logs Feed */}
       <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
@@ -700,33 +770,17 @@ export function AuditLogsViewer() {
           </div>
         )}
 
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between p-4 bg-gray-50 border-t border-gray-100 text-xs">
-            <button
-              type="button"
-              onClick={() => {
+        {pagination.totalPages > 1 && (
+          <div className="p-3 border-t border-gray-100">
+            <LogPageBar
+              pagination={pagination}
+              activeDate={activeDate}
+              accent="purple"
+              onPageChange={(nextPage) => {
                 setLoading(true);
-                setPage((p) => Math.max(1, p - 1));
+                setPage(nextPage);
               }}
-              disabled={page === 1}
-              className="flex items-center gap-1 px-3 py-1.5 bg-white border rounded-lg disabled:opacity-40"
-            >
-              <ChevronLeft className="w-4 h-4" /> Previous
-            </button>
-            <span className="text-gray-600">
-              Page {page} of {totalPages}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setLoading(true);
-                setPage((p) => Math.min(totalPages, p + 1));
-              }}
-              disabled={page === totalPages}
-              className="flex items-center gap-1 px-3 py-1.5 bg-white border rounded-lg disabled:opacity-40"
-            >
-              Next <ChevronRight className="w-4 h-4" />
-            </button>
+            />
           </div>
         )}
       </div>

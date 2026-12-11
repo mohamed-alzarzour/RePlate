@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { canAccessRegion } from '@/lib/admin-jurisdiction';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const updateTaskSchema = z.object({
   isCompleted: z.boolean(),
@@ -65,6 +67,30 @@ export async function PUT(
       data: { isCompleted: parsed.data.isCompleted },
     });
 
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: parsed.data.isCompleted ? 'PARTNER_TASK_COMPLETED' : 'PARTNER_TASK_REOPENED',
+        summary: `${parsed.data.isCompleted ? 'Completed' : 'Reopened'} kitchen task "${task.content}"`,
+        restaurantId: task.restaurantId,
+        city: access.task.restaurant.city,
+        metadata: {
+          taskId: task.id,
+          content: task.content,
+          changes: [
+            {
+              field: 'isCompleted',
+              label: 'Task Status',
+              from: access.task.isCompleted ? 'Completed' : 'Open',
+              to: parsed.data.isCompleted ? 'Completed' : 'Open',
+            },
+          ],
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
+
     return NextResponse.json({ task });
   } catch (error) {
     console.error('[Tasks PUT] Error:', error instanceof Error ? error.message : 'Unknown');
@@ -73,7 +99,7 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ taskId: string }> }
 ) {
   try {
@@ -91,6 +117,19 @@ export async function DELETE(
     await prisma.restaurantTask.delete({
       where: { id: taskId },
     });
+
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_TASK_DELETED',
+        summary: `Deleted kitchen task "${access.task.content}"`,
+        restaurantId: access.task.restaurantId,
+        city: access.task.restaurant.city,
+        metadata: { taskId, content: access.task.content },
+        ipAddress: getClientIP(request),
+      });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

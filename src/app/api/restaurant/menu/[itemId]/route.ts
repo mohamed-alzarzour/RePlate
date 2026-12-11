@@ -216,17 +216,46 @@ export async function PUT(
       }
 
       if (session.user.role === 'RESTAURANT_OWNER') {
+        const menuChanges: Array<{ field: string; label: string; from: unknown; to: unknown }> = [];
+        if (input.name !== undefined && input.name !== menuItem.name) {
+          menuChanges.push({ field: 'name', label: 'Item Name', from: menuItem.name, to: input.name });
+        }
+        if (input.price !== undefined && input.price !== menuItem.price) {
+          menuChanges.push({ field: 'price', label: 'Price', from: menuItem.price, to: input.price });
+        }
+        if (input.category !== undefined && input.category !== menuItem.category) {
+          menuChanges.push({ field: 'category', label: 'Category', from: menuItem.category, to: input.category });
+        }
+        if (input.description !== undefined && input.description !== menuItem.description) {
+          menuChanges.push({ field: 'description', label: 'Description', from: menuItem.description, to: input.description });
+        }
+        if (input.prepTime !== undefined && input.prepTime !== menuItem.prepTime) {
+          menuChanges.push({ field: 'prepTime', label: 'Prep Time (min)', from: menuItem.prepTime, to: input.prepTime });
+        }
+        if (input.calories !== undefined && input.calories !== menuItem.calories) {
+          menuChanges.push({ field: 'calories', label: 'Calories', from: menuItem.calories, to: input.calories });
+        }
+        if (input.imageUrl !== undefined && input.imageUrl !== menuItem.imageUrl) {
+          menuChanges.push({ field: 'imageUrl', label: 'Photo', from: menuItem.imageUrl ? 'Previous photo' : 'None', to: input.imageUrl ? 'Updated photo' : 'Removed' });
+        }
+
+        const diffText =
+          menuChanges.length > 0
+            ? menuChanges.map((c) => `${c.label}: ${String(c.from ?? '—')} → ${String(c.to ?? '—')}`).join('; ')
+            : Object.keys(proposedData).join(', ');
+
         await recordPortalActivity({
           actorId: session.user.id,
           actorRole: 'RESTAURANT_OWNER',
           action: 'PARTNER_MENU_ITEM_UPDATE_REQUESTED',
-          summary: `Submitted menu edit request for "${menuItem.name}" (fields: ${Object.keys(proposedData).join(', ')})`,
+          summary: `Submitted menu edit request for "${menuItem.name}" (${diffText})`,
           restaurantId: menuItem.restaurantId,
           city: menuItem.restaurant.city,
           metadata: {
             menuItemId: itemId,
             modificationId: modRequest.id,
             fields: Object.keys(proposedData),
+            changes: menuChanges,
           },
           ipAddress: getClientIP(request),
         });
@@ -352,6 +381,32 @@ export async function PUT(
     }
 
     if (session.user.role === 'RESTAURANT_OWNER') {
+      const directMenuChanges: Array<{ field: string; label: string; from: unknown; to: unknown }> = [];
+      if (input.isAvailable !== undefined && input.isAvailable !== menuItem.isAvailable) {
+        directMenuChanges.push({
+          field: 'isAvailable',
+          label: 'Stock Availability',
+          from: menuItem.isAvailable ? 'In Stock' : 'Sold Out',
+          to: input.isAvailable ? 'In Stock' : 'Sold Out',
+        });
+      }
+      if (input.price !== undefined && input.price !== menuItem.price) {
+        directMenuChanges.push({ field: 'price', label: 'Price', from: menuItem.price, to: input.price });
+      }
+      if (input.name !== undefined && input.name !== menuItem.name) {
+        directMenuChanges.push({ field: 'name', label: 'Item Name', from: menuItem.name, to: input.name });
+      }
+      if (input.category !== undefined && input.category !== menuItem.category) {
+        directMenuChanges.push({ field: 'category', label: 'Category', from: menuItem.category, to: input.category });
+      }
+      if (input.maxDailyQuantity !== undefined && input.maxDailyQuantity !== menuItem.maxDailyQuantity) {
+        directMenuChanges.push({ field: 'maxDailyQuantity', label: 'Max Daily Qty', from: menuItem.maxDailyQuantity, to: input.maxDailyQuantity });
+      }
+      const diffSuffix =
+        directMenuChanges.length > 0
+          ? ` (${directMenuChanges.map((c) => `${c.label}: ${String(c.from ?? '—')} → ${String(c.to ?? '—')}`).join('; ')})`
+          : '';
+
       await recordPortalActivity({
         actorId: session.user.id,
         actorRole: 'RESTAURANT_OWNER',
@@ -359,13 +414,14 @@ export async function PUT(
         summary:
           input.isAvailable !== undefined && !hasApprovalGatedEdits
             ? `Marked "${updatedItem.name}" ${input.isAvailable ? 'available (in stock)' : 'unavailable (sold out)'}`
-            : `Updated menu item "${updatedItem.name}"`,
+            : `Updated menu item "${updatedItem.name}"${diffSuffix}`,
         restaurantId: menuItem.restaurantId,
         city: menuItem.restaurant.city,
         metadata: {
           menuItemId: itemId,
           isAvailable: updatedItem.isAvailable,
           resubmittedModId,
+          changes: directMenuChanges,
         },
         ipAddress: getClientIP(request),
       });

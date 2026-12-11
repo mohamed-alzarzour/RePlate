@@ -214,6 +214,26 @@ export async function POST(request: NextRequest) {
           metadata: { ticketId: ticket.id, issueType },
           ipAddress: getClientIP(request),
         });
+      } else if (session.user.role === 'RESTAURANT_OWNER') {
+        let targetRestaurantId = routing.restaurantId ?? null;
+        if (!targetRestaurantId && typeof prisma.restaurant?.findFirst === 'function') {
+          const owned = await prisma.restaurant.findFirst({
+            where: { ownerId: session.user.id },
+            select: { id: true },
+          });
+          targetRestaurantId = owned?.id ?? null;
+        }
+        await recordPortalActivity({
+          actorId: session.user.id,
+          actorRole: 'RESTAURANT_OWNER',
+          action: 'PARTNER_SUPPORT_TICKET_OPENED',
+          summary: `Opened support ticket "${ticketSubject}": ${initialMessage.slice(0, 140)}`,
+          city: routing.region,
+          orderId: routing.orderId ?? null,
+          restaurantId: targetRestaurantId,
+          metadata: { ticketId: ticket.id, issueType },
+          ipAddress: getClientIP(request),
+        });
       }
     }
 

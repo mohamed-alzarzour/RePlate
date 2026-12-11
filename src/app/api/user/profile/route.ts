@@ -7,6 +7,8 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { generateSecureToken, hashToken, normalizeEmail } from '@/lib/security';
 import { sendWelcomeEmail } from '@/lib/email';
 import { computeRescueImpact } from '@/lib/rescue-utils';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 function calculateAge(birthDate: Date | null | string): number | null {
   if (!birthDate) return null;
@@ -181,7 +183,7 @@ export async function PATCH(req: NextRequest) {
 
     const currentUser = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { email: true, name: true },
+      select: { email: true, name: true, phone: true, avatar: true, role: true },
     });
     if (!currentUser) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
@@ -249,6 +251,76 @@ export async function PATCH(req: NextRequest) {
           err instanceof Error ? err.message : 'Unknown'
         );
       });
+    }
+
+    // Record partner/courier account profile updates in admin-only forensic trail
+    if (updatedUser.role === 'RESTAURANT_OWNER' || updatedUser.role === 'COURIER') {
+      const profileChanges: Array<{ field: string; label: string; from: unknown; to: unknown }> = [];
+      if (currentUser.name !== name) {
+        profileChanges.push({ field: 'name', label: 'Name', from: currentUser.name, to: name });
+      }
+      if ((currentUser.phone || null) !== (phone || null)) {
+        profileChanges.push({ field: 'phone', label: 'Phone', from: currentUser.phone || '—', to: phone || '—' });
+      }
+      if (emailChanged) {
+        profileChanges.push({ field: 'email', label: 'Pending Email', from: currentUser.email, to: email });
+      }
+      if (avatarUrl !== undefined && avatarUrl !== currentUser.avatar) {
+        profileChanges.push({
+          field: 'avatar',
+          label: 'Profile Photo',
+          from: currentUser.avatar ? 'Previous photo' : 'None',
+          to: avatarUrl ? 'Updated photo' : 'Removed',
+        });
+      }
+      if (profileChanges.length > 0 || notificationPreferences !== undefined) {
+        const diffText =
+          profileChanges.length > 0
+            ? profileChanges.map((c) => `${c.label}: ${String(c.from)} → ${String(c.to)}`).join('; ')
+            : 'notification preferences';
+        if (updatedUser.role === 'RESTAURANT_OWNER') {
+          const ownedRestaurants =
+            typeof prisma.restaurant?.findMany === 'function'
+              ? await prisma.restaurant.findMany({
+                  where: { ownerId: session.user.id },
+                  select: { id: true, city: true },
+                  take: 10,
+                })
+              : [];
+          const list = Array.isArray(ownedRestaurants) && ownedRestaurants.length > 0
+            ? ownedRestaurants
+            : [{ id: null as string | null, city: null as string | null }];
+          for (const rest of list) {
+            await recordPortalActivity({
+              actorId: session.user.id,
+              actorRole: 'RESTAURANT_OWNER',
+              action: 'PARTNER_PROFILE_UPDATED',
+              summary: `Updated owner account profile (${diffText})`,
+              restaurantId: rest.id,
+              city: rest.city,
+              metadata: { changes: profileChanges },
+              ipAddress: getClientIP(req),
+            });
+          }
+        } else {
+          const cProf =
+            typeof prisma.courierProfile?.findUnique === 'function'
+              ? await prisma.courierProfile.findUnique({
+                  where: { userId: session.user.id },
+                  select: { city: true },
+                })
+              : null;
+          await recordPortalActivity({
+            actorId: session.user.id,
+            actorRole: 'COURIER',
+            action: 'COURIER_PROFILE_UPDATED',
+            summary: `Updated courier account profile (${diffText})`,
+            city: cProf?.city ?? null,
+            metadata: { changes: profileChanges },
+            ipAddress: getClientIP(req),
+          });
+        }
+      }
     }
 
     return NextResponse.json({

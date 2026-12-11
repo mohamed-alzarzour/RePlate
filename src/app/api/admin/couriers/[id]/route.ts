@@ -9,6 +9,11 @@ import {
 } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
+import {
+  DEFAULT_LOG_PAGE_SIZE,
+  paginateTimelineEntries,
+  parseLogQueryParams,
+} from '@/lib/log-pagination';
 
 const moderateCourierSchema = z.object({
   action: z.enum(['SUSPEND', 'REINSTATE']),
@@ -32,7 +37,7 @@ interface CourierActivityLogEntry {
 }
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -206,7 +211,7 @@ export async function GET(
               reviewedByAdmin: { select: { name: true, employeeNumber: true } },
             },
             orderBy: { createdAt: 'desc' },
-            take: 50,
+            take: 150,
           })
         : [];
     const courierRequests = Array.isArray(rawCourierRequests) ? rawCourierRequests : [];
@@ -255,7 +260,7 @@ export async function GET(
         admin: { select: { name: true, email: true } },
       },
       orderBy: { createdAt: 'desc' },
-      take: 60,
+      take: 150,
     });
 
     let deliveredCount = 0;
@@ -418,7 +423,7 @@ export async function GET(
       const rawPortalLogs = await portalLogModel.findMany({
         where: { actorId: courierId, actorRole: 'COURIER' },
         orderBy: { createdAt: 'desc' },
-        take: 100,
+        take: 500,
       });
       const portalLogs = Array.isArray(rawPortalLogs) ? rawPortalLogs : [];
       for (const pLog of portalLogs) {
@@ -436,6 +441,39 @@ export async function GET(
     activityLogs.sort(
       (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
     );
+
+    // Unified 20-per-page & Day-by-Day log pagination + category/keyword filtering
+    const logQuery = parseLogQueryParams(request.nextUrl.searchParams, {
+      prefix: 'log',
+      defaultLimit: DEFAULT_LOG_PAGE_SIZE,
+    });
+    const logCategory = (request.nextUrl.searchParams.get('logCategory') || 'ALL').trim().toUpperCase();
+
+    const logCategoryCounts = {
+      ALL: activityLogs.length,
+      COURIER_PORTAL: activityLogs.filter(
+        (l) => l.category === 'COURIER_PORTAL' || l.category === 'GPS_HEARTBEAT'
+      ).length,
+      COURIER_REQUEST: activityLogs.filter((l) => l.category === 'COURIER_REQUEST').length,
+      DELIVERY_EVENT: activityLogs.filter((l) => l.category === 'DELIVERY_EVENT').length,
+      ACCOUNT_AUDIT: activityLogs.filter((l) => l.category === 'ACCOUNT_AUDIT').length,
+    };
+
+    const categoryFilteredLogs =
+      logCategory === 'ALL'
+        ? activityLogs
+        : logCategory === 'COURIER_PORTAL'
+          ? activityLogs.filter(
+              (l) => l.category === 'COURIER_PORTAL' || l.category === 'GPS_HEARTBEAT'
+            )
+          : activityLogs.filter((l) => l.category === logCategory);
+
+    const paginatedLogs = paginateTimelineEntries(categoryFilteredLogs, {
+      getTimestamp: (entry) => entry.timestamp,
+      getSearchText: (entry) =>
+        `${entry.title} ${entry.description} ${entry.orderNumber || ''} ${entry.city || ''} ${entry.status || ''}`,
+      query: logQuery,
+    });
 
     const terminalTotal = deliveredCount + notDeliveredCount;
     const successRatePercent =
@@ -481,7 +519,12 @@ export async function GET(
         totalTipsEarned: Math.round(totalTipsEarned * 100) / 100,
       },
       deliveries,
-      activityLogs,
+      activityLogs: paginatedLogs.items,
+      activityPagination: paginatedLogs.pagination,
+      availableLogDays: paginatedLogs.availableDays,
+      logCategoryCounts,
+      activeLogDate: paginatedLogs.window.activeDate,
+      activeLogRange: paginatedLogs.window.activeRange,
     });
   } catch (error) {
     console.error('[AdminCourierDetail GET] Error:', error instanceof Error ? error.message : 'Unknown');

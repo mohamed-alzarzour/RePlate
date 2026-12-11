@@ -1,7 +1,8 @@
 'use client';
 
+import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   Shield,
   LayoutDashboard,
@@ -18,6 +19,7 @@ import {
   Store,
   ShoppingBag,
   Settings,
+  Search,
 } from 'lucide-react';
 import { resolveAdminTier } from '@/lib/admin-hierarchy';
 
@@ -43,6 +45,10 @@ export function AdminNavShell({
   children,
 }: AdminNavShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
+  const [quickSearch, setQuickSearch] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const effectiveTier = resolveAdminTier({
     adminTier,
     adminJurisdiction,
@@ -50,6 +56,34 @@ export function AdminNavShell({
   });
   const isGlobal = effectiveTier === 'GLOBAL';
   const isRegion = effectiveTier === 'REGION';
+
+  // Ctrl+K / Cmd+K focuses the Admin Top Bar Search immediately
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const searchPlaceholder = isGlobal
+    ? 'Search anywhere: order #, customer, restaurant, courier, admin...'
+    : isRegion
+      ? `Search ${adminScopeRegion || 'region'}: order #, customer, restaurant, courier...`
+      : `Search ${adminJurisdiction.slice(0, 2).join(', ') || 'city'}: order #, customer, courier...`;
+
+  const handleQuickSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = quickSearch.trim();
+    if (q.length >= 2) {
+      router.push(`/admin/search?q=${encodeURIComponent(q)}`);
+    } else {
+      router.push('/admin/search');
+    }
+  };
 
   const navItems = isGlobal
     ? [
@@ -116,8 +150,37 @@ export function AdminNavShell({
               </div>
             </div>
 
-            {/* 3-Tier Pyramid Scope Badge */}
-            <div className="flex flex-wrap items-center gap-1.5">
+            {/* Admin Top Bar Unified Scoped Search + 3-Tier Pyramid Scope Badge */}
+            <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[260px]">
+              <form
+                onSubmit={handleQuickSearchSubmit}
+                className="relative flex items-center w-full sm:w-72 md:w-80"
+              >
+                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={quickSearch}
+                  onChange={(e) => setQuickSearch(e.target.value)}
+                  placeholder={searchPlaceholder}
+                  aria-label="Admin global search"
+                  className="w-full pl-8 pr-16 py-1.5 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-900 placeholder:text-gray-400 focus:bg-white focus:ring-2 focus:ring-purple-500 outline-none"
+                />
+                <button
+                  type="submit"
+                  className={`absolute right-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-white transition-colors ${
+                    isGlobal
+                      ? 'bg-purple-600 hover:bg-purple-700'
+                      : isRegion
+                        ? 'bg-indigo-600 hover:bg-indigo-700'
+                        : 'bg-red-600 hover:bg-red-700'
+                  }`}
+                >
+                  Search
+                </button>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1.5">
               {isGlobal ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-full text-xs font-semibold">
                   <Globe className="w-3.5 h-3.5" />
@@ -168,6 +231,7 @@ export function AdminNavShell({
                   ))}
                 </>
               )}
+              </div>
             </div>
           </div>
 

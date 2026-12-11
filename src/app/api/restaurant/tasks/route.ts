@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const createTaskSchema = z.object({
   restaurantId: z.string().optional(),
@@ -70,7 +72,7 @@ export async function POST(request: NextRequest) {
         ...(session.user.role === 'ADMIN' ? {} : { ownerId: session.user.id }),
         ...(validated.data.restaurantId ? { id: validated.data.restaurantId } : {}),
       },
-      select: { id: true },
+      select: { id: true, city: true, name: true },
     });
 
     if (!restaurant) {
@@ -85,6 +87,24 @@ export async function POST(request: NextRequest) {
         dueDate: validated.data.dueDate ? new Date(validated.data.dueDate) : null,
       },
     });
+
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_TASK_CREATED',
+        summary: `Created kitchen task "${task.content}" (Priority: ${task.priority}${task.dueDate ? `, due ${task.dueDate.toISOString().slice(0, 10)}` : ''})`,
+        restaurantId: restaurant.id,
+        city: restaurant.city,
+        metadata: {
+          taskId: task.id,
+          content: task.content,
+          priority: task.priority,
+          dueDate: task.dueDate ? task.dueDate.toISOString() : null,
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
 
     return NextResponse.json({ task }, { status: 201 });
   } catch (error) {

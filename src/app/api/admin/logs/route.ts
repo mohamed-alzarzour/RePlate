@@ -10,6 +10,13 @@ import {
   resolveAdminTier,
   type AdminHierarchyNode,
 } from '@/lib/admin-hierarchy';
+import {
+  DEFAULT_LOG_PAGE_SIZE,
+  buildDayBuckets,
+  buildPaginationMeta,
+  parseLogQueryParams,
+  resolveLogDateWindow,
+} from '@/lib/log-pagination';
 
 export async function GET(request: NextRequest) {
   try {
@@ -20,17 +27,16 @@ export async function GET(request: NextRequest) {
     const { ctx } = authRes;
 
     const { searchParams } = new URL(request.url);
-    const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
-    const rawLimit = Number.parseInt(searchParams.get('limit') || '50', 10);
-    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
-    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : 50;
+    const parsedQuery = parseLogQueryParams(searchParams, {
+      defaultLimit: DEFAULT_LOG_PAGE_SIZE,
+    });
+    const { page, limit } = parsedQuery;
 
     const action = searchParams.get('action')?.trim() || undefined;
     const targetType = searchParams.get('targetType')?.trim() || undefined;
-    const q = searchParams.get('q')?.trim() || undefined;
-    const fromParam = searchParams.get('from')?.trim() || undefined;
-    const toParam = searchParams.get('to')?.trim() || undefined;
+    const q = parsedQuery.q || undefined;
     const adminIdParam = searchParams.get('adminId')?.trim() || undefined;
+    const dateWindow = resolveLogDateWindow(parsedQuery);
 
     // Fetch admin hierarchy nodes (including inactive admins) to enforce 3-tier pyramid log visibility
     const rawAdmins =
@@ -139,27 +145,6 @@ export async function GET(request: NextRequest) {
     if (action) where.action = action;
     if (targetType) where.targetType = targetType;
 
-    if (fromParam || toParam) {
-      const createdAt: Prisma.DateTimeFilter = {};
-      if (fromParam) {
-        const d = new Date(fromParam);
-        if (!Number.isNaN(d.getTime())) {
-          d.setHours(0, 0, 0, 0);
-          createdAt.gte = d;
-        }
-      }
-      if (toParam) {
-        const d = new Date(toParam);
-        if (!Number.isNaN(d.getTime())) {
-          d.setHours(23, 59, 59, 999);
-          createdAt.lte = d;
-        }
-      }
-      if (createdAt.gte || createdAt.lte) {
-        where.createdAt = createdAt;
-      }
-    }
-
     if (q) {
       const searchOr: Prisma.AuditLogWhereInput = {
         OR: [
@@ -176,6 +161,15 @@ export async function GET(request: NextRequest) {
       } else {
         where.OR = searchOr.OR;
       }
+    }
+
+    const whereWithoutDate: Prisma.AuditLogWhereInput = { ...where };
+
+    if (dateWindow.gte || dateWindow.lte) {
+      where.createdAt = {
+        ...(dateWindow.gte ? { gte: dateWindow.gte } : {}),
+        ...(dateWindow.lte ? { lte: dateWindow.lte } : {}),
+      };
     }
 
     const [logs, total] = await Promise.all([
@@ -202,6 +196,28 @@ export async function GET(request: NextRequest) {
       }),
       prisma.auditLog.count({ where }),
     ]);
+
+    // Compute Day-by-Day history buckets across matching scope (after primary query so test mocks stay deterministic)
+    let availableDays = buildDayBuckets(
+      (logs || []).map((l) => l.createdAt),
+      limit
+    );
+    try {
+      const dayRows = await prisma.auditLog.findMany({
+        where: whereWithoutDate,
+        select: { createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: 2000,
+      });
+      if (Array.isArray(dayRows) && dayRows.length > 0) {
+        availableDays = buildDayBuckets(
+          dayRows.map((r) => r.createdAt),
+          limit
+        );
+      }
+    } catch {
+      // Fallback already built from current page logs
+    }
 
     const visibleAdmins = getVisibleAdminsForFilter(callerNode, allAdmins);
     const visibleAdminMap = new Map(
@@ -251,6 +267,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const pagination = buildPaginationMeta(page, limit, total);
+
     return NextResponse.json({
       logs,
       scope: {
@@ -264,12 +282,10 @@ export async function GET(request: NextRequest) {
             : Math.max(0, allowedAdminIds.length - 1),
       },
       visibleAdmins: Array.from(visibleAdminMap.values()),
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.max(1, Math.ceil(total / limit)),
-      },
+      pagination,
+      availableDays,
+      activeDate: dateWindow.activeDate,
+      activeRange: dateWindow.activeRange,
     });
   } catch (error) {
     console.error('[AuditLogs GET] Error:', error instanceof Error ? error.message : 'Unknown');

@@ -33,6 +33,15 @@ import {
 import { CourierApplicationsPanel } from './CourierApplicationsPanel';
 import { CourierRequestsPanel } from './CourierRequestsPanel';
 import { DeliveryPricingPanel } from './DeliveryPricingPanel';
+import {
+  LogHistoryFilterBar,
+  LogPageBar,
+} from '@/presentation/components/features/admin/LogPaginationControls';
+import type {
+  LogDayBucket,
+  LogPaginationMeta,
+  LogRangePreset,
+} from '@/lib/log-pagination';
 
 interface ActiveOrderBrief {
   id: string;
@@ -147,6 +156,17 @@ interface CourierDetailResponse {
   };
   deliveries: CourierDeliveryDetail[];
   activityLogs: CourierActivityLog[];
+  activityPagination?: LogPaginationMeta;
+  availableLogDays?: LogDayBucket[];
+  logCategoryCounts?: {
+    ALL: number;
+    COURIER_PORTAL: number;
+    COURIER_REQUEST: number;
+    DELIVERY_EVENT: number;
+    ACCOUNT_AUDIT: number;
+  };
+  activeLogDate?: string | null;
+  activeLogRange?: LogRangePreset;
 }
 
 function AdminCouriersPageContent() {
@@ -194,6 +214,12 @@ function AdminCouriersPageContent() {
   const [logCategoryFilter, setLogCategoryFilter] = useState<
     'ALL' | 'COURIER_PORTAL' | 'COURIER_REQUEST' | 'DELIVERY_EVENT' | 'ACCOUNT_AUDIT'
   >('ALL');
+  const [logPage, setLogPage] = useState(1);
+  const [logRange, setLogRange] = useState<LogRangePreset>('all');
+  const [logDate, setLogDate] = useState('');
+  const [logFrom, setLogFrom] = useState('');
+  const [logTo, setLogTo] = useState('');
+  const [logSearch, setLogSearch] = useState('');
 
   // Suspend courier modal state
   const [suspendTarget, setSuspendTarget] = useState<AdminCourierRow | null>(null);
@@ -295,27 +321,118 @@ function AdminCouriersPageContent() {
     };
   }, [scopeMode]);
 
+  const fetchCourierDetail = useCallback(
+    async (
+      courierId: string,
+      opts?: {
+        page?: number;
+        range?: LogRangePreset;
+        date?: string;
+        from?: string;
+        to?: string;
+        q?: string;
+        category?: 'ALL' | 'COURIER_PORTAL' | 'COURIER_REQUEST' | 'DELIVERY_EVENT' | 'ACCOUNT_AUDIT';
+      }
+    ) => {
+      setDetailLoading(true);
+      setDetailError(null);
+      try {
+        const params = new URLSearchParams({
+          logPage: String(opts?.page ?? 1),
+          logLimit: '20',
+          logCategory: opts?.category ?? 'ALL',
+        });
+        const effRange = opts?.range ?? 'all';
+        if (opts?.date) {
+          params.set('logDate', opts.date);
+        } else if (effRange && effRange !== 'all') {
+          params.set('logRange', effRange);
+        }
+        if (opts?.from) params.set('logFrom', opts.from);
+        if (opts?.to) params.set('logTo', opts.to);
+        if (opts?.q?.trim()) params.set('logQ', opts.q.trim());
+
+        const res = await fetch(
+          `/api/admin/couriers/${encodeURIComponent(courierId)}?${params.toString()}`,
+          { cache: 'no-store' }
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load courier details');
+        setDetail(data);
+      } catch (err) {
+        setDetailError(err instanceof Error ? err.message : 'Failed to load courier details');
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    []
+  );
+
   const openCourierInspector = async (courierId: string, initialTab: 'history' | 'logs' = 'history') => {
     setSelectedCourierId(courierId);
     setDetailTab(initialTab);
     setDeliveryFilter('all');
     setLogCategoryFilter('ALL');
+    setLogPage(1);
+    setLogRange('all');
+    setLogDate('');
+    setLogFrom('');
+    setLogTo('');
+    setLogSearch('');
     setDetail(null);
-    setDetailError(null);
-    setDetailLoading(true);
-    try {
-      const res = await fetch(`/api/admin/couriers/${encodeURIComponent(courierId)}`, {
-        cache: 'no-store',
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load courier details');
-      setDetail(data);
-    } catch (err) {
-      setDetailError(err instanceof Error ? err.message : 'Failed to load courier details');
-    } finally {
-      setDetailLoading(false);
-    }
+    await fetchCourierDetail(courierId, {
+      page: 1,
+      range: 'all',
+      date: '',
+      from: '',
+      to: '',
+      q: '',
+      category: 'ALL',
+    });
   };
+
+  // Support direct deep-links from Admin Search Panel (?inspectCourier=<id>&inspectTab=logs|history)
+  const inspectCourierParam = searchParams.get('inspectCourier');
+  const inspectTabParam = searchParams.get('inspectTab');
+  useEffect(() => {
+    if (!inspectCourierParam) return;
+    const t = setTimeout(() => {
+      void openCourierInspector(
+        inspectCourierParam,
+        inspectTabParam === 'history' ? 'history' : 'logs'
+      );
+    }, 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectCourierParam, inspectTabParam]);
+
+  // Refetch courier logs when pagination / date / search / category filters change while inspector is open
+  useEffect(() => {
+    if (!selectedCourierId || detailTab !== 'logs') return;
+    const timer = setTimeout(() => {
+      void fetchCourierDetail(selectedCourierId, {
+        page: logPage,
+        range: logRange,
+        date: logDate,
+        from: logFrom,
+        to: logTo,
+        q: logSearch,
+        category: logCategoryFilter,
+      });
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [
+    selectedCourierId,
+    detailTab,
+    logPage,
+    logRange,
+    logDate,
+    logFrom,
+    logTo,
+    logSearch,
+    logCategoryFilter,
+    fetchCourierDetail,
+  ]);
 
   const handleConfirmSuspend = async () => {
     if (!suspendTarget || suspendReason.trim().length < 3) return;
@@ -351,13 +468,11 @@ function AdminCouriersPageContent() {
     deliveryFilter === 'all' ? true : d.outcome === deliveryFilter
   );
 
-  const filteredActivityLogs = (detail?.activityLogs || []).filter((log) => {
-    if (logCategoryFilter === 'ALL') return true;
-    if (logCategoryFilter === 'COURIER_PORTAL') {
-      return log.category === 'COURIER_PORTAL' || log.category === 'GPS_HEARTBEAT';
-    }
-    return log.category === logCategoryFilter;
-  });
+  const displayedActivityLogs = detail?.activityLogs || [];
+  const totalAllLogsCount =
+    detail?.logCategoryCounts?.ALL ??
+    detail?.activityPagination?.total ??
+    displayedActivityLogs.length;
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-7xl space-y-6">
@@ -938,7 +1053,7 @@ function AdminCouriersPageContent() {
                     }`}
                   >
                     <ScrollText className="w-4 h-4" />
-                    Activity &amp; Delivery Logs ({detail.activityLogs.length})
+                    Activity &amp; Delivery Logs ({totalAllLogsCount})
                   </button>
                 </div>
 
@@ -1054,39 +1169,81 @@ function AdminCouriersPageContent() {
                         </div>
                       )}
                     </>
-                  ) : detail.activityLogs.length === 0 ? (
-                    <p className="text-center py-10 text-sm text-gray-500">
-                      No activity logs recorded for this courier yet.
-                    </p>
                   ) : (
                     <>
+                      <LogHistoryFilterBar
+                        range={logRange}
+                        selectedDate={logDate}
+                        dateFrom={logFrom}
+                        dateTo={logTo}
+                        searchQuery={logSearch}
+                        searchPlaceholder="Search activity, order #, city, request..."
+                        availableDays={detail.availableLogDays || []}
+                        accent="purple"
+                        onSelectRange={(nextRange) => {
+                          setLogRange(nextRange);
+                          setLogDate('');
+                          if (nextRange !== 'custom') {
+                            setLogFrom('');
+                            setLogTo('');
+                          }
+                          setLogPage(1);
+                        }}
+                        onSelectDate={(isoDay) => {
+                          setLogDate(isoDay);
+                          setLogRange('day');
+                          setLogFrom('');
+                          setLogTo('');
+                          setLogPage(1);
+                        }}
+                        onDateFromChange={(val) => {
+                          setLogFrom(val);
+                          setLogRange('custom');
+                          setLogDate('');
+                          setLogPage(1);
+                        }}
+                        onDateToChange={(val) => {
+                          setLogTo(val);
+                          setLogRange('custom');
+                          setLogDate('');
+                          setLogPage(1);
+                        }}
+                        onSearchChange={(q) => {
+                          setLogSearch(q);
+                          setLogPage(1);
+                        }}
+                      />
+
                       <div className="flex flex-wrap gap-1.5">
                         {[
                           {
                             id: 'ALL' as const,
-                            label: `All (${detail.activityLogs.length})`,
+                            label: `All (${detail.logCategoryCounts?.ALL ?? totalAllLogsCount})`,
                           },
                           {
                             id: 'COURIER_PORTAL' as const,
-                            label: `Courier Activity (${detail.activityLogs.filter((l) => l.category === 'COURIER_PORTAL' || l.category === 'GPS_HEARTBEAT').length})`,
+                            label: `Courier Activity (${detail.logCategoryCounts?.COURIER_PORTAL ?? 0})`,
                           },
                           {
                             id: 'COURIER_REQUEST' as const,
-                            label: `Requests (${detail.activityLogs.filter((l) => l.category === 'COURIER_REQUEST').length})`,
+                            label: `Requests (${detail.logCategoryCounts?.COURIER_REQUEST ?? 0})`,
                           },
                           {
                             id: 'DELIVERY_EVENT' as const,
-                            label: `Deliveries (${detail.activityLogs.filter((l) => l.category === 'DELIVERY_EVENT').length})`,
+                            label: `Deliveries (${detail.logCategoryCounts?.DELIVERY_EVENT ?? 0})`,
                           },
                           {
                             id: 'ACCOUNT_AUDIT' as const,
-                            label: `Admin Audits (${detail.activityLogs.filter((l) => l.category === 'ACCOUNT_AUDIT').length})`,
+                            label: `Admin Audits (${detail.logCategoryCounts?.ACCOUNT_AUDIT ?? 0})`,
                           },
                         ].map((pill) => (
                           <button
                             key={pill.id}
                             type="button"
-                            onClick={() => setLogCategoryFilter(pill.id)}
+                            onClick={() => {
+                              setLogCategoryFilter(pill.id);
+                              setLogPage(1);
+                            }}
                             className={`px-3 py-1 rounded-full text-xs font-semibold ${
                               logCategoryFilter === pill.id
                                 ? 'bg-purple-600 text-white'
@@ -1098,13 +1255,22 @@ function AdminCouriersPageContent() {
                         ))}
                       </div>
 
-                      {filteredActivityLogs.length === 0 ? (
+                      {detail.activityPagination && (
+                        <LogPageBar
+                          pagination={detail.activityPagination}
+                          activeDate={detail.activeLogDate}
+                          accent="purple"
+                          onPageChange={(nextPage) => setLogPage(nextPage)}
+                        />
+                      )}
+
+                      {displayedActivityLogs.length === 0 ? (
                         <p className="text-center py-10 text-sm text-gray-500">
-                          No logs match this category filter.
+                          No courier activity logs match the selected day or filter.
                         </p>
                       ) : (
                         <div className="space-y-2.5">
-                          {filteredActivityLogs.map((log) => (
+                          {displayedActivityLogs.map((log) => (
                             <div
                               key={log.id}
                               className="p-3.5 rounded-xl border border-gray-200 bg-white flex flex-wrap items-start justify-between gap-2 text-xs"
@@ -1177,6 +1343,15 @@ function AdminCouriersPageContent() {
                             </div>
                           ))}
                         </div>
+                      )}
+
+                      {detail.activityPagination && detail.activityPagination.totalPages > 1 && (
+                        <LogPageBar
+                          pagination={detail.activityPagination}
+                          activeDate={detail.activeLogDate}
+                          accent="purple"
+                          onPageChange={(nextPage) => setLogPage(nextPage)}
+                        />
                       )}
                     </>
                   )}

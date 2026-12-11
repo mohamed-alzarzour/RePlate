@@ -269,14 +269,50 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (authRes.role === 'RESTAURANT_OWNER') {
+      const offerChanges: Array<{ field: string; label: string; from: unknown; to: unknown }> = [];
+      if (updates.title !== undefined && updates.title !== existing.title) {
+        offerChanges.push({ field: 'title', label: 'Title', from: existing.title, to: updates.title });
+      }
+      if (
+        updates.discountPercentage !== undefined &&
+        updates.discountPercentage !== existing.discountPercentage
+      ) {
+        offerChanges.push({
+          field: 'discountPercentage',
+          label: 'Discount %',
+          from: `${existing.discountPercentage}%`,
+          to: `${updates.discountPercentage}%`,
+        });
+      }
+      if (updates.isActive !== undefined && updates.isActive !== existing.isActive) {
+        offerChanges.push({
+          field: 'isActive',
+          label: 'Offer Status',
+          from: existing.isActive ? 'Active' : 'Paused',
+          to: updates.isActive ? 'Active' : 'Paused',
+        });
+      }
+      if (updates.endDate !== undefined && nextEnd.getTime() !== existing.endDate.getTime()) {
+        offerChanges.push({
+          field: 'endDate',
+          label: 'End Date',
+          from: existing.endDate.toISOString().slice(0, 10),
+          to: nextEnd.toISOString().slice(0, 10),
+        });
+      }
+      const diffText =
+        offerChanges.length > 0
+          ? offerChanges.map((c) => `${c.label}: ${String(c.from)} → ${String(c.to)}`).join('; ')
+          : `${offer.isActive ? 'active' : 'paused'}, ${offer.discountPercentage}% off`;
+
       await recordPortalActivity({
         actorId: authRes.userId,
         actorRole: 'RESTAURANT_OWNER',
         action: 'PARTNER_OFFER_UPDATED',
-        summary: `Updated promotional offer "${offer.title}" (${offer.isActive ? 'active' : 'paused'}, ${offer.discountPercentage}% off)`,
+        summary: `Updated promotional offer "${offer.title}" (${diffText})`,
         restaurantId: existing.restaurantId,
         city: existing.restaurant?.city ?? null,
-        metadata: { offerId: offer.id, isActive: offer.isActive },
+        metadata: { offerId: offer.id, isActive: offer.isActive, changes: offerChanges },
         ipAddress: getClientIP(request),
       });
     }

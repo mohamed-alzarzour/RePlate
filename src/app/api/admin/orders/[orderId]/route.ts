@@ -73,8 +73,17 @@ export async function GET(
       },
       include: {
         customer: { select: { id: true, name: true, email: true, phone: true } },
-        restaurant: { select: { id: true, name: true, slug: true, city: true, phone: true } },
-        courier: { select: { id: true, name: true, phone: true } },
+        restaurant: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            city: true,
+            phone: true,
+            owner: { select: { id: true, name: true, email: true, role: true } },
+          },
+        },
+        courier: { select: { id: true, name: true, email: true, phone: true, role: true } },
         items: {
           select: {
             id: true,
@@ -142,8 +151,331 @@ export async function GET(
         .sort((a, b) => Number(b.isAvailable) - Number(a.isAvailable));
     }
 
+    // Resolve statusHistory actors + order.cancelledBy + linked AuditLog & PortalActivityLog entries
+    const statusHistoryList = Array.isArray(order.statusHistory) ? order.statusHistory : [];
+    const actorIds = Array.from(
+      new Set(
+        [
+          order.cancelledBy,
+          ...statusHistoryList.map((h) => h.changedBy),
+        ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      )
+    );
+
+    const actorMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        email: string;
+        role: string;
+        employeeNumber: string | null;
+      }
+    >();
+
+    if (actorIds.length > 0 && typeof prisma.user?.findMany === 'function') {
+      const actors = await prisma.user.findMany({
+        where: { id: { in: actorIds } },
+        select: { id: true, name: true, email: true, role: true, employeeNumber: true },
+      });
+      if (Array.isArray(actors)) {
+        for (const a of actors) {
+          actorMap.set(a.id, {
+            id: a.id,
+            name: a.name,
+            email: a.email,
+            role: a.role,
+            employeeNumber: a.employeeNumber ?? null,
+          });
+        }
+      }
+    }
+
+    const enrichedStatusHistory = statusHistoryList.map((h) => ({
+      ...h,
+      actor: h.changedBy ? actorMap.get(h.changedBy) ?? null : null,
+    }));
+
+    const auditDelegate = (
+      prisma as unknown as {
+        auditLog?: {
+          findMany?: (args: {
+            where: { targetId: string; targetType: string };
+            include: {
+              admin: {
+                select: {
+                  id: true;
+                  name: true;
+                  email: true;
+                  role: true;
+                  employeeNumber: true;
+                };
+              };
+            };
+            orderBy: { createdAt: 'desc' };
+            take: number;
+          }) => Promise<
+            Array<{
+              id: string;
+              action: string;
+              details: unknown;
+              createdAt: Date;
+              admin: {
+                id: string;
+                name: string;
+                email: string;
+                role: string;
+                employeeNumber: string | null;
+              };
+            }>
+          >;
+        };
+      }
+    ).auditLog;
+
+    const rawOrderAudits =
+      auditDelegate && typeof auditDelegate.findMany === 'function'
+        ? await auditDelegate.findMany({
+            where: { targetId: order.id, targetType: 'ORDER' },
+            include: {
+              admin: {
+                select: { id: true, name: true, email: true, role: true, employeeNumber: true },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 30,
+          })
+        : [];
+    const orderAudits = Array.isArray(rawOrderAudits) ? rawOrderAudits : [];
+
+    const portalDelegate = (
+      prisma as unknown as {
+        portalActivityLog?: {
+          findMany?: (args: {
+            where: { orderId: string };
+            include: {
+              actor: { select: { id: true, name: true, email: true, role: true } };
+            };
+            orderBy: { createdAt: 'desc' };
+            take: number;
+          }) => Promise<
+            Array<{
+              id: string;
+              actorRole: string;
+              action: string;
+              summary: string;
+              createdAt: Date;
+              actor: { id: string; name: string; email: string; role: string };
+            }>
+          >;
+        };
+      }
+    ).portalActivityLog;
+
+    const rawOrderPortalLogs =
+      portalDelegate && typeof portalDelegate.findMany === 'function'
+        ? await portalDelegate.findMany({
+            where: { orderId: order.id },
+            include: { actor: { select: { id: true, name: true, email: true, role: true } } },
+            orderBy: { createdAt: 'desc' },
+            take: 30,
+          })
+        : [];
+    const orderPortalLogs = Array.isArray(rawOrderPortalLogs) ? rawOrderPortalLogs : [];
+
+    // Compute structured cancellation / refund attribution so admins always see WHO cancelled & HOW
+    let cancellationSummary: {
+      status: string;
+      channel: string;
+      reason: string | null;
+      cancelledAt: string | null;
+      paymentStatus: string;
+      paymentMethod: string | null;
+      refundedAmount: number;
+      total: number;
+      cancelledBy: {
+        id: string | null;
+        name: string;
+        email: string | null;
+        role: string;
+        employeeNumber: string | null;
+      } | null;
+    } | null = null;
+
+    if (order.status === 'CANCELLED' || order.status === 'REFUNDED' || order.cancelledAt) {
+      const cancelHistoryRow = enrichedStatusHistory.find(
+        (h) => h.status === 'CANCELLED' || h.status === 'REFUNDED'
+      );
+      const cancelAuditRow = orderAudits.find(
+        (a) => a.action === 'ORDER_CANCELLED' || a.action === 'ORDER_REFUNDED'
+      );
+      const cancelPortalRow = orderPortalLogs.find(
+        (p) =>
+          p.action === 'PARTNER_ORDER_CANCELLED' || p.action === 'COURIER_DELIVERY_FAILED_DISPUTE'
+      );
+
+      let cancelledBy: {
+        id: string | null;
+        name: string;
+        email: string | null;
+        role: string;
+        employeeNumber: string | null;
+      } | null = null;
+
+      if (order.cancelledBy && actorMap.has(order.cancelledBy)) {
+        cancelledBy = actorMap.get(order.cancelledBy)!;
+      } else if (cancelHistoryRow?.actor) {
+        cancelledBy = cancelHistoryRow.actor;
+      } else if (cancelAuditRow?.admin) {
+        cancelledBy = {
+          id: cancelAuditRow.admin.id,
+          name: cancelAuditRow.admin.name,
+          email: cancelAuditRow.admin.email,
+          role: 'ADMIN',
+          employeeNumber: cancelAuditRow.admin.employeeNumber ?? null,
+        };
+      } else if (cancelPortalRow?.actor) {
+        cancelledBy = {
+          id: cancelPortalRow.actor.id,
+          name: cancelPortalRow.actor.name,
+          email: cancelPortalRow.actor.email,
+          role: cancelPortalRow.actorRole || cancelPortalRow.actor.role,
+          employeeNumber: null,
+        };
+      } else {
+        const lowerReason = `${order.cancellationReason || ''} ${cancelHistoryRow?.note || ''}`.toLowerCase();
+        if (order.disputeStatus && order.courier) {
+          cancelledBy = {
+            id: order.courier.id,
+            name: order.courier.name,
+            email: order.courier.email ?? null,
+            role: 'COURIER',
+            employeeNumber: null,
+          };
+        } else if (lowerReason.includes('courier') && order.courier) {
+          cancelledBy = {
+            id: order.courier.id,
+            name: order.courier.name,
+            email: order.courier.email ?? null,
+            role: 'COURIER',
+            employeeNumber: null,
+          };
+        } else if (lowerReason.includes('customer') && order.customer) {
+          cancelledBy = {
+            id: order.customer.id,
+            name: order.customer.name,
+            email: order.customer.email,
+            role: 'CUSTOMER',
+            employeeNumber: null,
+          };
+        } else if (
+          (lowerReason.includes('restaurant') || lowerReason.includes('kitchen')) &&
+          order.restaurant?.owner
+        ) {
+          cancelledBy = {
+            id: order.restaurant.owner.id,
+            name: order.restaurant.owner.name,
+            email: order.restaurant.owner.email,
+            role: 'RESTAURANT_OWNER',
+            employeeNumber: null,
+          };
+        }
+      }
+
+      const roleUpper = cancelledBy?.role?.toUpperCase() || '';
+      const channel =
+        roleUpper === 'ADMIN'
+          ? 'Area Admin Cancellation / Force-Cancel'
+          : roleUpper === 'CUSTOMER'
+            ? 'Customer Self-Cancellation'
+            : roleUpper === 'RESTAURANT_OWNER'
+              ? 'Restaurant Partner Kitchen Cancellation'
+              : roleUpper === 'COURIER'
+                ? 'Courier Post-Pickup Delivery Failure (Dispute)'
+                : order.disputeStatus
+                  ? 'Post-Pickup Delivery Failure Dispute'
+                  : 'System / Recorded Cancellation';
+
+      const auditDetails =
+        cancelAuditRow?.details &&
+        typeof cancelAuditRow.details === 'object' &&
+        !Array.isArray(cancelAuditRow.details)
+          ? (cancelAuditRow.details as Record<string, unknown>)
+          : null;
+
+      cancellationSummary = {
+        status: order.status,
+        channel,
+        reason:
+          order.cancellationReason ||
+          cancelHistoryRow?.note ||
+          (typeof auditDetails?.reason === 'string' ? auditDetails.reason : null) ||
+          cancelPortalRow?.summary ||
+          null,
+        cancelledAt: order.cancelledAt
+          ? order.cancelledAt.toISOString()
+          : cancelHistoryRow?.createdAt
+            ? cancelHistoryRow.createdAt.toISOString()
+            : cancelAuditRow?.createdAt
+              ? cancelAuditRow.createdAt.toISOString()
+              : null,
+        paymentStatus: order.paymentStatus,
+        paymentMethod: order.paymentMethod ?? null,
+        refundedAmount: typeof order.refundedAmount === 'number' ? order.refundedAmount : 0,
+        total: order.total,
+        cancelledBy,
+      };
+    }
+
+    const orderActivityTrail = [
+      ...enrichedStatusHistory.map((h) => ({
+        id: `hist-${h.id}`,
+        source: 'STATUS_HISTORY' as const,
+        title: `Status → ${h.status.replace(/_/g, ' ')}`,
+        description: h.note || `Order moved to ${h.status.replace(/_/g, ' ')}`,
+        actorName: h.actor?.name || null,
+        actorRole: h.actor?.role || null,
+        actorEmail: h.actor?.email || null,
+        timestamp: h.createdAt.toISOString(),
+      })),
+      ...orderAudits.map((a) => {
+        const dObj =
+          a.details && typeof a.details === 'object' && !Array.isArray(a.details)
+            ? (a.details as Record<string, unknown>)
+            : null;
+        return {
+          id: `audit-${a.id}`,
+          source: 'ADMIN_AUDIT' as const,
+          title: a.action.replace(/_/g, ' '),
+          description:
+            typeof dObj?.summary === 'string' && dObj.summary.trim()
+              ? dObj.summary.trim()
+              : `Admin action by ${a.admin.name}`,
+          actorName: a.admin.name,
+          actorRole: 'ADMIN',
+          actorEmail: a.admin.email,
+          timestamp: a.createdAt.toISOString(),
+        };
+      }),
+      ...orderPortalLogs.map((p) => ({
+        id: `portal-${p.id}`,
+        source: 'PORTAL_LOG' as const,
+        title: p.action.replace(/_/g, ' '),
+        description: p.summary,
+        actorName: p.actor?.name || null,
+        actorRole: p.actorRole || p.actor?.role || null,
+        actorEmail: p.actor?.email || null,
+        timestamp: p.createdAt.toISOString(),
+      })),
+    ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
     return NextResponse.json({
-      order,
+      order: {
+        ...order,
+        statusHistory: enrichedStatusHistory,
+      },
+      cancellationSummary,
+      orderActivityTrail,
       availableCouriers,
       isReadOnlyOversight: ctx.isGlobal,
       adminTier: ctx.adminTier,

@@ -4,6 +4,8 @@ import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { checkRateLimit, getClientIdentifier } from '@/lib/rate-limit';
 import { strongPasswordSchema } from '@/lib/security';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 
@@ -46,7 +48,7 @@ export async function POST(request: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { id: true, passwordHash: true, isActive: true },
+      select: { id: true, passwordHash: true, isActive: true, role: true },
     });
 
     if (!user || !user.isActive) {
@@ -75,6 +77,47 @@ export async function POST(request: NextRequest) {
         tokenVersion: { increment: 1 },
       },
     });
+
+    if (user.role === 'RESTAURANT_OWNER') {
+      const owned =
+        typeof prisma.restaurant?.findMany === 'function'
+          ? await prisma.restaurant.findMany({
+              where: { ownerId: user.id },
+              select: { id: true, city: true },
+              take: 10,
+            })
+          : [];
+      const list = Array.isArray(owned) && owned.length > 0
+        ? owned
+        : [{ id: null as string | null, city: null as string | null }];
+      for (const rest of list) {
+        await recordPortalActivity({
+          actorId: user.id,
+          actorRole: 'RESTAURANT_OWNER',
+          action: 'PARTNER_PASSWORD_CHANGED',
+          summary: 'Changed owner account password and revoked other active sessions',
+          restaurantId: rest.id,
+          city: rest.city,
+          ipAddress: getClientIP(request),
+        });
+      }
+    } else if (user.role === 'COURIER') {
+      const cProf =
+        typeof prisma.courierProfile?.findUnique === 'function'
+          ? await prisma.courierProfile.findUnique({
+              where: { userId: user.id },
+              select: { city: true },
+            })
+          : null;
+      await recordPortalActivity({
+        actorId: user.id,
+        actorRole: 'COURIER',
+        action: 'COURIER_PASSWORD_CHANGED',
+        summary: 'Changed courier account password and revoked other active sessions',
+        city: cProf?.city ?? null,
+        ipAddress: getClientIP(request),
+      });
+    }
 
     return NextResponse.json({
       success: true,
