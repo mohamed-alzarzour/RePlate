@@ -8,6 +8,8 @@ import {
   canAdminAccessCity,
   GLOBAL_READ_ONLY_ERROR,
 } from '@/lib/admin-auth';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const sendMessageSchema = z.object({
   content: z.string().trim().min(1, 'Message cannot be empty').max(2000),
@@ -177,6 +179,18 @@ export async function POST(
 
       return created;
     });
+
+    if (!isAdmin && session.user.role === 'COURIER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'COURIER',
+        action: 'COURIER_SUPPORT_MESSAGE_SENT',
+        summary: `Replied on support ticket #${ticket.id.slice(-6)}: "${validated.data.content.slice(0, 140)}"`,
+        city: ticket.region,
+        metadata: { ticketId: ticket.id, messageId: message.id },
+        ipAddress: getClientIP(request),
+      });
+    }
 
     return NextResponse.json(
       {

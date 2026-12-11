@@ -11,6 +11,8 @@ import {
   resolveAdminTier,
   type AdminHierarchyNode,
 } from '@/lib/admin-hierarchy';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const safeImageUrl = z
   .string()
@@ -245,6 +247,20 @@ export async function POST(request: NextRequest) {
         })),
       });
     }
+
+    await recordPortalActivity({
+      actorId: user.id,
+      actorRole: 'COURIER',
+      action: 'COURIER_APPLICATION_SUBMITTED',
+      summary: `Submitted courier application for ${data.city} (${data.vehicleType}${data.licensePlate ? `, plate ${data.licensePlate}` : ''})`,
+      city: data.city,
+      metadata: {
+        applicationId: application.id,
+        vehicleType: data.vehicleType,
+        licensePlate: data.licensePlate ?? null,
+      },
+      ipAddress: getClientIP(request),
+    });
 
     return NextResponse.json({ success: true, application }, { status: 201 });
   } catch (error) {

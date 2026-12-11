@@ -10,6 +10,8 @@ import {
   resolveAdminTier,
   type AdminHierarchyNode,
 } from '@/lib/admin-hierarchy';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const safeUrl = z
   .string()
@@ -143,6 +145,20 @@ export async function POST(request: NextRequest) {
         })),
       });
     }
+
+    await recordPortalActivity({
+      actorId: session.user.id,
+      actorRole: 'COURIER',
+      action: isSuspendedAppeal
+        ? 'COURIER_APPEAL_MESSAGE_SENT'
+        : 'COURIER_APPLICATION_REPLY_SENT',
+      summary: isSuspendedAppeal
+        ? `Sent suspension appeal message: "${d.content.slice(0, 140)}"`
+        : `Replied on courier verification thread: "${d.content.slice(0, 140)}"`,
+      city: app.city,
+      metadata: { applicationId: app.id, hasAttachment: Boolean(d.attachmentUrl) },
+      ipAddress: getClientIP(request),
+    });
 
     return NextResponse.json({ success: true, message }, { status: 201 });
   } catch (error) {

@@ -21,6 +21,7 @@ const locationSchema = z.object({
     .nullable()
     .transform((v) => (v && v.length > 0 ? v.toUpperCase() : v === null || v === '' ? null : undefined)),
   city: z.string().trim().max(80).optional().nullable(),
+  manualLocationUpdate: z.boolean().optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -42,7 +43,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { latitude, longitude, isAvailable, vehicleType, licensePlate, city } = parsed.data;
+    const {
+      latitude,
+      longitude,
+      isAvailable,
+      vehicleType,
+      licensePlate,
+      city,
+      manualLocationUpdate,
+    } = parsed.data;
     const now = new Date();
 
     // Couriers CANNOT unilaterally change their approved operating city — requires Admin approval via /api/courier/requests!
@@ -143,7 +152,8 @@ export async function POST(request: NextRequest) {
       (isAvailable !== undefined ||
         cleanCity !== undefined ||
         vehicleType !== undefined ||
-        licensePlate !== undefined)
+        licensePlate !== undefined ||
+        (manualLocationUpdate && latitude !== undefined && longitude !== undefined))
     ) {
       const parts: string[] = [];
       if (isAvailable !== undefined) parts.push(isAvailable ? 'went Online' : 'went Offline');
@@ -152,10 +162,19 @@ export async function POST(request: NextRequest) {
       if (licensePlate !== undefined) {
         parts.push(licensePlate ? `updated plate to ${licensePlate}` : 'cleared license plate');
       }
+      if (manualLocationUpdate && latitude !== undefined && longitude !== undefined) {
+        parts.push(`updated GPS position to ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+      }
       await recordPortalActivity({
         actorId: session.user.id,
         actorRole: 'COURIER',
-        action: 'COURIER_STATUS_UPDATED',
+        action:
+          manualLocationUpdate &&
+          isAvailable === undefined &&
+          vehicleType === undefined &&
+          licensePlate === undefined
+            ? 'COURIER_LOCATION_UPDATED'
+            : 'COURIER_STATUS_UPDATED',
         summary: `Courier ${parts.join(', ')}`,
         city: cleanCity ?? profile.city ?? null,
         metadata: {
@@ -163,6 +182,7 @@ export async function POST(request: NextRequest) {
           city: cleanCity ?? profile.city ?? null,
           vehicleType,
           licensePlate,
+          ...(manualLocationUpdate ? { latitude, longitude } : {}),
         },
         ipAddress: getClientIP(request),
       });

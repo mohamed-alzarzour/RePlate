@@ -233,7 +233,7 @@ export function CourierSettingsPanel({
           const res = await fetch('/api/courier/location', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ latitude: lat, longitude: lng }),
+            body: JSON.stringify({ latitude: lat, longitude: lng, manualLocationUpdate: true }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Failed to broadcast GPS location');
@@ -273,7 +273,7 @@ export function CourierSettingsPanel({
       const res = await fetch('/api/courier/location', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ latitude: lat, longitude: lng }),
+        body: JSON.stringify({ latitude: lat, longitude: lng, manualLocationUpdate: true }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update location coordinates');

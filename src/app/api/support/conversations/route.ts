@@ -15,6 +15,8 @@ import {
   resolveSupportTicketContext,
   notifyAreaAdminsOfNewTicket,
 } from '@/lib/services/support-routing';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const VALID_STATUSES = new Set<string>(Object.values(TicketStatus));
 
@@ -199,6 +201,20 @@ export async function POST(request: NextRequest) {
         senderName: session.user.name || 'User',
         senderRole: ticketUserRole,
       });
+
+      if (session.user.role === 'COURIER') {
+        await recordPortalActivity({
+          actorId: session.user.id,
+          actorRole: 'COURIER',
+          action: 'COURIER_SUPPORT_TICKET_OPENED',
+          summary: `Opened support ticket "${ticketSubject}": ${initialMessage.slice(0, 140)}`,
+          city: routing.region,
+          orderId: routing.orderId ?? null,
+          restaurantId: routing.restaurantId ?? null,
+          metadata: { ticketId: ticket.id, issueType },
+          ipAddress: getClientIP(request),
+        });
+      }
     }
 
     return NextResponse.json({ success: true, ticket }, { status: 201 });

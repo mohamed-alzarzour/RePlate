@@ -100,7 +100,12 @@ interface CourierDeliveryDetail {
 
 interface CourierActivityLog {
   id: string;
-  category: 'DELIVERY_EVENT' | 'GPS_HEARTBEAT' | 'ACCOUNT_AUDIT' | 'COURIER_PORTAL';
+  category:
+    | 'DELIVERY_EVENT'
+    | 'GPS_HEARTBEAT'
+    | 'ACCOUNT_AUDIT'
+    | 'COURIER_PORTAL'
+    | 'COURIER_REQUEST';
   title: string;
   description: string;
   orderNumber?: string | null;
@@ -186,6 +191,9 @@ function AdminCouriersPageContent() {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'history' | 'logs'>('history');
   const [deliveryFilter, setDeliveryFilter] = useState<'all' | 'DELIVERED' | 'NOT_DELIVERED' | 'IN_PROGRESS'>('all');
+  const [logCategoryFilter, setLogCategoryFilter] = useState<
+    'ALL' | 'COURIER_PORTAL' | 'COURIER_REQUEST' | 'DELIVERY_EVENT' | 'ACCOUNT_AUDIT'
+  >('ALL');
 
   // Suspend courier modal state
   const [suspendTarget, setSuspendTarget] = useState<AdminCourierRow | null>(null);
@@ -291,6 +299,7 @@ function AdminCouriersPageContent() {
     setSelectedCourierId(courierId);
     setDetailTab(initialTab);
     setDeliveryFilter('all');
+    setLogCategoryFilter('ALL');
     setDetail(null);
     setDetailError(null);
     setDetailLoading(true);
@@ -341,6 +350,14 @@ function AdminCouriersPageContent() {
   const filteredDeliveries = (detail?.deliveries || []).filter((d) =>
     deliveryFilter === 'all' ? true : d.outcome === deliveryFilter
   );
+
+  const filteredActivityLogs = (detail?.activityLogs || []).filter((log) => {
+    if (logCategoryFilter === 'ALL') return true;
+    if (logCategoryFilter === 'COURIER_PORTAL') {
+      return log.category === 'COURIER_PORTAL' || log.category === 'GPS_HEARTBEAT';
+    }
+    return log.category === logCategoryFilter;
+  });
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-7xl space-y-6">
@@ -1042,46 +1059,126 @@ function AdminCouriersPageContent() {
                       No activity logs recorded for this courier yet.
                     </p>
                   ) : (
-                    <div className="space-y-2.5">
-                      {detail.activityLogs.map((log) => (
-                        <div
-                          key={log.id}
-                          className="p-3.5 rounded-xl border border-gray-200 bg-white flex flex-wrap items-start justify-between gap-2 text-xs"
-                        >
-                          <div className="flex items-start gap-2.5">
+                    <>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          {
+                            id: 'ALL' as const,
+                            label: `All (${detail.activityLogs.length})`,
+                          },
+                          {
+                            id: 'COURIER_PORTAL' as const,
+                            label: `Courier Activity (${detail.activityLogs.filter((l) => l.category === 'COURIER_PORTAL' || l.category === 'GPS_HEARTBEAT').length})`,
+                          },
+                          {
+                            id: 'COURIER_REQUEST' as const,
+                            label: `Requests (${detail.activityLogs.filter((l) => l.category === 'COURIER_REQUEST').length})`,
+                          },
+                          {
+                            id: 'DELIVERY_EVENT' as const,
+                            label: `Deliveries (${detail.activityLogs.filter((l) => l.category === 'DELIVERY_EVENT').length})`,
+                          },
+                          {
+                            id: 'ACCOUNT_AUDIT' as const,
+                            label: `Admin Audits (${detail.activityLogs.filter((l) => l.category === 'ACCOUNT_AUDIT').length})`,
+                          },
+                        ].map((pill) => (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setLogCategoryFilter(pill.id)}
+                            className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                              logCategoryFilter === pill.id
+                                ? 'bg-purple-600 text-white'
+                                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {filteredActivityLogs.length === 0 ? (
+                        <p className="text-center py-10 text-sm text-gray-500">
+                          No logs match this category filter.
+                        </p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {filteredActivityLogs.map((log) => (
                             <div
-                              className={`p-2 rounded-lg shrink-0 ${
-                                log.category === 'DELIVERY_EVENT'
-                                  ? 'bg-blue-50 text-blue-600'
-                                  : log.category === 'GPS_HEARTBEAT'
-                                    ? 'bg-green-50 text-green-600'
-                                    : log.category === 'COURIER_PORTAL'
-                                      ? 'bg-sky-50 text-sky-600'
-                                      : 'bg-purple-50 text-purple-600'
-                              }`}
+                              key={log.id}
+                              className="p-3.5 rounded-xl border border-gray-200 bg-white flex flex-wrap items-start justify-between gap-2 text-xs"
                             >
-                              {log.category === 'DELIVERY_EVENT' ? (
-                                <Package className="w-4 h-4" />
-                              ) : log.category === 'GPS_HEARTBEAT' ? (
-                                <Navigation className="w-4 h-4" />
-                              ) : log.category === 'COURIER_PORTAL' ? (
-                                <Bike className="w-4 h-4" />
-                              ) : (
-                                <Shield className="w-4 h-4" />
-                              )}
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                <div
+                                  className={`p-2 rounded-lg shrink-0 ${
+                                    log.category === 'DELIVERY_EVENT'
+                                      ? 'bg-blue-50 text-blue-600'
+                                      : log.category === 'GPS_HEARTBEAT'
+                                        ? 'bg-green-50 text-green-600'
+                                        : log.category === 'COURIER_PORTAL'
+                                          ? 'bg-sky-50 text-sky-600'
+                                          : log.category === 'COURIER_REQUEST'
+                                            ? 'bg-amber-50 text-amber-700'
+                                            : 'bg-purple-50 text-purple-600'
+                                  }`}
+                                >
+                                  {log.category === 'DELIVERY_EVENT' ? (
+                                    <Package className="w-4 h-4" />
+                                  ) : log.category === 'GPS_HEARTBEAT' ? (
+                                    <Navigation className="w-4 h-4" />
+                                  ) : log.category === 'COURIER_PORTAL' ? (
+                                    <Bike className="w-4 h-4" />
+                                  ) : log.category === 'COURIER_REQUEST' ? (
+                                    <ArrowLeftRight className="w-4 h-4" />
+                                  ) : (
+                                    <Shield className="w-4 h-4" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="font-bold text-gray-900">{log.title}</p>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                        log.category === 'DELIVERY_EVENT'
+                                          ? 'bg-blue-50 text-blue-700'
+                                          : log.category === 'GPS_HEARTBEAT'
+                                            ? 'bg-green-50 text-green-700'
+                                            : log.category === 'COURIER_PORTAL'
+                                              ? 'bg-sky-50 text-sky-700'
+                                              : log.category === 'COURIER_REQUEST'
+                                                ? 'bg-amber-50 text-amber-800'
+                                                : 'bg-purple-50 text-purple-700'
+                                      }`}
+                                    >
+                                      {log.category === 'COURIER_PORTAL'
+                                        ? 'COURIER ACTIVITY'
+                                        : log.category === 'COURIER_REQUEST'
+                                          ? 'REQUEST'
+                                          : log.category === 'DELIVERY_EVENT'
+                                            ? 'DELIVERY'
+                                            : log.category === 'GPS_HEARTBEAT'
+                                              ? 'GPS'
+                                              : 'ADMIN AUDIT'}
+                                    </span>
+                                    {log.city && (
+                                      <span className="px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 text-[10px] font-medium">
+                                        {log.city}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-gray-600 mt-0.5 break-words">{log.description}</p>
+                                </div>
+                              </div>
+                              <span className="text-[11px] text-gray-400 inline-flex items-center gap-1 shrink-0">
+                                <Clock className="w-3 h-3" />
+                                {new Date(log.timestamp).toLocaleString()}
+                              </span>
                             </div>
-                            <div>
-                              <p className="font-bold text-gray-900">{log.title}</p>
-                              <p className="text-gray-600 mt-0.5">{log.description}</p>
-                            </div>
-                          </div>
-                          <span className="text-[11px] text-gray-400 inline-flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            {new Date(log.timestamp).toLocaleString()}
-                          </span>
+                          ))}
                         </div>
-                      ))}
-                    </div>
+                      )}
+                    </>
                   )}
                 </div>
               </>

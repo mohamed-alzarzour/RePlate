@@ -964,7 +964,7 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
               )}
             </section>
           </>
-        ) : (
+        ) : activeTab === 'history' ? (
           /* Delivery History Tab (Delivered vs Not Delivered) */
           <section className="space-y-6">
             {/* Summary Strip */}
@@ -1193,9 +1193,7 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
               </div>
             )}
           </section>
-        )}
-
-        {activeTab === 'settings' && (
+        ) : (
           <CourierSettingsPanel
             profile={profile}
             activeDeliveryCount={activeOrders.length}

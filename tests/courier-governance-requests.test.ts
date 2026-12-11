@@ -19,9 +19,11 @@ const mockPrisma = {
   user: { findUnique: vi.fn(), findMany: vi.fn() },
   courierProfile: { findUnique: vi.fn(), upsert: vi.fn() },
   courierRequest: { findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), findMany: vi.fn() },
+  courierApplication: { findMany: vi.fn() },
+  auditLog: { findMany: vi.fn() },
   order: { count: vi.fn(), findMany: vi.fn() },
   notification: { createMany: vi.fn(), create: vi.fn() },
-  portalActivityLog: { create: vi.fn() },
+  portalActivityLog: { create: vi.fn(), findMany: vi.fn() },
 };
 
 vi.mock('@/lib/auth', () => ({ auth: () => mockAuth() }));
@@ -239,5 +241,176 @@ describe('Courier Area Lock, City Transfer & Quit Resignation Governance', () =>
     expect(mockCreateAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'COURIER_RESIGNATION_APPROVED' })
     );
+  });
+
+  it('logs manual courier GPS updates to PortalActivityLog without spamming silent GPS heartbeats', async () => {
+    const { POST } = await import('@/app/api/courier/location/route');
+
+    mockAuth.mockResolvedValue({
+      user: { id: 'cour_1', email: 'c1@replate.com', name: 'Burak', role: 'COURIER' },
+    });
+
+    // Silent GPS watch tick -> no PortalActivityLog created
+    mockPrisma.courierProfile.upsert.mockResolvedValueOnce({
+      userId: 'cour_1',
+      city: 'Karabük',
+      currentLatitude: 41.21,
+      currentLongitude: 32.63,
+    });
+    mockPrisma.order.findMany.mockResolvedValueOnce([]);
+
+    const silentRes = await POST(
+      new NextRequest('http://localhost/api/courier/location', {
+        method: 'POST',
+        body: JSON.stringify({ latitude: 41.21, longitude: 32.63 }),
+      })
+    );
+    expect(silentRes.status).toBe(200);
+    expect(mockPrisma.portalActivityLog.create).not.toHaveBeenCalled();
+
+    // Explicit manual GPS save -> records COURIER_LOCATION_UPDATED
+    mockPrisma.courierProfile.upsert.mockResolvedValueOnce({
+      userId: 'cour_1',
+      city: 'Karabük',
+      currentLatitude: 41.22,
+      currentLongitude: 32.64,
+    });
+    mockPrisma.order.findMany.mockResolvedValueOnce([]);
+
+    const manualRes = await POST(
+      new NextRequest('http://localhost/api/courier/location', {
+        method: 'POST',
+        body: JSON.stringify({
+          latitude: 41.22,
+          longitude: 32.64,
+          manualLocationUpdate: true,
+        }),
+      })
+    );
+    expect(manualRes.status).toBe(200);
+    expect(mockPrisma.portalActivityLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          actorId: 'cour_1',
+          actorRole: 'COURIER',
+          action: 'COURIER_LOCATION_UPDATED',
+        }),
+      })
+    );
+  });
+
+  it('merges COURIER_REQUEST, COURIER_PORTAL, and rich COURIER_REQUEST audit logs in GET /api/admin/couriers/[id]', async () => {
+    const { GET } = await import('@/app/api/admin/couriers/[id]/route');
+
+    mockCityAdmin('admin_kb', ['Karabük']);
+    const now = new Date('2026-09-11T06:30:00Z');
+
+    mockPrisma.user.findUnique.mockResolvedValueOnce({
+      id: 'cour_1',
+      name: 'Burak Demir',
+      email: 'c1@replate.com',
+      phone: '+905551112233',
+      role: 'COURIER',
+      isActive: true,
+      lastLoginAt: now,
+      createdAt: now,
+      courierProfile: {
+        city: 'Karabük',
+        vehicleType: 'MOTORCYCLE',
+        licensePlate: '78 REP 01',
+        isAvailable: true,
+        currentLatitude: 41.207,
+        currentLongitude: 32.622,
+        lastLocationAt: now,
+        totalDeliveries: 42,
+        rating: 4.9,
+      },
+      addresses: [],
+      courierApplications: [
+        {
+          id: 'app_1',
+          city: 'Karabük',
+          status: 'APPROVED',
+          reviewNote: null,
+          reviewedAt: now,
+        },
+      ],
+    });
+    mockPrisma.order.findMany.mockResolvedValueOnce([]);
+    mockPrisma.courierRequest.findMany.mockResolvedValueOnce([
+      {
+        id: 'creq_1',
+        type: 'CITY_CHANGE',
+        currentCity: 'Karabük',
+        requestedCity: 'Bolu',
+        reason: 'Relocating to Bolu campus',
+        status: 'PENDING',
+        reviewNote: null,
+        reviewedAt: null,
+        createdAt: new Date('2026-09-11T06:15:00Z'),
+        reviewedByAdmin: null,
+      },
+    ]);
+    mockPrisma.courierApplication.findMany.mockResolvedValueOnce([{ id: 'app_1' }]);
+    mockPrisma.auditLog.findMany.mockResolvedValueOnce([
+      {
+        id: 'audit_req_1',
+        action: 'COURIER_CITY_CHANGE_APPROVED',
+        targetId: 'creq_1',
+        targetType: 'COURIER_REQUEST',
+        details: {
+          summary: 'Approved courier city transfer for Burak Demir: Karabük → Bolu',
+          city: 'Bolu',
+          reason: 'Verified Bolu address',
+        },
+        createdAt: new Date('2026-09-11T06:20:00Z'),
+        admin: { name: 'Kemal Demir', email: 'admin.karabuk@replate.com' },
+      },
+    ]);
+    mockPrisma.portalActivityLog.findMany.mockResolvedValueOnce([
+      {
+        id: 'plog_gps',
+        action: 'COURIER_LOCATION_UPDATED',
+        summary: 'Courier updated GPS position to 41.20700, 32.62200',
+        city: 'Karabük',
+        orderId: null,
+        createdAt: new Date('2026-09-11T06:10:00Z'),
+      },
+    ]);
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/couriers/cour_1'), {
+      params: Promise.resolve({ id: 'cour_1' }),
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+
+    expect(mockPrisma.auditLog.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: expect.arrayContaining([
+            { targetId: 'cour_1', targetType: 'USER' },
+            { targetId: { in: ['creq_1'] }, targetType: 'COURIER_REQUEST' },
+            { targetId: { in: ['app_1'] }, targetType: 'COURIER_APPLICATION' },
+          ]),
+        },
+      })
+    );
+
+    const categories = json.activityLogs.map((l: { category: string }) => l.category);
+    expect(categories).toContain('COURIER_REQUEST');
+    expect(categories).toContain('COURIER_PORTAL');
+    expect(categories).toContain('ACCOUNT_AUDIT');
+
+    const auditEntry = json.activityLogs.find(
+      (l: { category: string }) => l.category === 'ACCOUNT_AUDIT'
+    );
+    expect(auditEntry.description).toContain('Approved courier city transfer for Burak Demir');
+    expect(auditEntry.description).toContain('Kemal Demir');
+
+    const requestEntry = json.activityLogs.find(
+      (l: { category: string }) => l.category === 'COURIER_REQUEST'
+    );
+    expect(requestEntry.title).toContain('Karabük → Bolu');
+    expect(requestEntry.description).toContain('Relocating to Bolu campus');
   });
 });

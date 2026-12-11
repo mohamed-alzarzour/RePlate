@@ -17,7 +17,12 @@ const moderateCourierSchema = z.object({
 
 interface CourierActivityLogEntry {
   id: string;
-  category: 'DELIVERY_EVENT' | 'GPS_HEARTBEAT' | 'ACCOUNT_AUDIT' | 'COURIER_PORTAL';
+  category:
+    | 'DELIVERY_EVENT'
+    | 'GPS_HEARTBEAT'
+    | 'ACCOUNT_AUDIT'
+    | 'COURIER_PORTAL'
+    | 'COURIER_REQUEST';
   title: string;
   description: string;
   orderNumber?: string | null;
@@ -164,16 +169,93 @@ export async function GET(
             (o.deliveryCity && canAdminAccessCity(ctx, o.deliveryCity))
         );
 
+    // Safely fetch courier area-change & quit requests + all courier application IDs
+    const courierRequestDelegate = (
+      prisma as unknown as {
+        courierRequest?: {
+          findMany?: (args: {
+            where: { courierId: string };
+            include: {
+              reviewedByAdmin: { select: { name: true; employeeNumber: true } };
+            };
+            orderBy: { createdAt: 'desc' };
+            take: number;
+          }) => Promise<
+            Array<{
+              id: string;
+              type: 'CITY_CHANGE' | 'QUIT_COURIER';
+              currentCity: string | null;
+              requestedCity: string | null;
+              reason: string;
+              status: string;
+              reviewNote: string | null;
+              reviewedAt: Date | null;
+              createdAt: Date;
+              reviewedByAdmin: { name: string; employeeNumber: string | null } | null;
+            }>
+          >;
+        };
+      }
+    ).courierRequest;
+
+    const rawCourierRequests =
+      courierRequestDelegate && typeof courierRequestDelegate.findMany === 'function'
+        ? await courierRequestDelegate.findMany({
+            where: { courierId },
+            include: {
+              reviewedByAdmin: { select: { name: true, employeeNumber: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 50,
+          })
+        : [];
+    const courierRequests = Array.isArray(rawCourierRequests) ? rawCourierRequests : [];
+
+    const courierAppDelegate = (
+      prisma as unknown as {
+        courierApplication?: {
+          findMany?: (args: {
+            where: { userId: string };
+            select: { id: true };
+            take: number;
+          }) => Promise<Array<{ id: string }>>;
+        };
+      }
+    ).courierApplication;
+
+    const rawAppRows =
+      courierAppDelegate && typeof courierAppDelegate.findMany === 'function'
+        ? await courierAppDelegate.findMany({
+            where: { userId: courierId },
+            select: { id: true },
+            take: 20,
+          })
+        : [];
+    const appIds = Array.from(
+      new Set([
+        ...(latestApp ? [latestApp.id] : []),
+        ...(Array.isArray(rawAppRows) ? rawAppRows.map((a) => a.id) : []),
+      ])
+    );
+    const requestIds = courierRequests.map((r) => r.id);
+
     const auditLogs = await prisma.auditLog.findMany({
       where: {
-        targetId: courierId,
-        targetType: 'USER',
+        OR: [
+          { targetId: courierId, targetType: 'USER' },
+          ...(requestIds.length > 0
+            ? [{ targetId: { in: requestIds }, targetType: 'COURIER_REQUEST' }]
+            : []),
+          ...(appIds.length > 0
+            ? [{ targetId: { in: appIds }, targetType: 'COURIER_APPLICATION' }]
+            : []),
+        ],
       },
       include: {
         admin: { select: { name: true, email: true } },
       },
       orderBy: { createdAt: 'desc' },
-      take: 25,
+      take: 60,
     });
 
     let deliveredCount = 0;
@@ -256,12 +338,56 @@ export async function GET(
       });
     }
 
+    for (const req of courierRequests) {
+      const routeLabel =
+        req.type === 'CITY_CHANGE'
+          ? `Area Transfer Request (${req.status}): ${req.currentCity || 'Unassigned'} → ${req.requestedCity || 'Unspecified'}`
+          : `Quit Courier Request (${req.status})`;
+      const reviewSuffix = req.reviewedAt
+        ? ` · Reviewed by ${req.reviewedByAdmin?.name || 'Admin'}${req.reviewNote ? `: "${req.reviewNote}"` : ''}`
+        : '';
+      activityLogs.push({
+        id: `creq-${req.id}`,
+        category: 'COURIER_REQUEST',
+        title: routeLabel,
+        description: `Reason: ${req.reason}${reviewSuffix}`,
+        status: req.status,
+        city: req.requestedCity || req.currentCity || courier.courierProfile?.city || null,
+        timestamp: (req.reviewedAt ?? req.createdAt).toISOString(),
+      });
+    }
+
     for (const log of auditLogs) {
+      const detailsObj =
+        log.details && typeof log.details === 'object' && !Array.isArray(log.details)
+          ? (log.details as Record<string, unknown>)
+          : null;
+      const summary =
+        typeof detailsObj?.summary === 'string' && detailsObj.summary.trim().length > 0
+          ? detailsObj.summary.trim()
+          : null;
+      const reason =
+        typeof detailsObj?.reason === 'string' && detailsObj.reason.trim().length > 0
+          ? detailsObj.reason.trim()
+          : null;
+      const detailCity =
+        typeof detailsObj?.city === 'string' && detailsObj.city.trim().length > 0
+          ? detailsObj.city.trim()
+          : null;
+
+      const adminLine = `By ${log.admin.name} (${log.admin.email})`;
+      const description = summary
+        ? `${summary}${reason ? ` · Note: ${reason}` : ''} — ${adminLine}`
+        : reason
+          ? `${reason} — ${adminLine}`
+          : adminLine;
+
       activityLogs.push({
         id: log.id,
         category: 'ACCOUNT_AUDIT',
         title: log.action.replace(/_/g, ' '),
-        description: `By ${log.admin.name} (${log.admin.email})`,
+        description,
+        city: detailCity,
         timestamp: log.createdAt.toISOString(),
       });
     }
@@ -289,11 +415,12 @@ export async function GET(
     ).portalActivityLog;
 
     if (portalLogModel && typeof portalLogModel.findMany === 'function') {
-      const portalLogs = await portalLogModel.findMany({
+      const rawPortalLogs = await portalLogModel.findMany({
         where: { actorId: courierId, actorRole: 'COURIER' },
         orderBy: { createdAt: 'desc' },
         take: 100,
       });
+      const portalLogs = Array.isArray(rawPortalLogs) ? rawPortalLogs : [];
       for (const pLog of portalLogs) {
         activityLogs.push({
           id: `portal-${pLog.id}`,
