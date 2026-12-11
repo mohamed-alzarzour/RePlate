@@ -28,6 +28,8 @@ import {
   Activity,
   Send,
   UserX,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -167,6 +169,8 @@ export default function AdminDashboard() {
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [health, setHealth] = useState<GovernanceHealthData | null>(null);
+  const [isSlaMonitorOpen, setIsSlaMonitorOpen] = useState(false);
+  const [isRadarOpen, setIsRadarOpen] = useState(true);
   const [triageInputs, setTriageInputs] = useState<Record<string, string>>({});
   const [radarBusyId, setRadarBusyId] = useState<string | null>(null);
   const [radarFeedback, setRadarFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -574,16 +578,34 @@ export default function AdminDashboard() {
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
-                  <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                  <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
                     Uncovered Cities: {health.summary.uncoveredCityCount}
                   </span>
-                  <span className="px-2.5 py-1 rounded-full bg-purple-50 text-purple-800 border border-purple-200">
+                  <span className="px-2.5 py-1 rounded-full bg-purple-50 text-purple-800 border border-purple-200 whitespace-nowrap">
                     Unrouted Tickets: {health.summary.nullRegionTicketCount}
                   </span>
-                  <span className="px-2.5 py-1 rounded-full bg-red-50 text-red-700 border border-red-200">
+                  <span className="px-2.5 py-1 rounded-full bg-red-50 text-red-700 border border-red-200 whitespace-nowrap">
                     Orphaned Work: {health.summary.orphanedModRequestCount + health.summary.orphanedTicketCount}
                   </span>
+                  {health.summary.totalIssues > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsRadarOpen((v) => !v)}
+                      aria-expanded={isRadarOpen}
+                      className="ml-1 inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 hover:bg-gray-100"
+                    >
+                      {isRadarOpen ? (
+                        <>
+                          Fold <ChevronUp className="w-3.5 h-3.5" />
+                        </>
+                      ) : (
+                        <>
+                          Expand <ChevronDown className="w-3.5 h-3.5" />
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -599,7 +621,7 @@ export default function AdminDashboard() {
                 </div>
               )}
 
-              {health.summary.totalIssues > 0 && (
+              {health.summary.totalIssues > 0 && isRadarOpen && (
                 <div className="p-4 space-y-4">
                   {/* Uncovered Cities */}
                   {health.uncoveredCities.length > 0 && (
@@ -764,108 +786,165 @@ export default function AdminDashboard() {
             </div>
           )}
 
-          {/* Regional Admin City-by-City Operational SLA Health Table */}
-          {isRegion && health && health.citySlaHealth.length > 0 && (
-            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
-              <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 bg-gray-50">
-                <div className="flex items-center gap-2">
-                  <Activity className="w-5 h-5 text-indigo-600" />
-                  <div>
-                    <h3 className="font-bold text-sm text-gray-900">
-                      City-by-City Operational Health &amp; SLA Monitor
-                    </h3>
-                    <p className="text-xs text-gray-500">
-                      Live operational bottlenecks across your region&apos;s cities
-                    </p>
+          {/* Regional Admin City-by-City Operational SLA Health Table (Foldable) */}
+          {isRegion && health && health.citySlaHealth.length > 0 && (() => {
+            const totalStuck = health.citySlaHealth.reduce((sum, r) => sum + r.stuckOrdersOver45m, 0);
+            const totalOverdue = health.citySlaHealth.reduce((sum, r) => sum + r.overdueTicketsOver2h, 0);
+            const totalPendingStores = health.citySlaHealth.reduce((sum, r) => sum + r.pendingRestaurantApprovals, 0);
+            return (
+              <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+                <div className="p-4 flex flex-wrap items-center justify-between gap-3 bg-gray-50">
+                  <button
+                    type="button"
+                    onClick={() => setIsSlaMonitorOpen((v) => !v)}
+                    aria-expanded={isSlaMonitorOpen}
+                    className="flex items-center gap-2.5 text-left group flex-1 min-w-[220px]"
+                  >
+                    <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl shrink-0">
+                      <Activity className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-bold text-sm text-gray-900 group-hover:text-indigo-600 transition-colors">
+                        City-by-City Operational Health &amp; SLA Monitor
+                      </h3>
+                      <p className="text-xs text-gray-500">
+                        {health.citySlaHealth.length} monitored cit
+                        {health.citySlaHealth.length === 1 ? 'y' : 'ies'} · Click to{' '}
+                        {isSlaMonitorOpen ? 'collapse' : 'expand'} city breakdown
+                      </p>
+                    </div>
+                  </button>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2.5 py-1 bg-white border border-gray-200 rounded-full text-[11px] font-semibold text-gray-700 whitespace-nowrap">
+                      {health.citySlaHealth.length} Cities
+                    </span>
+                    {totalStuck > 0 && (
+                      <span className="px-2.5 py-1 bg-red-50 text-red-700 border border-red-200 rounded-full text-[11px] font-bold whitespace-nowrap">
+                        {totalStuck} Stuck (&gt;45m)
+                      </span>
+                    )}
+                    {totalOverdue > 0 && (
+                      <span className="px-2.5 py-1 bg-purple-50 text-purple-800 border border-purple-200 rounded-full text-[11px] font-bold whitespace-nowrap">
+                        {totalOverdue} Overdue Tickets
+                      </span>
+                    )}
+                    {totalPendingStores > 0 && (
+                      <span className="px-2.5 py-1 bg-blue-50 text-blue-700 border border-blue-200 rounded-full text-[11px] font-bold whitespace-nowrap">
+                        {totalPendingStores} Pending Stores
+                      </span>
+                    )}
+                    {health.uncoveredCities.length > 0 && (
+                      <Link
+                        href="/admin/users/admins"
+                        className="px-3 py-1 bg-amber-100 text-amber-900 rounded-full text-[11px] font-bold hover:bg-amber-200 whitespace-nowrap"
+                      >
+                        {health.uncoveredCities.length} Uncovered — Assign Admin
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsSlaMonitorOpen((v) => !v)}
+                      aria-expanded={isSlaMonitorOpen}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-gray-200 rounded-xl text-xs font-semibold text-gray-700 hover:bg-gray-100 whitespace-nowrap"
+                    >
+                      {isSlaMonitorOpen ? (
+                        <>
+                          Fold <ChevronUp className="w-4 h-4" />
+                        </>
+                      ) : (
+                        <>
+                          Expand <ChevronDown className="w-4 h-4" />
+                        </>
+                      )}
+                    </button>
                   </div>
                 </div>
-                {health.uncoveredCities.length > 0 && (
-                  <Link
-                    href="/admin/users/admins"
-                    className="px-3 py-1.5 bg-amber-100 text-amber-900 rounded-xl text-xs font-bold hover:bg-amber-200"
-                  >
-                    {health.uncoveredCities.length} Uncovered Cit{health.uncoveredCities.length === 1 ? 'y' : 'ies'} — Assign City Admin
-                  </Link>
+
+                {isSlaMonitorOpen && (
+                  <div className="overflow-x-auto border-t border-gray-100">
+                    <table className="w-full text-xs">
+                      <thead className="bg-gray-50 text-gray-500 uppercase text-[11px] border-b border-gray-100">
+                        <tr>
+                          <th className="px-4 py-2.5 text-left">City</th>
+                          <th className="px-3 py-2.5 text-center">Stuck Orders (&gt;45m)</th>
+                          <th className="px-3 py-2.5 text-center">Unassigned</th>
+                          <th className="px-3 py-2.5 text-center">Overdue Tickets (&gt;2h)</th>
+                          <th className="px-3 py-2.5 text-center">Pending Stores</th>
+                          <th className="px-3 py-2.5 text-center">Courier Apps</th>
+                          <th className="px-3 py-2.5 text-center">Online Couriers</th>
+                          <th className="px-4 py-2.5 text-right">Coverage</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {health.citySlaHealth.slice(0, 15).map((row) => (
+                          <tr key={row.city} className="hover:bg-gray-50/70">
+                            <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">
+                              {row.city}
+                            </td>
+                            <td className="px-3 py-2.5 text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-bold ${
+                                  row.stuckOrdersOver45m > 0
+                                    ? 'bg-red-100 text-red-700'
+                                    : 'text-gray-400'
+                                }`}
+                              >
+                                {row.stuckOrdersOver45m}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-bold ${
+                                  row.unassignedDeliveries > 0
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'text-gray-400'
+                                }`}
+                              >
+                                {row.unassignedDeliveries}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-bold ${
+                                  row.overdueTicketsOver2h > 0
+                                    ? 'bg-purple-100 text-purple-800'
+                                    : 'text-gray-400'
+                                }`}
+                              >
+                                {row.overdueTicketsOver2h}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-medium text-gray-700">
+                              {row.pendingRestaurantApprovals}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-medium text-gray-700">
+                              {row.pendingCourierApps}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-semibold text-emerald-700">
+                              {row.onlineCouriers}
+                            </td>
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              {row.isCovered ? (
+                                <span className="inline-flex items-center px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[10px] font-bold whitespace-nowrap">
+                                  {row.assignedAdminsCount} Admin
+                                  {row.assignedAdminsCount === 1 ? '' : 's'}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 bg-red-50 text-red-700 border border-red-200 rounded-full text-[10px] font-bold whitespace-nowrap">
+                                  Uncovered
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="bg-gray-50 text-gray-500 uppercase text-[11px] border-b border-gray-100">
-                    <tr>
-                      <th className="px-4 py-2.5 text-left">City</th>
-                      <th className="px-3 py-2.5 text-center">Stuck Orders (&gt;45m)</th>
-                      <th className="px-3 py-2.5 text-center">Unassigned</th>
-                      <th className="px-3 py-2.5 text-center">Overdue Tickets (&gt;2h)</th>
-                      <th className="px-3 py-2.5 text-center">Pending Stores</th>
-                      <th className="px-3 py-2.5 text-center">Courier Apps</th>
-                      <th className="px-3 py-2.5 text-center">Online Couriers</th>
-                      <th className="px-4 py-2.5 text-right">Coverage</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {health.citySlaHealth.slice(0, 15).map((row) => (
-                      <tr key={row.city} className="hover:bg-gray-50/70">
-                        <td className="px-4 py-2.5 font-bold text-gray-900">{row.city}</td>
-                        <td className="px-3 py-2.5 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded-full font-bold ${
-                              row.stuckOrdersOver45m > 0
-                                ? 'bg-red-100 text-red-700'
-                                : 'text-gray-400'
-                            }`}
-                          >
-                            {row.stuckOrdersOver45m}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded-full font-bold ${
-                              row.unassignedDeliveries > 0
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'text-gray-400'
-                            }`}
-                          >
-                            {row.unassignedDeliveries}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded-full font-bold ${
-                              row.overdueTicketsOver2h > 0
-                                ? 'bg-purple-100 text-purple-800'
-                                : 'text-gray-400'
-                            }`}
-                          >
-                            {row.overdueTicketsOver2h}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 text-center font-medium text-gray-700">
-                          {row.pendingRestaurantApprovals}
-                        </td>
-                        <td className="px-3 py-2.5 text-center font-medium text-gray-700">
-                          {row.pendingCourierApps}
-                        </td>
-                        <td className="px-3 py-2.5 text-center font-semibold text-emerald-700">
-                          {row.onlineCouriers}
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          {row.isCovered ? (
-                            <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[10px] font-bold">
-                              {row.assignedAdminsCount} Admin{row.assignedAdminsCount === 1 ? '' : 's'}
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 bg-red-50 text-red-700 border border-red-200 rounded-full text-[10px] font-bold">
-                              Uncovered
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Core Platform / Area KPI Cards (Click through to dedicated pages) */}
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">

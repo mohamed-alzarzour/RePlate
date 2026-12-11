@@ -414,54 +414,54 @@ export default function AdminRestaurantsPage() {
                       <p className="font-medium text-gray-800">{r.owner.name}</p>
                       <p className="text-xs text-gray-500">{r.owner.email}</p>
                     </td>
-                    <td className="px-4 py-3">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-blue-50 text-blue-700 rounded-full text-xs font-semibold">
-                        <MapPin className="w-3 h-3" />
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-blue-50 text-blue-700 rounded-full text-xs font-semibold whitespace-nowrap">
+                        <MapPin className="w-3 h-3 shrink-0" />
                         {r.city}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-xs text-gray-600">
+                    <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">
                       <span className="font-semibold text-gray-900">{r._count.menuItems}</span> items ·{' '}
                       <span className="font-semibold text-gray-900">{r._count.orders ?? 0}</span> orders
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 whitespace-nowrap">
                       {!r.isActive ? (
-                        <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700">
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700 whitespace-nowrap">
                           Suspended
                         </span>
                       ) : !r.isApproved ? (
-                        <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 whitespace-nowrap">
                           Pending Approval
                         </span>
                       ) : (
-                        <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-700">
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-700 whitespace-nowrap">
                           Approved &amp; Live
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <Link
                           href={`/restaurants/${r.slug}`}
                           target="_blank"
-                          className="px-2.5 py-1.5 bg-gray-100 text-gray-700 rounded-lg text-xs font-semibold hover:bg-gray-200 inline-flex items-center gap-1"
+                          className="px-2.5 py-1.5 bg-gray-100 text-gray-700 rounded-lg text-xs font-semibold hover:bg-gray-200 inline-flex items-center gap-1 whitespace-nowrap"
                         >
-                          <ExternalLink className="w-3.5 h-3.5" /> Storefront
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" /> Storefront
                         </Link>
                         <button
                           type="button"
                           onClick={() => void openPartnerLogs(r)}
-                          className="px-2.5 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-semibold hover:bg-purple-100 inline-flex items-center gap-1"
+                          className="px-2.5 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-semibold hover:bg-purple-100 inline-flex items-center gap-1 whitespace-nowrap"
                         >
-                          <ScrollText className="w-3.5 h-3.5" /> Partner Logs
+                          <ScrollText className="w-3.5 h-3.5 shrink-0" /> Partner Logs
                         </button>
                         {adminTier === 'REGION' && (
                           <button
                             type="button"
                             onClick={() => setEditingRestaurantId(r.id)}
-                            className="px-2.5 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold hover:bg-indigo-100 inline-flex items-center gap-1"
+                            className="px-2.5 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold hover:bg-indigo-100 inline-flex items-center gap-1 whitespace-nowrap"
                           >
-                            <Pencil className="w-3.5 h-3.5" /> Edit Directly
+                            <Pencil className="w-3.5 h-3.5 shrink-0" /> Edit Directly
                           </button>
                         )}
                         {!isReadOnlyOversight && (

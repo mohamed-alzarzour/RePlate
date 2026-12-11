@@ -159,9 +159,9 @@ export function RescuePickupVerifier({ restaurantId }: RescuePickupVerifierProps
             <QrCode className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="font-bold text-gray-900 flex items-center gap-2">
+            <h3 className="font-bold text-gray-900 flex flex-wrap items-center gap-2">
               Nightly Rescue Pickup Verification
-              <span className="text-xs font-semibold px-2 py-0.5 bg-orange-100 text-orange-700 rounded-full">
+              <span className="text-xs font-semibold px-2.5 py-0.5 bg-orange-100 text-orange-700 rounded-full whitespace-nowrap">
                 {pendingClaims.length} Pending · {pickedUpCount} Picked Up
               </span>
             </h3>
