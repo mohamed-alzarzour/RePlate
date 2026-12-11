@@ -26,6 +26,10 @@ import {
 import Link from 'next/link';
 import Image from 'next/image';
 import { OrderDetailModal } from '@/presentation/components/features/admin/OrderDetailModal';
+import {
+  BanUserModal,
+  type BanDurationChoice,
+} from '@/presentation/components/features/admin/BanUserModal';
 
 interface UserDetails {
   id: string;
@@ -41,6 +45,15 @@ interface UserDetails {
   adminJurisdiction?: string[];
   emailVerified: boolean;
   isActive: boolean;
+  bannedAt?: string | null;
+  banExpiresAt?: string | null;
+  banReason?: string | null;
+  bannedByAdmin?: {
+    id: string;
+    name: string;
+    email: string;
+    employeeNumber: string | null;
+  } | null;
   createdAt: string;
   lastLoginAt: string | null;
   orders: Array<{
@@ -97,6 +110,7 @@ export function UserDetailsModal({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'profile' | 'orders' | 'support'>('profile');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [banModalOpen, setBanModalOpen] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !userId) return;
@@ -128,6 +142,8 @@ export function UserDetailsModal({
     role?: UserDetails['role'];
     emailVerified?: boolean;
     forceSignOut?: boolean;
+    banDuration?: BanDurationChoice;
+    banExpiresAt?: string | null;
     reason?: string;
   }) => {
     if (!user) return;
@@ -148,9 +164,14 @@ export function UserDetailsModal({
               isActive: data.user.isActive,
               role: data.user.role,
               emailVerified: data.user.emailVerified,
+              bannedAt: data.user.bannedAt ?? null,
+              banExpiresAt: data.user.banExpiresAt ?? null,
+              banReason: data.user.banReason ?? null,
+              bannedByAdmin: data.user.bannedByAdmin ?? null,
             }
           : null
       );
+      setBanModalOpen(false);
       setActionFeedback(
         payload.forceSignOut
           ? 'All active sessions revoked (force sign-out) and audit logged.'
@@ -341,12 +362,7 @@ export function UserDetailsModal({
                               disabled={actionBusy}
                               onClick={() => {
                                 if (user.isActive) {
-                                  const rawReason = prompt('Reason for banning this account:');
-                                  if (rawReason === null) return;
-                                  void handlePatchUser({
-                                    isActive: false,
-                                    reason: rawReason.trim() || undefined,
-                                  });
+                                  setBanModalOpen(true);
                                 } else {
                                   void handlePatchUser({ isActive: true });
                                 }
@@ -371,6 +387,41 @@ export function UserDetailsModal({
                         )}
                       </div>
                     </div>
+
+                    {!user.isActive && (
+                      <div className="p-4 bg-red-50 border border-red-200 rounded-xl space-y-1.5 text-xs text-red-900">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-red-800 inline-flex items-center gap-1.5">
+                            <Ban className="w-4 h-4 text-red-600" />
+                            Account Banned
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-full font-bold bg-red-100 text-red-800 border border-red-200">
+                            {user.banExpiresAt
+                              ? `Temporary · Expires ${new Date(user.banExpiresAt).toLocaleString()}`
+                              : 'Permanent Ban (Forever)'}
+                          </span>
+                        </div>
+                        <p className="text-red-900">
+                          <strong>Reason:</strong>{' '}
+                          {user.banReason || 'No specific reason was recorded.'}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] text-red-700">
+                          {user.bannedByAdmin && (
+                            <span>
+                              <strong>Banned by:</strong> {user.bannedByAdmin.name}
+                              {user.bannedByAdmin.employeeNumber
+                                ? ` (${user.bannedByAdmin.employeeNumber})`
+                                : ''}
+                            </span>
+                          )}
+                          {user.bannedAt && (
+                            <span>
+                              <strong>Banned on:</strong> {new Date(user.bannedAt).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     {actionFeedback && (
                       <p className="text-xs font-medium text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
@@ -615,6 +666,25 @@ export function UserDetailsModal({
           orderId={selectedOrderId}
           isOpen={Boolean(selectedOrderId)}
           onClose={() => setSelectedOrderId(null)}
+        />
+      )}
+
+      {user && (
+        <BanUserModal
+          userName={user.name}
+          userEmail={user.email}
+          isOpen={banModalOpen}
+          isSubmitting={actionBusy}
+          error={actionFeedback}
+          onClose={() => setBanModalOpen(false)}
+          onConfirm={(payload) =>
+            handlePatchUser({
+              isActive: false,
+              banDuration: payload.banDuration,
+              banExpiresAt: payload.banExpiresAt,
+              reason: payload.reason,
+            })
+          }
         />
       )}
     </>

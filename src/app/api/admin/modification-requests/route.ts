@@ -21,6 +21,8 @@ function buildStatusFilter(rawStatus: string | null): Prisma.ModificationRequest
       return { status: 'APPROVED' };
     case 'rejected':
       return { status: 'REJECTED' };
+    case 'reverted':
+      return { status: 'REVERTED' };
     case 'all':
       return {};
     default:
@@ -116,7 +118,7 @@ export async function GET(request?: NextRequest) {
     const adminIds = Array.from(
       new Set(
         requests
-          .map((r) => r.assignedAdminId)
+          .flatMap((r) => [r.assignedAdminId, r.revertedByAdminId])
           .filter((id): id is string => typeof id === 'string' && id.length > 0)
       )
     );
@@ -158,18 +160,21 @@ export async function GET(request?: NextRequest) {
       changesRequested: 0,
       approved: 0,
       rejected: 0,
+      reverted: 0,
     };
     for (const bucket of statusBuckets) {
       if (bucket.status === 'PENDING') counts.pending = bucket._count._all;
       if (bucket.status === 'CHANGES_REQUESTED') counts.changesRequested = bucket._count._all;
       if (bucket.status === 'APPROVED') counts.approved = bucket._count._all;
       if (bucket.status === 'REJECTED') counts.rejected = bucket._count._all;
+      if (bucket.status === 'REVERTED') counts.reverted = bucket._count._all;
     }
 
     const enrichedRequests = requests.map((req) => ({
       ...req,
       relatedMenuItem: req.relatedMenuItemId ? menuMap.get(req.relatedMenuItemId) ?? null : null,
       assignedAdmin: req.assignedAdminId ? adminMap.get(req.assignedAdminId) ?? null : null,
+      revertedByAdmin: req.revertedByAdminId ? adminMap.get(req.revertedByAdminId) ?? null : null,
     }));
 
     return NextResponse.json({

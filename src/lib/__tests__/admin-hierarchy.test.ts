@@ -219,17 +219,28 @@ describe('Admin Management Pyramid Hierarchy & Audit Log Scoping', () => {
     expect(canAdminTargetRecipient(cityKarabuk, cityKastamonuImplicit, allAdmins)).toBe(false);
     expect(canAdminTargetRecipient(cityKarabuk, cityKarabuk, allAdmins)).toBe(false);
 
-    // Region admin -> active Super Admins ONLY
+    // Region admin -> active Super Admins (upward) AND subordinate City Admins in Turkey (downward), NEVER other regions
     const regionRecipients = getEligibleSupportRecipients(regionTurkey, allAdmins);
     expect(regionRecipients.regionalAdmins).toEqual([]);
     expect(regionRecipients.superAdmins.map((a) => a.id).sort()).toEqual(['adm_super', 'adm_super_2']);
+    expect(regionRecipients.cityAdmins.map((a) => a.id).sort()).toEqual(['adm_city_kbk', 'adm_city_kst']);
     expect(canAdminTargetRecipient(regionTurkey, superAdmin2, allAdmins)).toBe(true);
+    expect(canAdminTargetRecipient(regionTurkey, cityKarabuk, allAdmins)).toBe(true);
+    expect(canAdminTargetRecipient(regionTurkey, cityKastamonuImplicit, allAdmins)).toBe(true);
     expect(canAdminTargetRecipient(regionTurkey, regionEurope, allAdmins)).toBe(false);
-    expect(canAdminTargetRecipient(regionTurkey, cityKarabuk, allAdmins)).toBe(false);
+    expect(canAdminTargetRecipient(regionTurkey, cityBerlin, allAdmins)).toBe(false);
 
-    // Super admin -> no higher escalation target
+    // Super admin -> any active Regional Admin, any active City Admin, or peer active Super Admin (never inactive or self)
     const superRecipients = getEligibleSupportRecipients(superAdmin, allAdmins);
-    expect(superRecipients.regionalAdmins).toEqual([]);
-    expect(superRecipients.superAdmins).toEqual([]);
+    expect(superRecipients.regionalAdmins.map((a) => a.id).sort()).toEqual(['adm_reg_eu', 'adm_reg_tr']);
+    expect(superRecipients.cityAdmins.map((a) => a.id).sort()).toEqual([
+      'adm_city_ber',
+      'adm_city_kbk',
+      'adm_city_kst',
+    ]);
+    expect(superRecipients.superAdmins.map((a) => a.id)).toEqual(['adm_super_2']);
+    expect(canAdminTargetRecipient(superAdmin, regionTurkey, allAdmins)).toBe(true);
+    expect(canAdminTargetRecipient(superAdmin, cityBerlin, allAdmins)).toBe(true);
+    expect(canAdminTargetRecipient(superAdmin, inactiveSuperAdmin, allAdmins)).toBe(false);
   });
 });

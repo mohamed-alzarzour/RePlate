@@ -387,6 +387,7 @@ describe('Detailed Restaurant Modification Requests API', () => {
       changesRequested: 1,
       approved: 10,
       rejected: 2,
+      reverted: 0,
     });
     expect(json.requests).toHaveLength(1);
     expect(json.requests[0].restaurant.slug).toBe('karabuk-kebap');

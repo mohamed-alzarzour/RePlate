@@ -165,6 +165,7 @@ export function SupportDashboard({
 }: SupportDashboardProps) {
   const searchParams = useSearchParams();
   const deepLinkedTicketId = searchParams.get('ticket');
+  const contactAdminIdParam = searchParams.get('contactAdminId');
 
   const isGlobal = adminTier === 'GLOBAL';
   const isRegion = adminTier === 'REGION';
@@ -195,13 +196,14 @@ export function SupportDashboard({
   const [isUserDetailsOpen, setIsUserDetailsOpen] = useState(false);
   const [inspectOrderId, setInspectOrderId] = useState<string | null>(null);
 
-  // Targeted Admin-to-Admin Ticket Modal
+  // Targeted Admin-to-Admin Ticket Modal (Bidirectional across GLOBAL <-> REGION <-> CITY)
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [recipientsLoading, setRecipientsLoading] = useState(false);
   const [regionalRecipients, setRegionalRecipients] = useState<RecipientOption[]>([]);
   const [superRecipients, setSuperRecipients] = useState<RecipientOption[]>([]);
-  const [recipientGroup, setRecipientGroup] = useState<'REGION' | 'GLOBAL'>(
-    isRegion ? 'GLOBAL' : 'REGION'
+  const [cityRecipients, setCityRecipients] = useState<RecipientOption[]>([]);
+  const [recipientGroup, setRecipientGroup] = useState<'REGION' | 'GLOBAL' | 'CITY'>(
+    isGlobal ? 'REGION' : isRegion ? 'CITY' : 'REGION'
   );
   const [selectedRecipientId, setSelectedRecipientId] = useState('');
   const [newSubject, setNewSubject] = useState('');
@@ -328,7 +330,7 @@ export function SupportDashboard({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [selectedTicket?.messages?.length]);
 
-  const openCreateInternalModal = async () => {
+  const openCreateInternalModal = useCallback(async (preselectAdminId?: string | null) => {
     setCreateModalOpen(true);
     setCreateError(null);
     setSelectedRecipientId('');
@@ -342,21 +344,72 @@ export function SupportDashboard({
       if (!res.ok) throw new Error(data.error || 'Failed to load administrators');
       const regs: RecipientOption[] = data.regionalAdmins || [];
       const sups: RecipientOption[] = data.superAdmins || [];
+      const cities: RecipientOption[] = data.cityAdmins || [];
       setRegionalRecipients(regs);
       setSuperRecipients(sups);
-      if (isRegion || regs.length === 0) {
-        setRecipientGroup('GLOBAL');
-        if (sups.length === 1) setSelectedRecipientId(sups[0].id);
+      setCityRecipients(cities);
+
+      if (preselectAdminId) {
+        if (cities.some((c) => c.id === preselectAdminId)) {
+          setRecipientGroup('CITY');
+          setSelectedRecipientId(preselectAdminId);
+          return;
+        }
+        if (regs.some((r) => r.id === preselectAdminId)) {
+          setRecipientGroup('REGION');
+          setSelectedRecipientId(preselectAdminId);
+          return;
+        }
+        if (sups.some((s) => s.id === preselectAdminId)) {
+          setRecipientGroup('GLOBAL');
+          setSelectedRecipientId(preselectAdminId);
+          return;
+        }
+      }
+
+      if (isGlobal) {
+        if (regs.length > 0) {
+          setRecipientGroup('REGION');
+          if (regs.length === 1) setSelectedRecipientId(regs[0].id);
+        } else if (cities.length > 0) {
+          setRecipientGroup('CITY');
+          if (cities.length === 1) setSelectedRecipientId(cities[0].id);
+        } else {
+          setRecipientGroup('GLOBAL');
+          if (sups.length === 1) setSelectedRecipientId(sups[0].id);
+        }
+      } else if (isRegion) {
+        if (cities.length > 0) {
+          setRecipientGroup('CITY');
+          if (cities.length === 1) setSelectedRecipientId(cities[0].id);
+        } else {
+          setRecipientGroup('GLOBAL');
+          if (sups.length === 1) setSelectedRecipientId(sups[0].id);
+        }
       } else {
-        setRecipientGroup('REGION');
-        if (regs.length === 1) setSelectedRecipientId(regs[0].id);
+        if (regs.length > 0) {
+          setRecipientGroup('REGION');
+          if (regs.length === 1) setSelectedRecipientId(regs[0].id);
+        } else {
+          setRecipientGroup('GLOBAL');
+          if (sups.length === 1) setSelectedRecipientId(sups[0].id);
+        }
       }
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : 'Failed to load recipient admins');
     } finally {
       setRecipientsLoading(false);
     }
-  };
+  }, [isGlobal, isRegion]);
+
+  // Deep-link from Audit Logs "Message Admin" button (?contactAdminId=...)
+  useEffect(() => {
+    if (!contactAdminIdParam) return;
+    const t = window.setTimeout(() => {
+      void openCreateInternalModal(contactAdminIdParam);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [contactAdminIdParam, openCreateInternalModal]);
 
   const handleCreateInternalTicket = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -457,6 +510,7 @@ export function SupportDashboard({
   const hubTabs: Array<{ id: HubTab; label: string; icon: React.ReactNode }> = isGlobal
     ? [
         { id: 'admin_inbox', label: 'Admin Requests to Me', icon: <Inbox className="w-4 h-4" /> },
+        { id: 'admin_sent', label: 'Sent by Me', icon: <SendHorizontal className="w-4 h-4" /> },
         { id: 'admin_all', label: 'All Admin Escalations', icon: <Shield className="w-4 h-4" /> },
         {
           id: 'customer_oversight',
@@ -471,10 +525,10 @@ export function SupportDashboard({
             label: 'Customer Tickets',
             icon: <MessageSquare className="w-4 h-4" />,
           },
-          { id: 'admin_inbox', label: 'Admin Requests to Me', icon: <Inbox className="w-4 h-4" /> },
+          { id: 'admin_inbox', label: 'Admin Inbox', icon: <Inbox className="w-4 h-4" /> },
           {
             id: 'admin_sent',
-            label: 'Contact Super Admin',
+            label: 'Sent to Admins',
             icon: <SendHorizontal className="w-4 h-4" />,
           },
         ]
@@ -485,14 +539,23 @@ export function SupportDashboard({
             icon: <MessageSquare className="w-4 h-4" />,
           },
           {
+            id: 'admin_inbox',
+            label: 'From Supervisors (Inbox)',
+            icon: <Inbox className="w-4 h-4" />,
+          },
+          {
             id: 'admin_sent',
-            label: 'Contact Regional / Super Admin',
+            label: 'My Sent Escalations',
             icon: <SendHorizontal className="w-4 h-4" />,
           },
         ];
 
   const activeRecipientChoices =
-    recipientGroup === 'REGION' ? regionalRecipients : superRecipients;
+    recipientGroup === 'REGION'
+      ? regionalRecipients
+      : recipientGroup === 'CITY'
+        ? cityRecipients
+        : superRecipients;
 
   return (
     <div className="container mx-auto px-4 py-6 max-w-7xl space-y-4">
@@ -544,16 +607,18 @@ export function SupportDashboard({
             </div>
           )}
 
-          {!isGlobal && (
-            <button
-              type="button"
-              onClick={() => void openCreateInternalModal()}
-              className="px-4 py-2.5 bg-purple-600 text-white rounded-xl text-xs font-bold hover:bg-purple-700 inline-flex items-center gap-1.5 shadow-sm"
-            >
-              <Plus className="w-4 h-4" />
-              {isRegion ? 'Message a Super Admin' : 'Contact Regional / Super Admin'}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void openCreateInternalModal()}
+            className="px-4 py-2.5 bg-purple-600 text-white rounded-xl text-xs font-bold hover:bg-purple-700 inline-flex items-center gap-1.5 shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            {isGlobal
+              ? 'Message Regional / City Admin'
+              : isRegion
+                ? 'Message City / Super Admin'
+                : 'Contact Regional / Super Admin'}
+          </button>
         </div>
       </div>
 
@@ -1051,9 +1116,13 @@ export function SupportDashboard({
                 </div>
               )}
 
-              {/* City Admin can toggle Regional Admin vs Super Admin */}
-              {isCity && (
-                <div className="grid grid-cols-2 gap-2">
+              {/* Recipient Tier Switcher (Bidirectional Pyramid) */}
+              <div
+                className={`grid gap-2 ${
+                  isGlobal ? 'grid-cols-3' : 'grid-cols-2'
+                }`}
+              >
+                {(isCity || isGlobal) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1068,39 +1137,73 @@ export function SupportDashboard({
                   >
                     <p className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
                       <Globe className="w-3.5 h-3.5 text-indigo-600" />
-                      Regional Admin ({regionalRecipients.length})
+                      Regional Admins ({regionalRecipients.length})
                     </p>
                     <p className="text-[11px] text-gray-500 mt-0.5">
-                      Escalate to a specific Regional Admin overseeing your area
+                      {isGlobal
+                        ? 'Message a specific Regional Admin directly'
+                        : 'Escalate to a Regional Admin overseeing your area'}
                     </p>
                   </button>
+                )}
+
+                {(isRegion || isGlobal) && (
                   <button
                     type="button"
                     onClick={() => {
-                      setRecipientGroup('GLOBAL');
-                      setSelectedRecipientId(superRecipients[0]?.id || '');
+                      setRecipientGroup('CITY');
+                      setSelectedRecipientId(cityRecipients[0]?.id || '');
                     }}
                     className={`p-3 rounded-xl border text-left transition-all ${
-                      recipientGroup === 'GLOBAL'
-                        ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-100'
+                      recipientGroup === 'CITY'
+                        ? 'bg-blue-50 border-blue-500 ring-2 ring-blue-100'
                         : 'border-gray-200 hover:bg-gray-50'
                     }`}
                   >
-                    <p className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
-                      <Crown className="w-3.5 h-3.5 text-purple-600" />
-                      Super Admin ({superRecipients.length})
+                    <p className="text-xs font-bold text-blue-900 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                      City Admins ({cityRecipients.length})
                     </p>
                     <p className="text-[11px] text-gray-500 mt-0.5">
-                      Contact a specific Global Super Admin directly
+                      {isGlobal
+                        ? 'Message any City Admin directly'
+                        : 'Follow up with a City Admin in your region'}
                     </p>
                   </button>
-                </div>
-              )}
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecipientGroup('GLOBAL');
+                    setSelectedRecipientId(superRecipients[0]?.id || '');
+                  }}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    recipientGroup === 'GLOBAL'
+                      ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-100'
+                      : 'border-gray-200 hover:bg-gray-50'
+                  }`}
+                >
+                  <p className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
+                    <Crown className="w-3.5 h-3.5 text-purple-600" />
+                    Super Admins ({superRecipients.length})
+                  </p>
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    Contact a specific Global Super Admin directly
+                  </p>
+                </button>
+              </div>
 
               {/* Explicit Recipient Selector */}
               <div>
                 <label className="block text-xs font-bold text-gray-700 mb-2">
-                  Select Specific {recipientGroup === 'REGION' ? 'Regional Admin' : 'Super Admin'} *
+                  Select Specific{' '}
+                  {recipientGroup === 'REGION'
+                    ? 'Regional Admin'
+                    : recipientGroup === 'CITY'
+                      ? 'City Admin'
+                      : 'Super Admin'}{' '}
+                  *
                 </label>
                 {recipientsLoading ? (
                   <div className="py-6 text-center text-gray-400">
@@ -1108,7 +1211,12 @@ export function SupportDashboard({
                   </div>
                 ) : activeRecipientChoices.length === 0 ? (
                   <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3">
-                    No active {recipientGroup === 'REGION' ? 'Regional Admins' : 'Super Admins'}{' '}
+                    No active{' '}
+                    {recipientGroup === 'REGION'
+                      ? 'Regional Admins'
+                      : recipientGroup === 'CITY'
+                        ? 'City Admins in your scope'
+                        : 'Super Admins'}{' '}
                     found.
                   </p>
                 ) : (
@@ -1144,7 +1252,9 @@ export function SupportDashboard({
                               {admin.jobTitle ||
                                 (admin.adminTier === 'GLOBAL'
                                   ? 'Super Administrator'
-                                  : `Regional Admin (${admin.adminScopeRegion || ''})`)}{' '}
+                                  : admin.adminTier === 'REGION'
+                                    ? `Regional Admin (${admin.adminScopeRegion || ''})`
+                                    : `City Admin (${(admin.adminJurisdiction || []).join(', ')})`)}{' '}
                               · {admin.email}
                             </p>
                           </div>

@@ -184,6 +184,12 @@ export async function GET(request: NextRequest) {
               adminJurisdiction: true,
               role: true,
               isActive: true,
+              bannedAt: true,
+              banExpiresAt: true,
+              banReason: true,
+              bannedByAdmin: {
+                select: { id: true, name: true, employeeNumber: true },
+              },
               emailVerified: true,
               createdAt: true,
               lastLoginAt: true,

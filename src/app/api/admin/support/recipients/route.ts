@@ -46,12 +46,13 @@ export async function GET() {
       isActive: true,
     };
 
-    const { regionalAdmins, superAdmins } = getEligibleSupportRecipients(callerNode, allAdmins);
+    const { regionalAdmins, superAdmins, cityAdmins } = getEligibleSupportRecipients(callerNode, allAdmins);
 
     return NextResponse.json({
       callerTier: ctx.adminTier,
       regionalAdmins,
       superAdmins,
+      cityAdmins,
     });
   } catch (error) {
     console.error(

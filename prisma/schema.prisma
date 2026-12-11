@@ -32,6 +32,10 @@ model User {
   pendingEmailToken String?   @unique
   pendingEmailExpires DateTime?
   isActive                Boolean   @default(true)
+  bannedAt                DateTime?
+  banExpiresAt            DateTime? // null = permanent ban when isActive=false; future DateTime = temporary timed ban
+  banReason               String?
+  bannedByAdminId         String?
   tokenVersion            Int       @default(0) // Incremented on ban or password change to revoke JWTs
   lastLoginAt             DateTime?
   fcmToken                String?   // Firebase Cloud Messaging token for push notifications
@@ -53,6 +57,8 @@ model User {
   // Relations
   supervisor        User?              @relation("AdminHierarchy", fields: [supervisorId], references: [id], onDelete: SetNull)
   subordinates      User[]             @relation("AdminHierarchy")
+  bannedByAdmin     User?              @relation("BannedUsers", fields: [bannedByAdminId], references: [id], onDelete: SetNull)
+  bannedUsers       User[]             @relation("BannedUsers")
   ownedRestaurants  Restaurant[]
   orders            Order[]            @relation("CustomerOrders")
   courierDeliveries Order[]            @relation("CourierDeliveries")
@@ -73,6 +79,7 @@ model User {
   reviewedCourierApplications CourierApplication[]        @relation("ReviewedCourierApplications")
   courierApplicationMessages  CourierApplicationMessage[] @relation("CourierApplicationMessages")
   deliveryPricingUpdates      DeliveryPricingRule[]       @relation("DeliveryPricingUpdates")
+  portalActivityLogs          PortalActivityLog[]         @relation("PortalActivityActor")
 
 
 
@@ -233,6 +240,8 @@ model Restaurant {
   isRescueActive      Boolean   @default(false)  // Is rescue mode currently active
   closedEarlyUntil    DateTime?                  // When in future, store closed early until next scheduled opening
   closedEarlyReason   String?                    // Optional owner-entered early closure reason
+  autoOpenEnabled     Boolean   @default(true)   // true = auto-open daily on schedule; false = stays closed until owner presses "Open Store Now"
+  manualOpenDate      String?                    // YYYY-MM-DD in restaurant's local timezone when manually opened for that day
   timezone            String?                    // Optional IANA timezone override (e.g. "Europe/Berlin")
   isFeatured          Boolean   @default(false)  // Regional Admin homepage merchandising flag
   featuredRank        Int?                       // Optional sort priority for featured restaurants
@@ -259,6 +268,7 @@ model Restaurant {
   offers              Offer[]
   tasks               RestaurantTask[]
   modificationRequests ModificationRequest[]
+  portalActivityLogs  PortalActivityLog[]
 
   @@index([slug])
   @@index([ownerId])
@@ -967,6 +977,9 @@ model ModificationRequest {
   adminComment    String?            // Keeping for backward compat if needed, or alias adminNote
   
   relatedMenuItemId String?        // If this request is for a specific menu item
+  revertedAt        DateTime?      // When an APPROVED modification was rolled back to originalData
+  revertedByAdminId String?        // Admin who reverted an APPROVED modification
+  revertReason      String?        // Mandatory reason recorded when reverting an APPROVED modification
 
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
@@ -991,6 +1004,7 @@ enum ModificationStatus {
   APPROVED
   REJECTED
   CHANGES_REQUESTED
+  REVERTED
 }
 
 // =============================================================================
@@ -1257,4 +1271,29 @@ model SystemSetting {
   updatedAt        DateTime @updatedAt
 
   @@map("system_settings")
+}
+
+// =============================================================================
+// ADMIN-ONLY PARTNER & COURIER PORTAL ACTIVITY LOGS (Forensic Support Trail)
+// =============================================================================
+
+model PortalActivityLog {
+  id           String   @id @default(cuid())
+  actorId      String
+  actorRole    String   // "RESTAURANT_OWNER" | "COURIER"
+  restaurantId String?
+  orderId      String?
+  city         String?
+  action       String   // e.g. "ORDER_ACCEPTED", "EARLY_CLOSE", "MANUAL_OPEN", "MENU_ITEM_EDITED", "COURIER_ONLINE", "DELIVERY_ACCEPTED"
+  summary      String
+  details      Json?
+  createdAt    DateTime @default(now())
+
+  actor      User        @relation("PortalActivityActor", fields: [actorId], references: [id], onDelete: Cascade)
+  restaurant Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([restaurantId, createdAt])
+  @@index([city, actorRole, createdAt])
+  @@map("portal_activity_logs")
 }

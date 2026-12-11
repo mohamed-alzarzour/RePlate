@@ -30,10 +30,11 @@ import {
   Globe,
   ShieldAlert,
   UserMinus,
+  RotateCcw,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
-type StatusTab = 'pending' | 'changes_requested' | 'approved' | 'rejected' | 'all';
+type StatusTab = 'pending' | 'changes_requested' | 'approved' | 'rejected' | 'reverted' | 'all';
 
 interface ModificationRequest {
   id: string;
@@ -46,6 +47,15 @@ interface ModificationRequest {
   adminNote?: string | null;
   assignedAdminId?: string | null;
   relatedMenuItemId?: string | null;
+  revertedAt?: string | null;
+  revertedByAdminId?: string | null;
+  revertReason?: string | null;
+  revertedByAdmin?: {
+    id: string;
+    name: string;
+    email: string;
+    employeeNumber: string | null;
+  } | null;
   targetCity: string;
   assignedAdmin?: {
     id: string;
@@ -103,6 +113,7 @@ interface StatusCounts {
   changesRequested: number;
   approved: number;
   rejected: number;
+  reverted: number;
 }
 
 const IMAGE_KEYS = new Set(['imageUrl', 'coverImage']);
@@ -579,6 +590,7 @@ export default function AdminRequestsPage() {
     changesRequested: 0,
     approved: 0,
     rejected: 0,
+    reverted: 0,
   });
   const [statusTab, setStatusTab] = useState<StatusTab>('pending');
   const [scopeMode, setScopeMode] = useState<'region' | 'direct'>('region');
@@ -589,7 +601,7 @@ export default function AdminRequestsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [activeRequest, setActiveRequest] = useState<ModificationRequest | null>(null);
-  const [actionType, setActionType] = useState<'REJECT' | 'REQUEST_CHANGES' | null>(null);
+  const [actionType, setActionType] = useState<'REJECT' | 'REQUEST_CHANGES' | 'REVERT' | null>(null);
   const [note, setNote] = useState('');
   const [processingId, setProcessingId] = useState<string | null>(null);
 
@@ -645,7 +657,7 @@ export default function AdminRequestsPage() {
 
   const executeAction = async (
     id: string,
-    action: 'CLAIM' | 'UNCLAIM' | 'APPROVE' | 'REJECT' | 'REQUEST_CHANGES',
+    action: 'CLAIM' | 'UNCLAIM' | 'APPROVE' | 'REJECT' | 'REQUEST_CHANGES' | 'REVERT',
     noteVal?: string
   ) => {
     setProcessingId(id);
@@ -690,6 +702,7 @@ export default function AdminRequestsPage() {
     { id: 'pending', label: 'Needs Review', badge: counts.pending + counts.changesRequested },
     { id: 'changes_requested', label: 'Changes Requested', badge: counts.changesRequested },
     { id: 'approved', label: 'Approved', badge: counts.approved },
+    { id: 'reverted', label: 'Reverted', badge: counts.reverted },
     { id: 'rejected', label: 'Rejected', badge: counts.rejected },
     { id: 'all', label: 'All History' },
   ];
@@ -698,6 +711,8 @@ export default function AdminRequestsPage() {
     switch (status) {
       case 'APPROVED':
         return 'bg-green-100 text-green-800 border-green-200';
+      case 'REVERTED':
+        return 'bg-purple-100 text-purple-800 border-purple-200';
       case 'REJECTED':
         return 'bg-red-100 text-red-800 border-red-200';
       case 'CHANGES_REQUESTED':
@@ -998,7 +1013,29 @@ export default function AdminRequestsPage() {
                     proposed={req.data}
                     type={req.type}
                   />
-                  {req.adminNote && (
+                  {req.status === 'REVERTED' && (
+                    <div className="p-3.5 bg-purple-50 rounded-xl text-sm text-purple-900 border border-purple-200 flex items-start gap-2">
+                      <RotateCcw className="w-4 h-4 text-purple-600 shrink-0 mt-0.5" />
+                      <div>
+                        <strong>Reverted to Previous State</strong>
+                        {req.revertedByAdmin && (
+                          <span className="text-xs text-purple-700 ml-1.5">
+                            by {req.revertedByAdmin.name}
+                            {req.revertedByAdmin.employeeNumber
+                              ? ` (${req.revertedByAdmin.employeeNumber})`
+                              : ''}
+                          </span>
+                        )}
+                        {req.revertedAt && (
+                          <span className="text-xs text-purple-600 ml-1.5">
+                            · {new Date(req.revertedAt).toLocaleString()}
+                          </span>
+                        )}
+                        {req.revertReason && <p className="mt-1 text-xs">{req.revertReason}</p>}
+                      </div>
+                    </div>
+                  )}
+                  {req.adminNote && req.status !== 'REVERTED' && (
                     <div className="p-3.5 bg-orange-50 rounded-xl text-sm text-orange-900 border border-orange-200 flex items-start gap-2">
                       <ArrowRight className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
                       <div>
@@ -1007,6 +1044,27 @@ export default function AdminRequestsPage() {
                     </div>
                   )}
                 </div>
+
+                {/* Revert Footer for Approved Requests (City & Regional Admins) */}
+                {req.status === 'APPROVED' && !isReadOnlyOversight && (
+                  <div className="p-4 bg-amber-50/50 border-t border-amber-100 flex flex-wrap items-center justify-between gap-2.5">
+                    <p className="text-xs text-amber-900">
+                      Changed your mind or Regional Admin disapproved this edit? Restore the previous live values cleanly.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={processingId === req.id}
+                      onClick={() => {
+                        setActiveRequest(req);
+                        setActionType('REVERT');
+                        setNote('');
+                      }}
+                      className="px-4 py-2 bg-white border border-amber-300 text-amber-800 rounded-xl hover:bg-amber-100 font-semibold text-xs inline-flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-4 h-4" /> Revert to Previous
+                    </button>
+                  </div>
+                )}
 
                 {/* Action Footer */}
                 {isActionable && (
@@ -1101,16 +1159,34 @@ export default function AdminRequestsPage() {
             >
               <div className="p-6">
                 <h3 className="text-lg font-bold text-gray-900 mb-1">
-                  {actionType === 'REJECT' ? 'Reject Adjustment Request' : 'Request Partner Changes'}
+                  {actionType === 'REJECT'
+                    ? 'Reject Adjustment Request'
+                    : actionType === 'REVERT'
+                      ? 'Revert Approved Edit to Previous State'
+                      : 'Request Partner Changes'}
                 </h3>
                 <p className="text-sm text-gray-500 mb-4">
-                  Provide clear feedback for <strong>{activeRequest.restaurant.name}</strong>. They
-                  will receive an instant in-app notification.
+                  {actionType === 'REVERT' ? (
+                    <>
+                      This will restore the previous live values on{' '}
+                      <strong>{activeRequest.restaurant.name}</strong> (or hide a newly published
+                      dish) and notify the restaurant owner with your explanation.
+                    </>
+                  ) : (
+                    <>
+                      Provide clear feedback for <strong>{activeRequest.restaurant.name}</strong>.
+                      They will receive an instant in-app notification.
+                    </>
+                  )}
                 </p>
                 <textarea
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Explain what needs correction or why this adjustment was rejected..."
+                  placeholder={
+                    actionType === 'REVERT'
+                      ? 'Explain why this approved edit is being reverted (e.g. Regional Admin disapproved the change)...'
+                      : 'Explain what needs correction or why this adjustment was rejected...'
+                  }
                   className="w-full p-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-red-500 outline-none h-32 resize-none text-sm"
                   autoFocus
                 />
@@ -1129,17 +1205,23 @@ export default function AdminRequestsPage() {
                 <button
                   type="button"
                   onClick={() => executeAction(activeRequest.id, actionType, note.trim())}
-                  disabled={!note.trim() || processingId === activeRequest.id}
+                  disabled={note.trim().length < 3 || processingId === activeRequest.id}
                   className={`px-4 py-2 text-sm text-white rounded-xl font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 ${
                     actionType === 'REJECT'
                       ? 'bg-red-600 hover:bg-red-700'
-                      : 'bg-orange-500 hover:bg-orange-600'
+                      : actionType === 'REVERT'
+                        ? 'bg-purple-600 hover:bg-purple-700'
+                        : 'bg-orange-500 hover:bg-orange-600'
                   }`}
                 >
                   {processingId === activeRequest.id && (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   )}
-                  {actionType === 'REJECT' ? 'Confirm Reject' : 'Send Feedback'}
+                  {actionType === 'REJECT'
+                    ? 'Confirm Reject'
+                    : actionType === 'REVERT'
+                      ? 'Confirm Revert to Previous'
+                      : 'Send Feedback'}
                 </button>
               </div>
             </motion.div>

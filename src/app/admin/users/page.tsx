@@ -20,6 +20,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { UserDetailsModal } from '@/presentation/components/features/admin/UserDetailsModal';
+import {
+  BanUserModal,
+  type BanSubmission,
+} from '@/presentation/components/features/admin/BanUserModal';
 
 interface AdminUserRow {
   id: string;
@@ -34,6 +38,10 @@ interface AdminUserRow {
   adminJurisdiction?: string[];
   role: 'CUSTOMER' | 'RESTAURANT_OWNER' | 'COURIER' | 'ADMIN';
   isActive: boolean;
+  bannedAt?: string | null;
+  banExpiresAt?: string | null;
+  banReason?: string | null;
+  bannedByAdmin?: { id: string; name: string; employeeNumber: string | null } | null;
   emailVerified: boolean;
   createdAt: string;
   lastLoginAt: string | null;
@@ -61,6 +69,8 @@ export default function AdminUsersPage() {
   const [total, setTotal] = useState(0);
 
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [banTarget, setBanTarget] = useState<AdminUserRow | null>(null);
+  const [banError, setBanError] = useState<string | null>(null);
 
   const fetchUsers = useCallback(async () => {
     setIsLoading(true);
@@ -104,11 +114,10 @@ export default function AdminUsersPage() {
 
   const handleToggleBan = async (user: AdminUserRow) => {
     if (isReadOnlyOversight) return;
-    let reason: string | undefined;
     if (user.isActive) {
-      const raw = prompt(`Reason for banning ${user.name}:`);
-      if (raw === null) return;
-      reason = raw.trim() || undefined;
+      setBanError(null);
+      setBanTarget(user);
+      return;
     }
     setActionLoading(user.id);
     setError(null);
@@ -116,13 +125,40 @@ export default function AdminUsersPage() {
       const res = await fetch(`/api/admin/users/${encodeURIComponent(user.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isActive: !user.isActive, reason }),
+        body: JSON.stringify({ isActive: true }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to update user');
+      if (!res.ok) throw new Error(data.error || 'Failed to reinstate user');
       await fetchUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update user');
+      setError(err instanceof Error ? err.message : 'Failed to reinstate user');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleConfirmBan = async (payload: BanSubmission) => {
+    if (!banTarget) return;
+    setActionLoading(banTarget.id);
+    setBanError(null);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(banTarget.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          isActive: false,
+          banDuration: payload.banDuration,
+          banExpiresAt: payload.banExpiresAt,
+          reason: payload.reason,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to ban user');
+      setBanTarget(null);
+      await fetchUsers();
+    } catch (err) {
+      setBanError(err instanceof Error ? err.message : 'Failed to ban user');
     } finally {
       setActionLoading(null);
     }
@@ -367,8 +403,17 @@ export default function AdminUsersPage() {
                           u.isActive ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
                         }`}
                       >
-                        {u.isActive ? 'Active' : 'Banned'}
+                        {u.isActive
+                          ? 'Active'
+                          : u.banExpiresAt
+                            ? `Banned until ${new Date(u.banExpiresAt).toLocaleDateString()}`
+                            : 'Banned (Forever)'}
                       </span>
+                      {!u.isActive && u.banReason && (
+                        <p className="text-[11px] text-red-600 mt-0.5 max-w-[200px] truncate" title={u.banReason}>
+                          {u.banReason}
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-xs text-gray-500">
                       {new Date(u.createdAt).toLocaleDateString()}
@@ -449,6 +494,18 @@ export default function AdminUsersPage() {
           onClose={() => setSelectedUserId(null)}
           onUpdated={() => void fetchUsers()}
           readOnly={isReadOnlyOversight}
+        />
+      )}
+
+      {banTarget && (
+        <BanUserModal
+          userName={banTarget.name}
+          userEmail={banTarget.email}
+          isOpen={Boolean(banTarget)}
+          isSubmitting={actionLoading === banTarget.id}
+          error={banError}
+          onClose={() => setBanTarget(null)}
+          onConfirm={handleConfirmBan}
         />
       )}
     </div>

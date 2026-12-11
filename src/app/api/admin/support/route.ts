@@ -98,13 +98,14 @@ export async function GET(request: NextRequest) {
 
     if (channel === TicketChannel.ADMIN_INTERNAL) {
       if (ctx.isGlobal) {
-        const box = rawBox === 'all' ? 'all' : 'inbox';
+        const box = rawBox === 'all' ? 'all' : rawBox === 'sent' ? 'sent' : 'inbox';
         baseWhere =
           box === 'all'
             ? { channel: TicketChannel.ADMIN_INTERNAL }
-            : { channel: TicketChannel.ADMIN_INTERNAL, targetAdminId: ctx.adminId };
+            : box === 'sent'
+              ? { channel: TicketChannel.ADMIN_INTERNAL, userId: ctx.adminId }
+              : { channel: TicketChannel.ADMIN_INTERNAL, targetAdminId: ctx.adminId };
         if (box === 'all') {
-          // Viewing another Super Admin's direct threads is oversight-only; own threads remain interactive per ticket
           readOnly = false;
         }
       } else if (ctx.adminTier === 'REGION') {
@@ -114,8 +115,12 @@ export async function GET(request: NextRequest) {
             ? { channel: TicketChannel.ADMIN_INTERNAL, userId: ctx.adminId }
             : { channel: TicketChannel.ADMIN_INTERNAL, targetAdminId: ctx.adminId };
       } else {
-        // CITY admin sees direct admin tickets they opened
-        baseWhere = { channel: TicketChannel.ADMIN_INTERNAL, userId: ctx.adminId };
+        // CITY admin supports both incoming supervisor tickets (inbox) and outgoing escalations (sent)
+        const box = rawBox === 'inbox' ? 'inbox' : 'sent';
+        baseWhere =
+          box === 'inbox'
+            ? { channel: TicketChannel.ADMIN_INTERNAL, targetAdminId: ctx.adminId }
+            : { channel: TicketChannel.ADMIN_INTERNAL, userId: ctx.adminId };
       }
     } else {
       // CUSTOMER_SUPPORT channel

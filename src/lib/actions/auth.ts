@@ -103,25 +103,44 @@ export async function loginAction(
     const email = normalizeEmail(validated.data.email);
 
     // Only disclose suspension status AFTER validating the password (prevents unauthenticated email enumeration)
+    // Also auto-reinstate expired temporary bans seamlessly so users are never stuck banned past expiry.
     const candidate = await prisma.user.findUnique({
       where: { email },
-      select: { isActive: true, passwordHash: true },
+      select: { isActive: true, banExpiresAt: true, banReason: true, passwordHash: true },
     });
     if (candidate && !candidate.isActive) {
-      const matchesPassword = await bcrypt.compare(validated.data.password, candidate.passwordHash);
-      if (matchesPassword) {
-        const settings = await getPlatformSettings();
-        const contactParts = [
-          settings.supportEmail,
-          settings.supportPhone ? `or ${settings.supportPhone}` : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        return {
-          success: false,
-          suspended: true,
-          error: `Your account has been suspended or deactivated. Please contact ${contactParts} for assistance.`,
-        };
+      const now = new Date();
+      if (candidate.banExpiresAt && candidate.banExpiresAt <= now) {
+        await prisma.user.update({
+          where: { email },
+          data: {
+            isActive: true,
+            bannedAt: null,
+            banExpiresAt: null,
+            banReason: null,
+            bannedByAdminId: null,
+          },
+        });
+      } else {
+        const matchesPassword = await bcrypt.compare(validated.data.password, candidate.passwordHash);
+        if (matchesPassword) {
+          const settings = await getPlatformSettings();
+          const contactParts = [
+            settings.supportEmail,
+            settings.supportPhone ? `or ${settings.supportPhone}` : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const durationText = candidate.banExpiresAt
+            ? `temporarily suspended until ${candidate.banExpiresAt.toLocaleString()}`
+            : 'permanently suspended';
+          const reasonText = candidate.banReason ? ` Reason: ${candidate.banReason}.` : '';
+          return {
+            success: false,
+            suspended: true,
+            error: `Your account is ${durationText}.${reasonText} Please contact ${contactParts} for assistance.`,
+          };
+        }
       }
     }
 

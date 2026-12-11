@@ -56,6 +56,7 @@ export const ALL_AUDIT_ACTIONS = [
   'MOD_REQUEST_APPROVED',
   'MOD_REQUEST_REJECTED',
   'MOD_REQUEST_CHANGES_REQUESTED',
+  'MOD_REQUEST_REVERTED',
 ] as const;
 
 export type AuditAction = (typeof ALL_AUDIT_ACTIONS)[number];

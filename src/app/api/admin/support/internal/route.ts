@@ -36,13 +36,6 @@ export async function POST(request: NextRequest) {
     }
     const { ctx } = authRes;
 
-    if (ctx.isGlobal) {
-      return NextResponse.json(
-        { error: 'Super Admins sit at the top of the support hierarchy and respond to incoming admin tickets.' },
-        { status: 400 }
-      );
-    }
-
     const body = await request.json();
     const parsed = createInternalTicketSchema.safeParse(body);
     if (!parsed.success) {
@@ -149,7 +142,7 @@ export async function POST(request: NextRequest) {
         userId: targetNode.id,
         type: 'SYSTEM',
         title: 'Direct Admin Support Request',
-        message: `${callerNode.name} (${ctx.adminTier === 'REGION' ? ctx.adminScopeRegion || 'Region' : ctx.adminJurisdiction.join(', ')}) sent you: "${subject}".`,
+        message: `${callerNode.name} (${ctx.adminTier === 'GLOBAL' ? 'Super Admin' : ctx.adminTier === 'REGION' ? ctx.adminScopeRegion || 'Region' : ctx.adminJurisdiction.join(', ')}) sent you: "${subject}".`,
         region: senderRegion,
         data: {
           ticketId: ticket.id,
@@ -165,7 +158,7 @@ export async function POST(request: NextRequest) {
       targetId: ticket.id,
       targetType: 'TICKET',
       details: buildRichAuditDetails({
-        summary: `Sent direct admin support ticket "${subject}" to ${targetNode.name} (${targetNode.adminTier === 'GLOBAL' ? 'Super Admin' : 'Regional Admin'})`,
+        summary: `Sent direct admin support ticket "${subject}" to ${targetNode.name} (${targetNode.adminTier === 'GLOBAL' ? 'Super Admin' : targetNode.adminTier === 'REGION' ? 'Regional Admin' : 'City Admin'})`,
         entityName: subject,
         city: senderRegion,
         metadata: {

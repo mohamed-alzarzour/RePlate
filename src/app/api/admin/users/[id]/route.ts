@@ -49,6 +49,18 @@ export async function GET(
         adminJurisdiction: true,
         emailVerified: true,
         isActive: true,
+        bannedAt: true,
+        banExpiresAt: true,
+        banReason: true,
+        bannedByAdminId: true,
+        bannedByAdmin: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            employeeNumber: true,
+          },
+        },
         createdAt: true,
         lastLoginAt: true,
         orders: {
@@ -91,6 +103,30 @@ export async function GET(
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
+    // Automatically reinstate expired temporary bans on admin inspection
+    let effectiveUser = user;
+    if (!user.isActive && user.banExpiresAt && new Date(user.banExpiresAt) <= new Date()) {
+      await prisma.user.update({
+        where: { id: userId },
+        data: {
+          isActive: true,
+          bannedAt: null,
+          banExpiresAt: null,
+          banReason: null,
+          bannedByAdminId: null,
+        },
+      });
+      effectiveUser = {
+        ...user,
+        isActive: true,
+        bannedAt: null,
+        banExpiresAt: null,
+        banReason: null,
+        bannedByAdminId: null,
+        bannedByAdmin: null,
+      };
+    }
+
     const [totalOrders, orderStats] = await Promise.all([
       prisma.order.count({ where: { customerId: userId } }),
       prisma.order.aggregate({
@@ -104,7 +140,7 @@ export async function GET(
       callerIsGlobalAdmin: authRes.ctx.isGlobal,
       isReadOnlyOversight: authRes.ctx.isGlobal,
       user: {
-        ...user,
+        ...effectiveUser,
         stats: {
           totalOrders,
           completedOrders: orderStats._count,
@@ -123,8 +159,42 @@ const patchUserSchema = z.object({
   role: z.nativeEnum(UserRole).optional(),
   emailVerified: z.boolean().optional(),
   forceSignOut: z.boolean().optional(),
+  banDuration: z.enum(['24h', '3d', '7d', '30d', 'custom', 'permanent']).optional(),
+  banExpiresAt: z.string().datetime().optional().nullable(),
   reason: z.string().trim().max(500).optional(),
 });
+
+function resolveBanExpiry(
+  now: Date,
+  banDuration?: '24h' | '3d' | '7d' | '30d' | 'custom' | 'permanent',
+  customIso?: string | null
+): { ok: true; expiresAt: Date | null; label: string } | { ok: false; error: string } {
+  if (!banDuration || banDuration === 'permanent') {
+    return { ok: true, expiresAt: null, label: 'Permanent (Forever)' };
+  }
+  const hourMs = 60 * 60 * 1000;
+  const dayMs = 24 * hourMs;
+  if (banDuration === '24h') {
+    return { ok: true, expiresAt: new Date(now.getTime() + 24 * hourMs), label: '24 Hours' };
+  }
+  if (banDuration === '3d') {
+    return { ok: true, expiresAt: new Date(now.getTime() + 3 * dayMs), label: '3 Days' };
+  }
+  if (banDuration === '7d') {
+    return { ok: true, expiresAt: new Date(now.getTime() + 7 * dayMs), label: '7 Days' };
+  }
+  if (banDuration === '30d') {
+    return { ok: true, expiresAt: new Date(now.getTime() + 30 * dayMs), label: '30 Days' };
+  }
+  if (!customIso) {
+    return { ok: false, error: 'Custom ban duration requires a valid future expiry date' };
+  }
+  const customDate = new Date(customIso);
+  if (Number.isNaN(customDate.getTime()) || customDate.getTime() <= now.getTime()) {
+    return { ok: false, error: 'Custom ban expiry must be in the future' };
+  }
+  return { ok: true, expiresAt: customDate, label: `Until ${customDate.toISOString()}` };
+}
 
 export async function PATCH(
   request: NextRequest,
@@ -204,6 +274,35 @@ export async function PATCH(
     const isCourierSuspension = target.role === 'COURIER' && parsed.data.role === 'CUSTOMER';
     const isCourierReinstatement = target.role !== 'COURIER' && parsed.data.role === 'COURIER';
     const isAccountBan = parsed.data.isActive === false && target.isActive;
+    const isAccountUnban = parsed.data.isActive === true && !target.isActive;
+    const now = new Date();
+
+    let resolvedBanExpiresAt: Date | null = null;
+    let banDurationLabel = 'Permanent (Forever)';
+    if (isAccountBan) {
+      const resolved = resolveBanExpiry(now, parsed.data.banDuration, parsed.data.banExpiresAt);
+      if (!resolved.ok) {
+        return NextResponse.json({ error: resolved.error }, { status: 400 });
+      }
+      resolvedBanExpiresAt = resolved.expiresAt;
+      banDurationLabel = resolved.label;
+    }
+
+    const banFieldsUpdate = isAccountBan
+      ? {
+          bannedAt: now,
+          banExpiresAt: resolvedBanExpiresAt,
+          banReason: parsed.data.reason?.trim() || 'Suspended by administrator',
+          bannedByAdminId: ctx.adminId,
+        }
+      : isAccountUnban
+        ? {
+            bannedAt: null,
+            banExpiresAt: null,
+            banReason: null,
+            bannedByAdminId: null,
+          }
+        : {};
 
     // Prevent suspending or banning a courier who is currently carrying picked-up food
     if (isCourierSuspension || (isAccountBan && target.role === 'COURIER')) {
@@ -239,7 +338,6 @@ export async function PATCH(
       ctx.adminJurisdiction[0] ||
       ctx.adminScopeRegion ||
       'Unknown';
-    const now = new Date();
 
     let updated: {
       id: string;
@@ -248,6 +346,15 @@ export async function PATCH(
       role: UserRole;
       isActive: boolean;
       emailVerified: boolean;
+      bannedAt?: Date | null;
+      banExpiresAt?: Date | null;
+      banReason?: string | null;
+      bannedByAdmin?: {
+        id: string;
+        name: string;
+        email: string;
+        employeeNumber: string | null;
+      } | null;
     };
 
     if (isCourierSuspension || isCourierReinstatement || isAccountBan) {
@@ -448,6 +555,7 @@ export async function PATCH(
           where: { id: userId },
           data: {
             ...(parsed.data.isActive !== undefined && { isActive: parsed.data.isActive }),
+            ...banFieldsUpdate,
             ...(parsed.data.role !== undefined && { role: parsed.data.role }),
             ...(parsed.data.emailVerified !== undefined && {
               emailVerified: parsed.data.emailVerified,
@@ -461,6 +569,12 @@ export async function PATCH(
             role: true,
             isActive: true,
             emailVerified: true,
+            bannedAt: true,
+            banExpiresAt: true,
+            banReason: true,
+            bannedByAdmin: {
+              select: { id: true, name: true, email: true, employeeNumber: true },
+            },
           },
         });
       });
@@ -469,6 +583,7 @@ export async function PATCH(
         where: { id: userId },
         data: {
           ...(parsed.data.isActive !== undefined && { isActive: parsed.data.isActive }),
+          ...banFieldsUpdate,
           ...(parsed.data.role !== undefined && { role: parsed.data.role }),
           ...(parsed.data.emailVerified !== undefined && {
             emailVerified: parsed.data.emailVerified,
@@ -482,6 +597,12 @@ export async function PATCH(
           role: true,
           isActive: true,
           emailVerified: true,
+          bannedAt: true,
+          banExpiresAt: true,
+          banReason: true,
+          bannedByAdmin: {
+            select: { id: true, name: true, email: true, employeeNumber: true },
+          },
         },
       });
     }
@@ -497,14 +618,25 @@ export async function PATCH(
         details: buildRichAuditDetails({
           summary: parsed.data.isActive
             ? `Reinstated user account ${target.name || target.email} (${target.email})`
-            : `Banned user account ${target.name || target.email} (${target.email})${parsed.data.reason ? ` — ${parsed.data.reason}` : ''}`,
+            : `Banned user account ${target.name || target.email} (${target.email}) [${banDurationLabel}]${parsed.data.reason ? ` — ${parsed.data.reason}` : ''}`,
           entityName: target.name || target.email,
           city: ctx.adminJurisdiction[0] || ctx.adminScopeRegion || null,
           reason: parsed.data.reason ?? null,
           changes: [
             { field: 'isActive', label: 'Account Active', from: target.isActive, to: parsed.data.isActive },
+            ...(isAccountBan
+              ? [{ field: 'banExpiresAt', label: 'Ban Duration', from: null, to: banDurationLabel }]
+              : []),
           ],
-          metadata: { email: target.email },
+          metadata: {
+            email: target.email,
+            ...(isAccountBan
+              ? {
+                  banDuration: parsed.data.banDuration || 'permanent',
+                  banExpiresAt: resolvedBanExpiresAt ? resolvedBanExpiresAt.toISOString() : null,
+                }
+              : {}),
+          },
         }),
         ipAddress: clientIp,
       });

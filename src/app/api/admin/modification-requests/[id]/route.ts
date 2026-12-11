@@ -8,7 +8,7 @@ import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const modRequestActionSchema = z.object({
-  action: z.enum(['CLAIM', 'UNCLAIM', 'APPROVE', 'REJECT', 'REQUEST_CHANGES']),
+  action: z.enum(['CLAIM', 'UNCLAIM', 'APPROVE', 'REJECT', 'REQUEST_CHANGES', 'REVERT']),
   note: z.string().trim().max(1000).optional(),
   adminNote: z.string().trim().max(1000).optional(), // Backwards compat alias
 });
@@ -213,11 +213,174 @@ export async function PATCH(
       );
     }
 
-    if (modRequest.status === 'APPROVED' || modRequest.status === 'REJECTED') {
-      return NextResponse.json({ error: 'Request already processed' }, { status: 400 });
+    const clientIp = getClientIP(request);
+
+    // REVERT: Undo a previously APPROVED modification back to originalData (City or Regional Admin in scope)
+    if (action === 'REVERT') {
+      if (modRequest.status !== 'APPROVED') {
+        return NextResponse.json(
+          { error: 'Only previously APPROVED modification requests can be reverted' },
+          { status: 400 }
+        );
+      }
+      if (!note || note.length < 3) {
+        return NextResponse.json(
+          { error: 'Please provide a reason explaining why this approved change is being reverted' },
+          { status: 400 }
+        );
+      }
+
+      const origData =
+        modRequest.originalData &&
+        typeof modRequest.originalData === 'object' &&
+        !Array.isArray(modRequest.originalData)
+          ? (modRequest.originalData as Record<string, unknown>)
+          : {};
+      const proposedData =
+        modRequest.data && typeof modRequest.data === 'object' && !Array.isArray(modRequest.data)
+          ? (modRequest.data as Record<string, unknown>)
+          : {};
+
+      const now = new Date();
+      const targetDashboardUrl =
+        modRequest.type === 'INFO_UPDATE'
+          ? '/restaurant/dashboard?tab=settings'
+          : '/restaurant/dashboard?tab=menu';
+
+      await prisma.$transaction(async (tx) => {
+        if (modRequest.type === 'INFO_UPDATE') {
+          const restaurantRestore = buildWhitelistedRestaurantUpdate(origData);
+          if (Object.keys(restaurantRestore).length > 0) {
+            await tx.restaurant.update({
+              where: { id: modRequest.restaurantId },
+              data: restaurantRestore,
+            });
+          }
+
+          const origHours = origData.operatingHours;
+          if (Array.isArray(origHours)) {
+            for (const entry of origHours) {
+              if (!entry || typeof entry !== 'object') continue;
+              const h = entry as Record<string, unknown>;
+              const dayKey = String(h.dayOfWeek ?? h.day ?? '');
+              const dayOfWeek = DAY_MAP[dayKey];
+              if (!dayOfWeek) continue;
+
+              const openTime = typeof h.openTime === 'string' ? h.openTime : '09:00';
+              const closeTime = typeof h.closeTime === 'string' ? h.closeTime : '22:00';
+              const isClosed = Boolean(h.isClosed);
+              const rescueStartTime =
+                typeof h.rescueStartTime === 'string' ? h.rescueStartTime : undefined;
+              const rescueEndTime =
+                typeof h.rescueEndTime === 'string' ? h.rescueEndTime : undefined;
+
+              await tx.operatingHours.upsert({
+                where: {
+                  restaurantId_dayOfWeek: {
+                    restaurantId: modRequest.restaurantId,
+                    dayOfWeek,
+                  },
+                },
+                update: {
+                  openTime,
+                  closeTime,
+                  isClosed,
+                  ...(rescueStartTime !== undefined && { rescueStartTime }),
+                  ...(rescueEndTime !== undefined && { rescueEndTime }),
+                },
+                create: {
+                  restaurantId: modRequest.restaurantId,
+                  dayOfWeek,
+                  openTime,
+                  closeTime,
+                  isClosed,
+                  rescueStartTime: rescueStartTime ?? '21:00',
+                  rescueEndTime: rescueEndTime ?? '02:00',
+                },
+              });
+            }
+          }
+        } else if (modRequest.type === 'NEW_MENU_ITEM' && modRequest.relatedMenuItemId) {
+          await tx.menuItem.update({
+            where: { id: modRequest.relatedMenuItemId },
+            data: { approvalStatus: 'REJECTED', isVisible: false },
+          });
+        } else if (modRequest.type === 'MENU_UPDATE' && modRequest.relatedMenuItemId) {
+          const menuRestore = buildWhitelistedMenuUpdate(origData);
+          await tx.menuItem.update({
+            where: { id: modRequest.relatedMenuItemId },
+            data: menuRestore,
+          });
+        }
+
+        await tx.modificationRequest.update({
+          where: { id: requestId },
+          data: {
+            status: 'REVERTED',
+            revertedAt: now,
+            revertedByAdminId: ctx.adminId,
+            revertReason: note,
+            adminNote: note,
+          },
+        });
+
+        await tx.notification.create({
+          data: {
+            userId: modRequest.restaurant.ownerId,
+            type: 'SYSTEM',
+            title: 'Approved Change Reverted',
+            message: `A previously approved ${modRequest.type.replace(/_/g, ' ').toLowerCase()} for ${modRequest.restaurant.name} was reverted back to its previous state: ${note}`,
+            region: modRequest.restaurant.city,
+            data: { requestId, url: targetDashboardUrl },
+          },
+        });
+      });
+
+      const revertedChanges = Object.keys(proposedData)
+        .filter((k) => k !== 'operatingHours')
+        .slice(0, 12)
+        .map((field) => ({
+          field,
+          label: field.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()),
+          from: proposedData[field] ?? null,
+          to: origData[field] ?? null,
+        }));
+
+      await createAuditLog({
+        action: 'MOD_REQUEST_REVERTED',
+        adminId: ctx.adminId,
+        adminScopeRegion: modRequest.restaurant.city,
+        targetId: requestId,
+        targetType: 'MOD_REQUEST',
+        details: buildRichAuditDetails({
+          summary: `Reverted approved ${modRequest.type.replace(/_/g, ' ').toLowerCase()} for "${modRequest.restaurant.name}" (${modRequest.restaurant.city}) back to previous state`,
+          entityName: modRequest.restaurant.name,
+          city: modRequest.restaurant.city,
+          reason: note,
+          changes: revertedChanges,
+          metadata: { type: modRequest.type, restaurantId: modRequest.restaurantId },
+        }),
+        ipAddress: clientIp,
+      });
+
+      try {
+        revalidateTag('homepage', 'default');
+        revalidateTag('restaurants', 'default');
+        revalidateTag('restaurant-menu', 'default');
+      } catch {
+        // Ignore outside Next.js cache context
+      }
+
+      return NextResponse.json({ success: true, status: 'REVERTED' });
     }
 
-    const clientIp = getClientIP(request);
+    if (
+      modRequest.status === 'APPROVED' ||
+      modRequest.status === 'REJECTED' ||
+      modRequest.status === 'REVERTED'
+    ) {
+      return NextResponse.json({ error: 'Request already processed' }, { status: 400 });
+    }
 
     if (action === 'UNCLAIM') {
       if (

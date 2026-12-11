@@ -69,6 +69,7 @@ const ACTION_HEADLINES: Record<string, string> = {
   MOD_REQUEST_APPROVED: 'Restaurant Change Request Approved',
   MOD_REQUEST_REJECTED: 'Restaurant Change Request Rejected',
   MOD_REQUEST_CHANGES_REQUESTED: 'Changes Requested on Restaurant Update',
+  MOD_REQUEST_REVERTED: 'Approved Restaurant Change Reverted to Previous Value',
   TICKET_ASSIGNED: 'Support Ticket Updated',
   TICKET_RESOLVED: 'Support Ticket Resolved',
   TICKET_CLOSED: 'Support Ticket Closed',

@@ -153,10 +153,10 @@ export function getEffectiveAdminCities(
 }
 
 /**
- * Compute which higher-tier admins an admin can explicitly address for internal support:
- * - CITY admin:   eligible Regional Admins supervising their area + all active Super Admins
- * - REGION admin: all active Super Admins only
- * - GLOBAL admin: none (top of pyramid)
+ * Compute which admins an admin can explicitly address for direct ADMIN_INTERNAL tickets (bidirectional pyramid):
+ * - GLOBAL Super Admin: any active Regional Admin, any active City Admin, or another active Super Admin
+ * - REGION Admin:       active Super Admins (upward) AND subordinate active City Admins in their region (downward)
+ * - CITY Admin:         supervising Regional Admins AND active Super Admins (upward)
  */
 export function getEligibleSupportRecipients<T extends AdminHierarchyNode>(
   caller: AdminHierarchyNode,
@@ -164,12 +164,9 @@ export function getEligibleSupportRecipients<T extends AdminHierarchyNode>(
 ): {
   regionalAdmins: Array<T & { isDirectSupervisor: boolean }>;
   superAdmins: T[];
+  cityAdmins: T[];
 } {
   const callerTier = resolveAdminTier(caller);
-  if (callerTier === 'GLOBAL') {
-    return { regionalAdmins: [], superAdmins: [] };
-  }
-
   const activeOthers = allAdmins.filter(
     (a) => a.id !== caller.id && a.isActive !== false
   );
@@ -178,11 +175,25 @@ export function getEligibleSupportRecipients<T extends AdminHierarchyNode>(
     .filter((a) => resolveAdminTier(a) === 'GLOBAL')
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  if (callerTier === 'REGION') {
-    return { regionalAdmins: [], superAdmins };
+  if (callerTier === 'GLOBAL') {
+    const regionalAdmins = activeOthers
+      .filter((a) => resolveAdminTier(a) === 'REGION')
+      .map((reg) => ({ ...reg, isDirectSupervisor: false }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const cityAdmins = activeOthers
+      .filter((a) => resolveAdminTier(a) === 'CITY')
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { regionalAdmins, superAdmins, cityAdmins };
   }
 
-  // CITY caller: find Regional Admins overseeing this city admin
+  if (callerTier === 'REGION') {
+    const cityAdmins = activeOthers
+      .filter((a) => isSubordinateCityAdmin(caller, a))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { regionalAdmins: [], superAdmins, cityAdmins };
+  }
+
+  // CITY caller: find Regional Admins overseeing this city admin + Super Admins
   const allRegionAdmins = activeOthers.filter((a) => resolveAdminTier(a) === 'REGION');
   const matchingRegionAdmins = allRegionAdmins.filter(
     (reg) => caller.supervisorId === reg.id || isSubordinateCityAdmin(reg, caller)
@@ -202,7 +213,7 @@ export function getEligibleSupportRecipients<T extends AdminHierarchyNode>(
       return a.name.localeCompare(b.name);
     });
 
-  return { regionalAdmins, superAdmins };
+  return { regionalAdmins, superAdmins, cityAdmins: [] };
 }
 
 /**
@@ -214,10 +225,11 @@ export function canAdminTargetRecipient(
   allAdmins: AdminHierarchyNode[]
 ): boolean {
   if (!target || target.id === caller.id || target.isActive === false) return false;
-  const { regionalAdmins, superAdmins } = getEligibleSupportRecipients(caller, allAdmins);
+  const { regionalAdmins, superAdmins, cityAdmins } = getEligibleSupportRecipients(caller, allAdmins);
   return (
     regionalAdmins.some((r) => r.id === target.id) ||
-    superAdmins.some((s) => s.id === target.id)
+    superAdmins.some((s) => s.id === target.id) ||
+    cityAdmins.some((c) => c.id === target.id)
   );
 }
 

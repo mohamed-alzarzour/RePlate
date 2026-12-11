@@ -3,6 +3,7 @@
 
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import {
   Shield,
   Clock,
@@ -103,6 +104,7 @@ const AUDIT_ACTION_OPTIONS = [
   'MOD_REQUEST_APPROVED',
   'MOD_REQUEST_REJECTED',
   'MOD_REQUEST_CHANGES_REQUESTED',
+  'MOD_REQUEST_REVERTED',
   'COURIER_APPLICATION_APPROVED',
   'COURIER_APPLICATION_REJECTED',
   'COURIER_APPLICATION_INFO_REQUESTED',
@@ -593,9 +595,22 @@ export function AuditLogsViewer() {
                       </div>
                     </div>
 
-                    <div className="text-xs text-gray-500 inline-flex items-center gap-1 shrink-0">
-                      <Clock className="w-3.5 h-3.5" />
-                      {new Date(log.createdAt).toLocaleString()}
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <div className="text-xs text-gray-500 inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" />
+                        {new Date(log.createdAt).toLocaleString()}
+                      </div>
+                      {scope &&
+                        (scope.tier === 'GLOBAL' || scope.tier === 'REGION') &&
+                        log.admin.id !== scope.currentAdminId && (
+                          <Link
+                            href={`/admin/support?contactAdminId=${encodeURIComponent(log.admin.id)}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-[11px] font-semibold hover:bg-purple-100 transition-colors"
+                          >
+                            <MessageSquare className="w-3 h-3" />
+                            Message Admin
+                          </Link>
+                        )}
                     </div>
                   </div>
 
