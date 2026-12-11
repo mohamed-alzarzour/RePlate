@@ -33,6 +33,8 @@ const ISSUE_OPTIONS: { type: IssueType; label: string; icon: React.ReactNode }[]
   { type: 'OTHER', label: 'Other Questions', icon: <HelpCircle className="w-5 h-5" /> },
 ];
 
+const ACTIVE_TICKET_STORAGE_KEY = 'replate_active_support_ticket';
+
 export function ContactSupportButton() {
   const [isOpen, setIsOpen] = useState(false);
   const [step, setStep] = useState<'select' | 'describe' | 'chat'>('select');
@@ -46,6 +48,22 @@ export function ContactSupportButton() {
   const [isLoading, setIsLoading] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Restore active ticket from sessionStorage on mount so closing/reopening keeps live chat state
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const saved = sessionStorage.getItem(ACTIVE_TICKET_STORAGE_KEY);
+        if (saved) {
+          setTicketId(saved);
+          setStep('chat');
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
 
   // Poll for new messages
   useEffect(() => {
@@ -100,6 +118,11 @@ export function ContactSupportButton() {
       const data = await response.json();
       if (response.ok) {
         setTicketId(data.ticket.id);
+        try {
+          sessionStorage.setItem(ACTIVE_TICKET_STORAGE_KEY, data.ticket.id);
+        } catch {
+          // Ignore storage errors
+        }
         setStep('chat');
         setMessages([{
           id: 'initial',
@@ -153,18 +176,24 @@ export function ContactSupportButton() {
     }
   };
 
+  // Closing modal minimizes it while preserving active chat ticket across toggles
   const handleClose = () => {
     setIsOpen(false);
-    // Reset after animation
-    setTimeout(() => {
-      setStep('select');
-      setSelectedIssue(null);
-      setSubject('');
-      setDescription('');
-      setSubmitError(null);
-      setTicketId(null);
-      setMessages([]);
-    }, 300);
+  };
+
+  const handleStartNewTicket = () => {
+    try {
+      sessionStorage.removeItem(ACTIVE_TICKET_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setStep('select');
+    setSelectedIssue(null);
+    setSubject('');
+    setDescription('');
+    setSubmitError(null);
+    setTicketId(null);
+    setMessages([]);
   };
 
   return (
@@ -205,12 +234,23 @@ export function ContactSupportButton() {
                     {step === 'chat' && 'Support Chat'}
                   </h3>
                 </div>
-                <button
-                  onClick={handleClose}
-                  className="p-1 hover:bg-white/20 rounded-full transition-colors"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <div className="flex items-center gap-2">
+                  {step === 'chat' && (
+                    <button
+                      type="button"
+                      onClick={handleStartNewTicket}
+                      className="px-2.5 py-1 bg-white/15 hover:bg-white/25 rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      New Ticket
+                    </button>
+                  )}
+                  <button
+                    onClick={handleClose}
+                    className="p-1 hover:bg-white/20 rounded-full transition-colors"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
               {/* Content */}

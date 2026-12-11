@@ -681,7 +681,11 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
                   ticket directly with your regional Admin team.
                 </p>
                 <Link
-                  href="/profile/support"
+                  href={
+                    restaurant?.id
+                      ? `/profile/support?restaurantId=${encodeURIComponent(restaurant.id)}`
+                      : '/profile/support'
+                  }
                   className="inline-flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-orange-500 to-red-500 text-white rounded-xl font-bold hover:from-orange-600 hover:to-red-600 transition-colors"
                 >
                   <HelpCircle className="w-5 h-5" />

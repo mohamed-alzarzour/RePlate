@@ -37,6 +37,11 @@ export default function SecurityPage() {
       return;
     }
 
+    if (!/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      setError('New password must contain at least one uppercase letter, one lowercase letter, and one number');
+      return;
+    }
+
     if (newPassword !== confirmPassword) {
       setError('Passwords do not match');
       return;
@@ -113,14 +118,22 @@ export default function SecurityPage() {
                 Password Changed Successfully
               </h3>
               <p className="text-gray-500 mb-6">
-                Your password has been updated. Use your new password next time you log in.
+                Your password has been updated and other active sessions have been signed out for your security.
               </p>
-              <Link
-                href="/profile/settings"
-                className="text-green-600 font-medium hover:text-green-700"
-              >
-                Return to Settings
-              </Link>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                <Link
+                  href="/login"
+                  className="px-5 py-2.5 bg-green-600 text-white rounded-xl font-medium hover:bg-green-700 transition-colors"
+                >
+                  Sign In Again
+                </Link>
+                <Link
+                  href="/profile/settings"
+                  className="px-5 py-2.5 border border-gray-200 text-gray-700 rounded-xl font-medium hover:bg-gray-50 transition-colors"
+                >
+                  Return to Settings
+                </Link>
+              </div>
             </motion.div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-5">
@@ -242,8 +255,9 @@ export default function SecurityPage() {
                 <h4 className="text-sm font-medium text-gray-900 mb-2">Password Requirements</h4>
                 <ul className="text-xs text-gray-500 space-y-1">
                   <li>• At least 8 characters long</li>
+                  <li>• At least one uppercase letter (A–Z) and one lowercase letter (a–z)</li>
+                  <li>• At least one number (0–9)</li>
                   <li>• Different from your current password</li>
-                  <li>• Use a mix of letters and numbers for extra security</li>
                 </ul>
               </div>
 

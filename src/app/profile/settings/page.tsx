@@ -20,6 +20,9 @@ import {
   BellRing,
   BellOff,
   Palette,
+  CheckCircle2,
+  AlertTriangle,
+  KeyRound,
 } from 'lucide-react';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -27,6 +30,7 @@ import { useSession, signOut } from 'next-auth/react';
 import { useNotificationPermission } from '@/presentation/hooks/useNotificationPermission';
 import { DualImageInput } from '@/presentation/components/common/DualImageInput';
 import { ThemeSelectorCards } from '@/presentation/components/common/ThemeProvider';
+import { useAddressStore } from '@/presentation/stores/addressStore';
 
 export default function ProfileSettingsPage() {
   const router = useRouter();
@@ -48,7 +52,12 @@ export default function ProfileSettingsPage() {
   });
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [successMessage, setSuccessMessage] = useState('Profile updated successfully!');
   const [errorMessage, setErrorMessage] = useState('');
+  const [emailVerified, setEmailVerified] = useState<boolean>(true);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [resendingVerification, setResendingVerification] = useState(false);
+  const [resendNotice, setResendNotice] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   
@@ -89,6 +98,8 @@ export default function ProfileSettingsPage() {
                 ? new Date(data.user.birthDate).toISOString().split('T')[0]
                 : '',
             });
+            setEmailVerified(Boolean(data.user.emailVerified));
+            setPendingEmail(data.user.pendingEmail ?? null);
             if (data.user.notificationPreferences) {
               setNotifications((prev) => ({
                 ...prev,
@@ -136,13 +147,24 @@ export default function ProfileSettingsPage() {
         throw new Error(data.error || 'Failed to update profile');
       }
 
-      // Update session JWT & refresh server-rendered Navbar avatar/name
+      if (data.pendingEmailChange) {
+        setPendingEmail(data.user?.pendingEmail || formData.email.trim());
+        setFormData((prev) => ({ ...prev, email: data.user?.email || prev.email }));
+        setSuccessMessage(
+          data.message ||
+            'Profile saved. Verification email sent to your new address — your current email stays active until confirmed.'
+        );
+      } else {
+        setSuccessMessage(data.message || 'Profile updated successfully!');
+      }
+
+      // Update session JWT & refresh server-rendered Navbar avatar/name (never overwrite email with unverified pending email)
       await updateSession({
         ...session,
         user: {
           ...session?.user,
           name: formData.name.trim(),
-          email: formData.email.trim(),
+          email: data.user?.email || session?.user?.email,
           image: formData.image.trim() || null,
         },
       });
@@ -150,7 +172,7 @@ export default function ProfileSettingsPage() {
 
       setSaveStatus('success');
       window.scrollTo({ top: 0, behavior: 'smooth' });
-      setTimeout(() => setSaveStatus('idle'), 3000);
+      setTimeout(() => setSaveStatus('idle'), 5000);
     } catch (error) {
       console.error('Profile update error:', error);
       setSaveStatus('error');
@@ -202,12 +224,12 @@ export default function ProfileSettingsPage() {
           >
             {saveStatus === 'success' ? (
               <>
-                <Check className="w-5 h-5" />
-                <span>Profile updated successfully!</span>
+                <Check className="w-5 h-5 shrink-0" />
+                <span>{successMessage}</span>
               </>
             ) : (
               <>
-                <AlertCircle className="w-5 h-5" />
+                <AlertCircle className="w-5 h-5 shrink-0" />
                 <span>{errorMessage}</span>
               </>
             )}
@@ -292,9 +314,22 @@ export default function ProfileSettingsPage() {
 
               {/* Email */}
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Email Address
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-sm font-medium text-gray-700">
+                    Email Address
+                  </label>
+                  {emailVerified && !pendingEmail ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded-full">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Verified
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      {pendingEmail ? 'Change Pending' : 'Unverified'}
+                    </span>
+                  )}
+                </div>
                 <div className="relative">
                   <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
                   <input
@@ -305,6 +340,36 @@ export default function ProfileSettingsPage() {
                     className="w-full pl-10 pr-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
                   />
                 </div>
+                {(pendingEmail || !emailVerified) && (
+                  <div className="mt-2 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {pendingEmail
+                        ? `Pending switch to ${pendingEmail}. Verify the link in your inbox to activate it.`
+                        : 'Your email is not verified yet.'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={resendingVerification}
+                      onClick={async () => {
+                        setResendingVerification(true);
+                        setResendNotice(null);
+                        try {
+                          const res = await fetch('/api/auth/resend-verification', { method: 'POST' });
+                          const d = await res.json();
+                          setResendNotice(res.ok ? d.message || 'Verification link sent.' : d.error || 'Failed to resend.');
+                        } catch {
+                          setResendNotice('Failed to send verification email.');
+                        } finally {
+                          setResendingVerification(false);
+                        }
+                      }}
+                      className="font-semibold underline hover:text-amber-700 disabled:opacity-50"
+                    >
+                      {resendingVerification ? 'Sending...' : 'Resend verification link'}
+                    </button>
+                    {resendNotice && <p className="w-full text-amber-800 font-medium">{resendNotice}</p>}
+                  </div>
+                )}
               </div>
 
               {/* Phone */}
@@ -464,14 +529,23 @@ export default function ProfileSettingsPage() {
               Security
             </h3>
             <p className="text-gray-500 text-sm mb-4">
-              To change your password, we&apos;ll send a secure reset link to your email address.
+              Change your account password directly, or request an email reset link if you forgot it.
             </p>
-            <Link
-              href="/forgot-password"
-              className="inline-flex items-center gap-2 px-4 py-2 border border-gray-200 text-gray-700 rounded-xl font-medium hover:bg-gray-50 transition-colors"
-            >
-              Request Password Change
-            </Link>
+            <div className="flex flex-wrap items-center gap-3">
+              <Link
+                href="/profile/security"
+                className="inline-flex items-center gap-2 px-4 py-2 bg-gray-900 text-white rounded-xl font-medium hover:bg-gray-800 transition-colors"
+              >
+                <KeyRound className="w-4 h-4" />
+                Change Password
+              </Link>
+              <Link
+                href="/forgot-password"
+                className="inline-flex items-center gap-2 px-4 py-2 border border-gray-200 text-gray-700 rounded-xl font-medium hover:bg-gray-50 transition-colors"
+              >
+                Forgot Password?
+              </Link>
+            </div>
           </div>
 
           {/* Save Button */}
@@ -534,6 +608,7 @@ export default function ProfileSettingsPage() {
                           method: 'DELETE',
                         });
                         if (response.ok) {
+                          useAddressStore.getState().clearAddress();
                           await signOut({ callbackUrl: '/' });
                         } else {
                           const data = await response.json();

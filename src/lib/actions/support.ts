@@ -6,12 +6,18 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { auth } from '@/lib/auth';
 import { TicketStatus, TicketPriority } from '@prisma/client';
 import { revalidatePath } from 'next/cache';
+import {
+  resolveSupportTicketContext,
+  notifyAreaAdminsOfNewTicket,
+} from '@/lib/services/support-routing';
 
 const createTicketSchema = z.object({
   subject: z.string().trim().min(2, 'Subject must be at least 2 characters').max(200, 'Subject is too long (max 200 characters)'),
   message: z.string().trim().min(3, 'Message must be at least 3 characters').max(2000, 'Message is too long (max 2000 characters)'),
   issueType: z.enum(['ACCOUNT', 'ORDER', 'PAYMENT', 'COUPON', 'OTHER']).optional(),
   orderId: z.string().trim().optional().or(z.literal('')),
+  restaurantId: z.string().trim().optional().or(z.literal('')),
+  city: z.string().trim().max(100).optional().or(z.literal('')),
 });
 
 export type TicketFormState = {
@@ -38,8 +44,20 @@ export async function createTicketAction(
     const issueType = typeof issueTypeRaw === 'string' && issueTypeRaw.trim() ? issueTypeRaw.trim() : undefined;
     const orderIdRaw = formData.get('orderId');
     const orderId = orderIdRaw === 'none' || !orderIdRaw ? undefined : String(orderIdRaw);
+    const restaurantIdRaw = formData.get('restaurantId');
+    const restaurantId =
+      restaurantIdRaw === 'none' || !restaurantIdRaw ? undefined : String(restaurantIdRaw);
+    const cityRaw = formData.get('city');
+    const city = typeof cityRaw === 'string' && cityRaw.trim() ? cityRaw.trim() : undefined;
 
-    const validated = createTicketSchema.safeParse({ subject, message, issueType, orderId });
+    const validated = createTicketSchema.safeParse({
+      subject,
+      message,
+      issueType,
+      orderId,
+      restaurantId,
+      city,
+    });
     if (!validated.success) {
       const firstIssue = validated.error.issues[0]?.message || 'Please check the ticket fields';
       return {
@@ -49,36 +67,17 @@ export async function createTicketAction(
       };
     }
 
-    // Security: verify orderId belongs to the authenticated user (prevents IDOR)
-    let verifiedOrderId: string | undefined;
-    if (validated.data.orderId) {
-      const order = await prisma.order.findFirst({
-        where: {
-          id: validated.data.orderId,
-          customerId: session.user.id,
-        },
-        select: { id: true },
-      });
-      if (!order) {
-        return { success: false, error: 'Selected order was not found on your account' };
-      }
-      verifiedOrderId = order.id;
-    }
-
-    // Infer region from default active address, or owned restaurant for partners
-    const userAddress = await prisma.address.findFirst({
-      where: { userId: session.user.id, isActive: true },
-      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
-      select: { city: true },
+    const routing = await resolveSupportTicketContext({
+      userId: session.user.id,
+      userRole: session.user.role || 'CUSTOMER',
+      orderId: validated.data.orderId,
+      restaurantId: validated.data.restaurantId,
+      explicitCity: validated.data.city,
+      isAdmin: session.user.role === 'ADMIN',
     });
 
-    let region = userAddress?.city || null;
-    if (!region) {
-      const ownedRestaurant = await prisma.restaurant.findFirst({
-        where: { ownerId: session.user.id },
-        select: { city: true },
-      });
-      region = ownedRestaurant?.city || null;
+    if (!routing.ok) {
+      return { success: false, error: routing.error };
     }
 
     const created = await prisma.supportTicket.create({
@@ -87,8 +86,9 @@ export async function createTicketAction(
         subject: validated.data.subject,
         status: TicketStatus.OPEN,
         priority: TicketPriority.MEDIUM,
-        orderId: verifiedOrderId,
-        region,
+        orderId: routing.orderId,
+        ...(routing.restaurantId ? { restaurantId: routing.restaurantId } : {}),
+        region: routing.region,
         messages: {
           create: {
             senderId: session.user.id,
@@ -97,6 +97,14 @@ export async function createTicketAction(
           },
         },
       },
+    });
+
+    await notifyAreaAdminsOfNewTicket({
+      ticketId: created.id,
+      subject: validated.data.subject,
+      region: routing.region,
+      senderName: session.user.name || 'User',
+      senderRole: session.user.role || 'CUSTOMER',
     });
 
     revalidatePath('/profile/support');

@@ -28,11 +28,26 @@ export async function POST(request: NextRequest) {
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { email: true, name: true, emailVerified: true, isActive: true },
+      select: { email: true, pendingEmail: true, name: true, emailVerified: true, isActive: true },
     });
 
     if (!user || !user.isActive) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
+    }
+
+    if (user.pendingEmail) {
+      const rawToken = generateSecureToken(32);
+      const hashedToken = hashToken(rawToken);
+      const expires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await prisma.user.update({
+        where: { id: session.user.id },
+        data: { pendingEmailToken: hashedToken, pendingEmailExpires: expires },
+      });
+      await sendWelcomeEmail(user.pendingEmail, user.name, rawToken);
+      return NextResponse.json({
+        success: true,
+        message: `Verification link re-sent to ${user.pendingEmail}. Please check your inbox.`,
+      });
     }
 
     if (user.emailVerified) {

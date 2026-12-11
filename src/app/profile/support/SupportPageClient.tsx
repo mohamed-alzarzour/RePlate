@@ -11,7 +11,9 @@ import {
   AlertCircle,
   Clock,
   ChevronLeft,
+  MapPin,
 } from 'lucide-react';
+import { ALL_PRESET_WORLD_CITIES } from '@/lib/world-cities';
 
 interface Ticket {
   id: string;
@@ -55,12 +57,22 @@ interface ConversationApiItem {
 function CreateTicketForm({
   onClose,
   onCreated,
+  initialOrderId = '',
+  initialRestaurantId = '',
+  initialSubject = '',
 }: {
   onClose: () => void;
   onCreated: (createdTicketId?: string) => void;
+  initialOrderId?: string;
+  initialRestaurantId?: string;
+  initialSubject?: string;
 }) {
-  const [subject, setSubject] = useState('');
-  const [issueType, setIssueType] = useState<'ORDER' | 'PAYMENT' | 'ACCOUNT' | 'COUPON' | 'OTHER'>('ORDER');
+  const [subject, setSubject] = useState(initialSubject);
+  const [issueType, setIssueType] = useState<'ORDER' | 'PAYMENT' | 'ACCOUNT' | 'COUPON' | 'OTHER'>(
+    initialOrderId ? 'ORDER' : 'ORDER'
+  );
+  const [orderId, setOrderId] = useState(initialOrderId);
+  const [city, setCity] = useState('');
   const [messageText, setMessageText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +101,9 @@ function CreateTicketForm({
           issueType,
           subject: cleanSubject,
           initialMessage: cleanMessage,
+          ...(orderId.trim() ? { orderId: orderId.trim() } : {}),
+          ...(initialRestaurantId.trim() ? { restaurantId: initialRestaurantId.trim() } : {}),
+          ...(city.trim() ? { city: city.trim() } : {}),
         }),
       });
       const data = await res.json();
@@ -143,6 +158,41 @@ function CreateTicketForm({
           <option value="COUPON">Coupon / Discount Issue</option>
           <option value="OTHER">Other</option>
         </select>
+      </div>
+      <div className="grid sm:grid-cols-2 gap-3">
+        <div>
+          <label htmlFor="ticket-order-id" className="block text-sm font-medium text-gray-700 mb-1">
+            Order ID <span className="text-xs text-gray-400 font-normal">(Optional)</span>
+          </label>
+          <input
+            id="ticket-order-id"
+            value={orderId}
+            onChange={(e) => setOrderId(e.target.value)}
+            placeholder="Attach order ID if relevant"
+            className="w-full px-3.5 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-green-500 focus:border-transparent"
+          />
+        </div>
+        <div>
+          <label htmlFor="ticket-city" className="block text-sm font-medium text-gray-700 mb-1">
+            City / Area <span className="text-xs text-gray-400 font-normal">(Optional)</span>
+          </label>
+          <div className="relative">
+            <MapPin className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              id="ticket-city"
+              list="support-world-cities"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              placeholder="Auto-detected or choose city"
+              className="w-full pl-9 pr-3 py-2 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-green-500 focus:border-transparent"
+            />
+            <datalist id="support-world-cities">
+              {ALL_PRESET_WORLD_CITIES.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+          </div>
+        </div>
       </div>
       <div>
         <label htmlFor="ticket-message" className="block text-sm font-medium text-gray-700 mb-1">
@@ -223,6 +273,9 @@ function StatusBadge({ status }: { status: string }) {
 // ─── Main Support Page Component ─────────────────────────
 export default function SupportPage() {
   const [showNewTicket, setShowNewTicket] = useState(false);
+  const [prefillOrderId, setPrefillOrderId] = useState('');
+  const [prefillRestaurantId, setPrefillRestaurantId] = useState('');
+  const [prefillSubject, setPrefillSubject] = useState('');
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<TicketDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -294,6 +347,24 @@ export default function SupportPage() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Read deep-linked ?orderId=, ?restaurantId=, ?subject= from courier/partner/tracking CTAs
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (typeof window === 'undefined') return;
+      const params = new URLSearchParams(window.location.search);
+      const qOrder = params.get('orderId')?.trim() || '';
+      const qRest = params.get('restaurantId')?.trim() || '';
+      const qSubject = params.get('subject')?.trim() || '';
+      if (qOrder || qRest || qSubject) {
+        if (qOrder) setPrefillOrderId(qOrder);
+        if (qRest) setPrefillRestaurantId(qRest);
+        if (qSubject) setPrefillSubject(qSubject);
+        setShowNewTicket(true);
+      }
+    }, 0);
+    return () => clearTimeout(t);
   }, []);
 
   // Poll for new messages every 5s when a ticket is open
@@ -369,8 +440,14 @@ export default function SupportPage() {
                   </button>
                 </div>
                 <CreateTicketForm
+                  initialOrderId={prefillOrderId}
+                  initialRestaurantId={prefillRestaurantId}
+                  initialSubject={prefillSubject}
                   onClose={() => setShowNewTicket(false)}
                   onCreated={(createdTicketId) => {
+                    setPrefillOrderId('');
+                    setPrefillRestaurantId('');
+                    setPrefillSubject('');
                     void fetchTickets();
                     if (createdTicketId) {
                       void fetchTicketDetail(createdTicketId);
@@ -465,14 +542,23 @@ export default function SupportPage() {
                 <div ref={messagesEndRef} />
               </div>
 
-              {selectedTicket.status !== 'CLOSED' && selectedTicket.status !== 'RESOLVED' ? (
-                <form onSubmit={sendMessage} className="bg-white border-t border-gray-200 p-4">
+              {selectedTicket.status !== 'CLOSED' ? (
+                <form onSubmit={sendMessage} className="bg-white border-t border-gray-200 p-4 space-y-2">
+                  {selectedTicket.status === 'RESOLVED' && (
+                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+                      This ticket is marked Resolved. Sending a reply will automatically reopen it for your area admin.
+                    </p>
+                  )}
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={message}
                       onChange={(e) => setMessage(e.target.value)}
-                      placeholder="Type your message..."
+                      placeholder={
+                        selectedTicket.status === 'RESOLVED'
+                          ? 'Reply to reopen this ticket...'
+                          : 'Type your message...'
+                      }
                       className="flex-1 px-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
                       disabled={sending}
                     />
@@ -487,7 +573,7 @@ export default function SupportPage() {
                 </form>
               ) : (
                 <div className="bg-gray-100 border-t border-gray-200 p-4 text-center text-sm text-gray-500">
-                  This ticket is {selectedTicket.status.toLowerCase().replace('_', ' ')}. Create a new ticket if you need further help.
+                  This ticket is closed. Create a new ticket if you need further help.
                 </div>
               )}
             </>

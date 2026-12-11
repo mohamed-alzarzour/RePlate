@@ -120,7 +120,7 @@ async function searchPlaces(query: string): Promise<GeocodedResult[]> {
       const res = await fetch(
         `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(
           query.trim()
-        )}.json?access_token=${encodeURIComponent(token)}&country=tr&limit=5`
+        )}.json?access_token=${encodeURIComponent(token)}&limit=5`
       );
       if (res.ok) {
         const data = await res.json();
@@ -135,13 +135,13 @@ async function searchPlaces(query: string): Promise<GeocodedResult[]> {
             const ctx = f.context || [];
             const findCtx = (prefix: string) =>
               ctx.find((c) => c.id.startsWith(prefix))?.text || '';
-            const [lng, lat] = f.center || [32.6204, 41.2061];
+            const [lng, lat] = f.center || [0, 0];
             return {
               street: f.address ? `${f.text} ${f.address}` : f.text || f.place_name || '',
-              city: findCtx('place') || findCtx('region') || 'Karabük',
+              city: findCtx('place') || findCtx('district') || findCtx('region') || '',
               state: findCtx('region') || '',
               zipCode: findCtx('postcode') || '',
-              country: findCtx('country') || 'Turkey',
+              country: findCtx('country') || '',
               latitude: lat,
               longitude: lng,
               displayName: f.place_name || f.text || '',
@@ -156,7 +156,7 @@ async function searchPlaces(query: string): Promise<GeocodedResult[]> {
 
   try {
     const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=tr&limit=5&q=${encodeURIComponent(
+      `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&q=${encodeURIComponent(
         query.trim()
       )}`
     );
@@ -176,12 +176,12 @@ async function searchPlaces(query: string): Promise<GeocodedResult[]> {
               addr.neighbourhood ||
               addr.suburb ||
               item.display_name.split(',')[0],
-            city: addr.city || addr.town || addr.province || 'Karabük',
+            city: addr.city || addr.town || addr.municipality || addr.province || addr.county || '',
             state: addr.state || addr.province || '',
             zipCode: addr.postcode || '',
-            country: addr.country || 'Turkey',
-            latitude: Number(item.lat) || 41.2061,
-            longitude: Number(item.lon) || 32.6204,
+            country: addr.country || '',
+            latitude: Number(item.lat) || 0,
+            longitude: Number(item.lon) || 0,
             displayName: item.display_name,
           };
         }
@@ -385,7 +385,7 @@ function MapModal({ isOpen, onClose, onConfirm, initialLat, initialLng }: MapMod
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search street, district, or city in Turkey..."
+                  placeholder="Search street, district, or city worldwide..."
                   className="w-full pl-10 pr-4 py-2.5 border border-gray-200 rounded-xl text-sm focus:ring-2 focus:ring-green-500 focus:border-transparent"
                 />
               </div>
@@ -525,8 +525,10 @@ function AddressFormModal({ isOpen, onClose, onSave, editingAddress }: AddressFo
   );
   const [showMapModal, setShowMapModal] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const handleMapConfirm = (result: GeocodedResult) => {
+    setFormError(null);
     setFormData((prev) => ({
       ...prev,
       street: result.street || prev.street,
@@ -542,10 +544,38 @@ function AddressFormModal({ isOpen, onClose, onSave, editingAddress }: AddressFo
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     setIsSaving(true);
     try {
-      await onSave(formData, editingAddress?.id);
+      let payload = formData;
+      const isNullIsland =
+        Math.abs(payload.latitude) < 0.0001 && Math.abs(payload.longitude) < 0.0001;
+
+      if (isNullIsland) {
+        const query = [payload.street, payload.city, payload.country].filter(Boolean).join(', ');
+        const matches = await searchPlaces(query);
+        const validMatch = matches.find(
+          (m) => !(Math.abs(m.latitude) < 0.0001 && Math.abs(m.longitude) < 0.0001)
+        );
+        if (validMatch) {
+          payload = {
+            ...payload,
+            latitude: validMatch.latitude,
+            longitude: validMatch.longitude,
+          };
+          setFormData(payload);
+        } else {
+          setFormError(
+            'Please pin or search your delivery location on the map before saving so distance and delivery fees calculate accurately.'
+          );
+          return;
+        }
+      }
+
+      await onSave(payload, editingAddress?.id);
       onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save address');
     } finally {
       setIsSaving(false);
     }
@@ -585,6 +615,12 @@ function AddressFormModal({ isOpen, onClose, onSave, editingAddress }: AddressFo
               </div>
 
               <form onSubmit={handleSubmit} className="p-4 space-y-4">
+                {formError && (
+                  <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs font-medium">
+                    {formError}
+                  </div>
+                )}
+
                 {/* Label Selection */}
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">Label</label>

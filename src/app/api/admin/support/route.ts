@@ -17,6 +17,10 @@ import {
   resolveAdminTier,
   type AdminHierarchyNode,
 } from '@/lib/admin-hierarchy';
+import {
+  resolveSupportTicketContext,
+  notifyAreaAdminsOfNewTicket,
+} from '@/lib/services/support-routing';
 
 const VALID_STATUSES = new Set<string>(Object.values(TicketStatus));
 
@@ -24,6 +28,8 @@ const createTicketSchema = z.object({
   subject: z.string().trim().min(2, 'Subject must be at least 2 characters').max(200),
   message: z.string().trim().min(3, 'Message must be at least 3 characters').max(2000),
   orderId: z.string().trim().optional(),
+  restaurantId: z.string().trim().optional(),
+  city: z.string().trim().max(100).optional(),
   priority: z.nativeEnum(TicketPriority).optional(),
 });
 
@@ -256,8 +262,27 @@ export async function GET(request: NextRequest) {
       prisma.supportTicket.count({ where }),
     ]);
 
+    const restaurantIds = Array.from(
+      new Set(tickets.map((t) => t.restaurantId).filter((rid): rid is string => Boolean(rid)))
+    );
+    const restaurantMap = new Map<string, { id: string; name: string; city: string }>();
+    if (restaurantIds.length > 0 && typeof prisma.restaurant?.findMany === 'function') {
+      const rests = await prisma.restaurant.findMany({
+        where: { id: { in: restaurantIds } },
+        select: { id: true, name: true, city: true },
+      });
+      for (const r of rests) {
+        restaurantMap.set(r.id, r);
+      }
+    }
+
+    const enrichedTickets = tickets.map((t) => ({
+      ...t,
+      restaurant: t.restaurantId ? (restaurantMap.get(t.restaurantId) ?? null) : null,
+    }));
+
     return NextResponse.json({
-      tickets,
+      tickets: enrichedTickets,
       channel,
       readOnly,
       adminTier: ctx.adminTier,
@@ -296,25 +321,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    let verifiedOrderId: string | undefined;
-    let orderRegion: string | null = null;
-    if (parsed.data.orderId) {
-      const order = await prisma.order.findFirst({
-        where: { id: parsed.data.orderId, customerId: session.user.id },
-        select: { id: true, restaurant: { select: { city: true } } },
-      });
-      if (!order) {
-        return NextResponse.json({ error: 'Order not found on your account' }, { status: 400 });
-      }
-      verifiedOrderId = order.id;
-      orderRegion = order.restaurant?.city ?? null;
-    }
-
-    const address = await prisma.address.findFirst({
-      where: { userId: session.user.id, isActive: true },
-      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
-      select: { city: true },
+    const routing = await resolveSupportTicketContext({
+      userId: session.user.id,
+      userRole: session.user.role || 'CUSTOMER',
+      orderId: parsed.data.orderId,
+      restaurantId: parsed.data.restaurantId,
+      explicitCity: parsed.data.city,
+      isAdmin: session.user.role === 'ADMIN',
     });
+
+    if (!routing.ok) {
+      return NextResponse.json({ error: routing.error }, { status: routing.status });
+    }
 
     const effectivePriority =
       session.user.role === 'ADMIN' && parsed.data.priority
@@ -328,8 +346,9 @@ export async function POST(request: NextRequest) {
         subject: parsed.data.subject,
         priority: effectivePriority,
         status: TicketStatus.OPEN,
-        orderId: verifiedOrderId,
-        region: orderRegion ?? address?.city ?? null,
+        orderId: routing.orderId,
+        ...(routing.restaurantId ? { restaurantId: routing.restaurantId } : {}),
+        region: routing.region,
         messages: {
           create: {
             senderId: session.user.id,
@@ -346,6 +365,16 @@ export async function POST(request: NextRequest) {
         },
       },
     });
+
+    if (session.user.role !== 'ADMIN') {
+      await notifyAreaAdminsOfNewTicket({
+        ticketId: ticket.id,
+        subject: parsed.data.subject,
+        region: routing.region,
+        senderName: session.user.name || 'User',
+        senderRole: session.user.role || 'CUSTOMER',
+      });
+    }
 
     return NextResponse.json({ success: true, ticket }, { status: 201 });
   } catch (error) {

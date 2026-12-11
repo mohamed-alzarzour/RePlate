@@ -44,6 +44,7 @@ const registerSchema = z
 export type LoginFormState = {
   success: boolean;
   error?: string;
+  suspended?: boolean;
 };
 
 export type RegisterFormState = {
@@ -99,6 +100,23 @@ export async function loginAction(
     }
 
     const email = normalizeEmail(validated.data.email);
+
+    // Only disclose suspension status AFTER validating the password (prevents unauthenticated email enumeration)
+    const candidate = await prisma.user.findUnique({
+      where: { email },
+      select: { isActive: true, passwordHash: true },
+    });
+    if (candidate && !candidate.isActive) {
+      const matchesPassword = await bcrypt.compare(validated.data.password, candidate.passwordHash);
+      if (matchesPassword) {
+        const supportEmail = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || 'support@replate.com';
+        return {
+          success: false,
+          suspended: true,
+          error: `Your account has been suspended or deactivated. Please contact ${supportEmail} for assistance.`,
+        };
+      }
+    }
 
     await signIn('credentials', {
       email,

@@ -4,10 +4,13 @@ import type { Address } from '@/types/address';
 
 interface AddressState {
   selectedAddress: Address | null;
+  ownerUserId: string | null;
   isLoading: boolean;
 
   // Actions
   setSelectedAddress: (address: Address | null) => void;
+  clearAddress: () => void;
+  syncForUser: (userId: string | null) => void;
   fetchDefaultAddress: () => Promise<void>;
   detectLocation: () => Promise<void>;
 }
@@ -30,9 +33,37 @@ export const useAddressStore = create<AddressState>()(
   persist(
     (set, get) => ({
       selectedAddress: null,
+      ownerUserId: null,
       isLoading: false,
 
       setSelectedAddress: (address) => set({ selectedAddress: address }),
+
+      clearAddress: () => set({ selectedAddress: null, ownerUserId: null }),
+
+      syncForUser: (userId) => {
+        const { ownerUserId, selectedAddress } = get();
+        const isSavedAddress = Boolean(selectedAddress && !selectedAddress.id.startsWith('temp-'));
+
+        if (!userId) {
+          if (ownerUserId !== null || isSavedAddress) {
+            set({
+              ownerUserId: null,
+              selectedAddress: isSavedAddress ? null : selectedAddress,
+            });
+          }
+          return;
+        }
+
+        if (ownerUserId !== userId) {
+          // Isolate saved addresses across different accounts (prevents User A's address leaking to User B)
+          const switchedFromAnotherUser = ownerUserId !== null;
+          set({
+            ownerUserId: userId,
+            selectedAddress:
+              switchedFromAnotherUser || isSavedAddress ? null : selectedAddress,
+          });
+        }
+      },
 
       fetchDefaultAddress: async () => {
         set({ isLoading: true });
@@ -129,6 +160,7 @@ export const useAddressStore = create<AddressState>()(
       storage: createJSONStorage(() => safeLocalStorage),
       partialize: (state) => ({
         selectedAddress: state.selectedAddress,
+        ownerUserId: state.ownerUserId,
       }),
     }
   )

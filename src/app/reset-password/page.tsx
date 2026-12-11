@@ -49,7 +49,9 @@ function ResetPasswordForm({ token }: { token: string }) {
                 placeholder="••••••••"
               />
             </div>
-            <p className="mt-1 text-xs text-gray-500">Minimum 8 characters</p>
+            <p className="mt-1 text-xs text-gray-500">
+              Minimum 8 characters, including uppercase, lowercase, and a number.
+            </p>
           </div>
 
           <div>

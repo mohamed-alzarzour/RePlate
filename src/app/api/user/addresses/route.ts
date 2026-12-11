@@ -4,6 +4,10 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 
+function isNullIslandCoords(lat: number, lng: number): boolean {
+  return Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001;
+}
+
 const addressSchema = z.object({
   label: z.string().trim().min(1, 'Label is required').max(40),
   street: z.string().trim().min(2, 'Street address is required').max(200),
@@ -58,6 +62,13 @@ export async function POST(request: NextRequest) {
 
     const { isDefault, ...data } = validated.data;
 
+    if (isNullIslandCoords(data.latitude, data.longitude)) {
+      return NextResponse.json(
+        { error: 'Please pin or search a valid delivery location on the map (invalid coordinates).' },
+        { status: 400 }
+      );
+    }
+
     const address = await prisma.$transaction(async (tx) => {
       const existingCount = await tx.address.count({
         where: { userId: session.user.id, isActive: true },
@@ -106,6 +117,17 @@ export async function PATCH(request: NextRequest) {
     }
 
     const { id, isDefault, ...fields } = validated.data;
+
+    if (
+      fields.latitude !== undefined &&
+      fields.longitude !== undefined &&
+      isNullIslandCoords(fields.latitude, fields.longitude)
+    ) {
+      return NextResponse.json(
+        { error: 'Please pin or search a valid delivery location on the map (invalid coordinates).' },
+        { status: 400 }
+      );
+    }
 
     const existing = await prisma.address.findFirst({
       where: { id, userId: session.user.id, isActive: true },

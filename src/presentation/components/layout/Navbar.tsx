@@ -48,14 +48,12 @@ export function Navbar({ user }: NavbarProps) {
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
-  const { setSelectedAddress, selectedAddress } = useAddressStore();
+  const { selectedAddress, syncForUser, clearAddress } = useAddressStore();
 
-  // Clear saved user address if logged out (keep temporary geolocation)
+  // Isolate saved addresses across sign-out and user account switches
   useEffect(() => {
-    if (!user && selectedAddress && !selectedAddress.id.startsWith('temp-')) {
-      setSelectedAddress(null);
-    }
-  }, [user, selectedAddress, setSelectedAddress]);
+    syncForUser(user?.id ?? null);
+  }, [user?.id, syncForUser]);
 
   // Sync cart with user session (merges guest cart on login, isolates users on switch)
   useCartSync(user?.id ?? null);
@@ -356,7 +354,7 @@ export function Navbar({ user }: NavbarProps) {
                         <div className="border-t border-gray-100 py-2">
                           <form
                             action={async () => {
-                              setSelectedAddress(null);
+                              clearAddress();
                               await logoutAction();
                             }}
                           >

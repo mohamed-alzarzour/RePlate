@@ -116,8 +116,19 @@ export async function GET(
       canManageStatus = false;
     }
 
+    let restaurant: { id: string; name: string; city: string } | null = null;
+    if (ticket.restaurantId && typeof prisma.restaurant?.findUnique === 'function') {
+      restaurant = await prisma.restaurant.findUnique({
+        where: { id: ticket.restaurantId },
+        select: { id: true, name: true, city: true },
+      });
+    }
+
     return NextResponse.json({
-      ticket,
+      ticket: {
+        ...ticket,
+        restaurant,
+      },
       permissions: {
         canReply,
         canManageStatus,

@@ -6,7 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { motion } from 'framer-motion';
 import Link from 'next/link';
 import Image from 'next/image';
-import { Mail, Lock, Eye, EyeOff, LogIn, Loader2 } from 'lucide-react';
+import { Mail, Lock, Eye, EyeOff, LogIn, Loader2, ShieldAlert, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { loginAction, type LoginFormState } from '@/lib/actions/auth';
 import { Button } from '@/presentation/components/ui/button';
 import { Input } from '@/presentation/components/ui/input';
@@ -27,7 +27,8 @@ function sanitizeCallbackUrl(raw: string | null): string {
 function LoginFormContent() {
   const searchParams = useSearchParams();
   const callbackUrl = sanitizeCallbackUrl(searchParams.get('callbackUrl'));
-  const verified = searchParams.get('verified') === 'true';
+  const verifiedParam = searchParams.get('verified');
+  const supportEmail = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || 'support@replate.com';
 
   const [state, formAction, isPending] = useActionState(loginAction, initialState);
   const [showPassword, setShowPassword] = useState(false);
@@ -39,9 +40,26 @@ function LoginFormContent() {
       </CardHeader>
 
       <CardContent className="space-y-6">
-        {verified && (
-          <div className="p-4 bg-green-50 border border-green-200 text-green-800 rounded-xl text-sm">
-            Your email has been verified. You can now sign in.
+        {(verifiedParam === 'true' || verifiedParam === 'success') && (
+          <div className="p-4 bg-green-50 border border-green-200 text-green-800 rounded-xl text-sm flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 text-green-600 shrink-0 mt-0.5" />
+            <span>Your email has been verified. You can now sign in.</span>
+          </div>
+        )}
+
+        {verifiedParam === 'email_changed' && (
+          <div className="p-4 bg-green-50 border border-green-200 text-green-800 rounded-xl text-sm flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 text-green-600 shrink-0 mt-0.5" />
+            <span>Your new email address has been verified and activated. Please sign in with your new email.</span>
+          </div>
+        )}
+
+        {(verifiedParam === 'expired' || verifiedParam === 'invalid' || verifiedParam === 'error') && (
+          <div className="p-4 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-sm flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              That verification link is invalid or has expired. Sign in below to request a new verification email from your profile.
+            </span>
           </div>
         )}
 
@@ -49,9 +67,30 @@ function LoginFormContent() {
           <motion.div
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
-            className="p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl text-sm"
+            className={
+              state.suspended
+                ? 'p-4 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl text-sm space-y-2'
+                : 'p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl text-sm'
+            }
           >
-            {state.error}
+            {state.suspended ? (
+              <>
+                <div className="flex items-center gap-2 font-semibold text-amber-900">
+                  <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0" />
+                  Account Suspended
+                </div>
+                <p className="text-amber-800">{state.error}</p>
+                <a
+                  href={`mailto:${supportEmail}?subject=${encodeURIComponent('RePlate Account Suspension Appeal')}`}
+                  className="inline-flex items-center gap-1.5 font-semibold text-amber-900 underline hover:text-amber-700"
+                >
+                  <Mail className="w-4 h-4" />
+                  Contact Support ({supportEmail})
+                </a>
+              </>
+            ) : (
+              state.error
+            )}
           </motion.div>
         )}
 

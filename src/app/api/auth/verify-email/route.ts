@@ -11,6 +11,52 @@ const verifySchema = z.object({
 
 async function consumeVerificationToken(rawToken: string) {
   const hashed = hashToken(rawToken);
+  const now = new Date();
+
+  // Branch A: Verify-before-swap pendingEmail change
+  const pendingUser = await prisma.user.findFirst({
+    where: { pendingEmailToken: hashed },
+    select: { id: true, pendingEmail: true, pendingEmailExpires: true },
+  });
+
+  if (pendingUser && pendingUser.pendingEmail) {
+    if (pendingUser.pendingEmailExpires && now > pendingUser.pendingEmailExpires) {
+      await prisma.user
+        .update({
+          where: { id: pendingUser.id },
+          data: { pendingEmail: null, pendingEmailToken: null, pendingEmailExpires: null },
+        })
+        .catch(() => undefined);
+      return { ok: false as const, error: 'Email change verification link has expired', status: 400 };
+    }
+
+    const conflict = await prisma.user.findUnique({
+      where: { email: pendingUser.pendingEmail },
+      select: { id: true },
+    });
+    if (conflict && conflict.id !== pendingUser.id) {
+      return {
+        ok: false as const,
+        error: 'This email address is already registered to another account',
+        status: 409,
+      };
+    }
+
+    await prisma.user.update({
+      where: { id: pendingUser.id },
+      data: {
+        email: pendingUser.pendingEmail,
+        emailVerified: true,
+        pendingEmail: null,
+        pendingEmailToken: null,
+        pendingEmailExpires: null,
+      },
+    });
+
+    return { ok: true as const, kind: 'email_changed' as const };
+  }
+
+  // Branch B: Standard signup / resend email verification token
   const record = await prisma.verificationToken.findUnique({
     where: { token: hashed },
   });
@@ -19,7 +65,7 @@ async function consumeVerificationToken(rawToken: string) {
     return { ok: false as const, error: 'Invalid or expired verification link', status: 400 };
   }
 
-  if (new Date() > record.expires) {
+  if (now > record.expires) {
     await prisma.verificationToken.delete({ where: { token: hashed } }).catch(() => undefined);
     return { ok: false as const, error: 'Verification link has expired', status: 400 };
   }
@@ -37,7 +83,7 @@ async function consumeVerificationToken(rawToken: string) {
     });
   });
 
-  return { ok: true as const };
+  return { ok: true as const, kind: 'verified' as const };
 }
 
 export async function GET(request: NextRequest) {
@@ -53,7 +99,8 @@ export async function GET(request: NextRequest) {
     if (!result.ok) {
       return NextResponse.redirect(new URL('/profile?verified=expired', appUrl));
     }
-    return NextResponse.redirect(new URL('/profile?verified=success', appUrl));
+    const targetParam = result.kind === 'email_changed' ? 'email_changed' : 'success';
+    return NextResponse.redirect(new URL(`/profile?verified=${targetParam}`, appUrl));
   } catch {
     return NextResponse.redirect(new URL('/profile?verified=error', appUrl));
   }

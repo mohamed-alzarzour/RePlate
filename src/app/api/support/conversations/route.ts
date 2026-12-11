@@ -6,6 +6,10 @@ import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireAdmin, buildScopedTicketWhere } from '@/lib/admin-auth';
 import { andWhere } from '@/lib/admin-jurisdiction';
+import {
+  resolveSupportTicketContext,
+  notifyAreaAdminsOfNewTicket,
+} from '@/lib/services/support-routing';
 
 const VALID_STATUSES = new Set<string>(Object.values(TicketStatus));
 
@@ -28,6 +32,8 @@ const createConversationSchema = z.object({
     .transform((v) => (v && v.length > 0 ? v : undefined)),
   initialMessage: z.string().trim().min(1, 'Please describe your issue').max(2000),
   orderId: z.string().trim().optional(),
+  restaurantId: z.string().trim().optional(),
+  city: z.string().trim().max(100).optional(),
   userId: z.string().trim().optional(),
 });
 
@@ -107,57 +113,47 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { issueType, subject, initialMessage, orderId, userId } = validated.data;
+    const { issueType, subject, initialMessage, orderId, restaurantId, city, userId } = validated.data;
     const isAdmin = session.user.role === 'ADMIN';
     let ticketUserId = session.user.id;
+    let ticketUserRole = session.user.role || 'CUSTOMER';
 
     if (isAdmin && userId) {
       const targetUser = await prisma.user.findUnique({
         where: { id: userId },
-        select: { id: true },
+        select: { id: true, role: true },
       });
       if (!targetUser) {
         return NextResponse.json({ error: 'Target user not found' }, { status: 404 });
       }
       ticketUserId = targetUser.id;
+      ticketUserRole = targetUser.role || 'CUSTOMER';
     }
 
-    let verifiedOrderId: string | undefined;
-    if (orderId) {
-      const order = await prisma.order.findFirst({
-        where: { id: orderId, customerId: ticketUserId },
-        select: { id: true },
-      });
-      if (!order) {
-        return NextResponse.json({ error: 'Order not found on account' }, { status: 400 });
-      }
-      verifiedOrderId = order.id;
-    }
-
-    let region: string | null = null;
-    const userAddress = await prisma.address.findFirst({
-      where: { userId: ticketUserId, isActive: true },
-      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
-      select: { city: true },
+    const routing = await resolveSupportTicketContext({
+      userId: ticketUserId,
+      userRole: ticketUserRole,
+      orderId,
+      restaurantId,
+      explicitCity: city,
+      isAdmin,
     });
-    if (userAddress) {
-      region = userAddress.city;
-    } else {
-      const userRestaurant = await prisma.restaurant.findFirst({
-        where: { ownerId: ticketUserId },
-        select: { city: true },
-      });
-      if (userRestaurant) region = userRestaurant.city;
+
+    if (!routing.ok) {
+      return NextResponse.json({ error: routing.error }, { status: routing.status });
     }
+
+    const ticketSubject = subject || ISSUE_TYPE_LABELS[issueType] || 'Support Request';
 
     const ticket = await prisma.supportTicket.create({
       data: {
         userId: ticketUserId,
-        subject: subject || ISSUE_TYPE_LABELS[issueType] || 'Support Request',
+        subject: ticketSubject,
         status: 'OPEN',
         priority: 'MEDIUM',
-        orderId: verifiedOrderId,
-        region,
+        orderId: routing.orderId,
+        ...(routing.restaurantId ? { restaurantId: routing.restaurantId } : {}),
+        region: routing.region,
         messages: {
           create: {
             senderId: session.user.id,
@@ -170,6 +166,16 @@ export async function POST(request: NextRequest) {
         user: { select: { id: true, name: true, email: true } },
       },
     });
+
+    if (!isAdmin) {
+      await notifyAreaAdminsOfNewTicket({
+        ticketId: ticket.id,
+        subject: ticketSubject,
+        region: routing.region,
+        senderName: session.user.name || 'User',
+        senderRole: ticketUserRole,
+      });
+    }
 
     return NextResponse.json({ success: true, ticket }, { status: 201 });
   } catch (error) {

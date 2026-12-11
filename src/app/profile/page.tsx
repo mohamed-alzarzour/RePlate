@@ -11,13 +11,17 @@ import {
   ShoppingBag,
   Heart,
   Settings,
-  Bell,
   Camera,
   Edit2,
   Cake,
   Leaf,
   Bike,
   ArrowRight,
+  CheckCircle2,
+  AlertTriangle,
+  Mail,
+  KeyRound,
+  Loader2,
 } from 'lucide-react';
 import { SavedAddresses } from '@/presentation/components/features/profile/SavedAddresses';
 import { OrderHistory } from '@/presentation/components/features/profile/OrderHistory';
@@ -40,6 +44,8 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
 interface UserProfile {
   name: string;
   email: string;
+  pendingEmail?: string | null;
+  emailVerified?: boolean;
   phone: string | null;
   image: string | null;
   age: number | null;
@@ -56,92 +62,48 @@ interface UserProfile {
 }
 
 function ProfileSettings() {
-  const [notifications, setNotifications] = useState({
-    orderUpdates: true,
-    rescueDeals: true,
-    promotions: false,
-    newsletter: false,
-  });
-
   return (
     <div className="space-y-6 max-w-2xl">
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center gap-2">
+        <h3 className="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
           <User className="w-5 h-5 text-green-500" />
-          Profile Settings
+          Profile, Appearance &amp; Notification Preferences
         </h3>
         <p className="text-gray-500 text-sm mb-4">
-          Update your personal information, profile picture, and notification preferences.
+          Update your personal details, profile picture, theme preference, and saved notification settings.
         </p>
         <Link
           href="/profile/settings"
           className="inline-flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-xl font-medium hover:bg-green-700 transition-colors"
         >
           <Settings className="w-4 h-4" />
-          Edit Profile
+          Edit Profile &amp; Preferences
         </Link>
-      </div>
-
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center gap-2">
-          <Bell className="w-5 h-5 text-green-500" />
-          Quick Notification Preferences
-        </h3>
-        <div className="space-y-3">
-          {[
-            {
-              key: 'orderUpdates',
-              label: 'Order Updates',
-              desc: 'Get notified about your order status',
-            },
-            {
-              key: 'rescueDeals',
-              label: 'Rescue Deals',
-              desc: 'Be the first to know about new nightly rescue offers',
-            },
-            {
-              key: 'promotions',
-              label: 'Promotions',
-              desc: 'Receive special offers and discounts',
-            },
-            {
-              key: 'newsletter',
-              label: 'Newsletter',
-              desc: 'Weekly tips and food waste sustainability insights',
-            },
-          ].map((item) => (
-            <label
-              key={item.key}
-              className="flex items-center justify-between p-4 bg-gray-50 rounded-xl cursor-pointer hover:bg-gray-100 transition-colors"
-            >
-              <div>
-                <p className="font-medium text-gray-900">{item.label}</p>
-                <p className="text-sm text-gray-500">{item.desc}</p>
-              </div>
-              <input
-                type="checkbox"
-                checked={notifications[item.key as keyof typeof notifications]}
-                onChange={(e) =>
-                  setNotifications((prev) => ({ ...prev, [item.key]: e.target.checked }))
-                }
-                className="rounded border-gray-300 text-green-500 focus:ring-green-500 w-5 h-5"
-              />
-            </label>
-          ))}
-        </div>
       </div>
 
       <div className="bg-white rounded-2xl shadow-sm border border-red-100 p-6">
-        <h3 className="text-lg font-bold text-red-600 mb-4">Security &amp; Account</h3>
+        <h3 className="text-lg font-bold text-gray-900 mb-3 flex items-center gap-2">
+          <KeyRound className="w-5 h-5 text-green-600" />
+          Security &amp; Account
+        </h3>
         <p className="text-gray-500 text-sm mb-4">
-          Change your password or deactivate your account.
+          Update your password, revoke other active sessions, or deactivate your account.
         </p>
-        <Link
-          href="/profile/settings"
-          className="px-4 py-2 border border-red-500 text-red-600 rounded-xl font-medium hover:bg-red-50 transition-colors inline-flex items-center gap-2"
-        >
-          Manage Account
-        </Link>
+        <div className="flex flex-wrap gap-3">
+          <Link
+            href="/profile/security"
+            className="px-4 py-2 bg-gray-900 text-white rounded-xl font-medium hover:bg-gray-800 transition-colors inline-flex items-center gap-2"
+          >
+            <KeyRound className="w-4 h-4" />
+            Change Password
+          </Link>
+          <Link
+            href="/profile/settings"
+            className="px-4 py-2 border border-red-500 text-red-600 rounded-xl font-medium hover:bg-red-50 transition-colors inline-flex items-center gap-2"
+          >
+            Manage / Delete Account
+          </Link>
+        </div>
       </div>
     </div>
   );
@@ -152,12 +114,38 @@ function ProfilePageContent() {
   const { data: session } = useSession();
   const searchParams = useSearchParams();
   const rawTab = searchParams.get('tab') as Tab | null;
+  const verifiedParam = searchParams.get('verified');
   const resolvedUrlTab: Tab | null = rawTab && VALID_TABS.includes(rawTab) ? rawTab : null;
 
   const [activeTab, setActiveTab] = useState<Tab>(resolvedUrlTab || 'orders');
   const [prevUrlTab, setPrevUrlTab] = useState<Tab | null>(resolvedUrlTab);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [resendingVerification, setResendingVerification] = useState(false);
+  const [resendFeedback, setResendFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+
+  const handleResendVerification = async () => {
+    setResendingVerification(true);
+    setResendFeedback(null);
+    try {
+      const res = await fetch('/api/auth/resend-verification', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        setResendFeedback({ type: 'error', text: data.error || 'Could not send verification email.' });
+      } else {
+        setResendFeedback({
+          type: 'success',
+          text: data.message || 'Verification email sent. Please check your inbox.',
+        });
+      }
+    } catch {
+      setResendFeedback({ type: 'error', text: 'Failed to contact server.' });
+    } finally {
+      setResendingVerification(false);
+    }
+  };
 
   if (resolvedUrlTab !== prevUrlTab) {
     setPrevUrlTab(resolvedUrlTab);
@@ -185,6 +173,8 @@ function ProfilePageContent() {
           setUser({
             name: data.user.name || 'User',
             email: data.user.email,
+            pendingEmail: data.user.pendingEmail ?? null,
+            emailVerified: Boolean(data.user.emailVerified),
             phone: data.user.phone,
             image: data.user.image,
             age: data.user.age,
@@ -278,7 +268,21 @@ function ProfilePageContent() {
                   <Edit2 className="w-4 h-4" />
                 </Link>
               </h1>
-              <p className="text-green-100">{displayEmail}</p>
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 mt-0.5">
+                <p className="text-green-100">{displayEmail}</p>
+                {user?.emailVerified && !user?.pendingEmail && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white/20 rounded-full text-[11px] font-semibold text-white">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Verified
+                  </span>
+                )}
+                {user && !user.emailVerified && !user.pendingEmail && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-400/25 border border-amber-200/40 rounded-full text-[11px] font-semibold text-amber-50">
+                    <AlertTriangle className="w-3 h-3" />
+                    Unverified
+                  </span>
+                )}
+              </div>
               {(user?.stats.kgCo2Saved ?? 0) > 0 && (
                 <div className="inline-flex items-center gap-1.5 mt-2 px-3 py-1 bg-white/15 rounded-full text-xs font-semibold text-green-50">
                   <Leaf className="w-3.5 h-3.5" />
@@ -330,6 +334,64 @@ function ProfilePageContent() {
 
       {/* Content */}
       <div className="container mx-auto px-4 py-8">
+        {(verifiedParam === 'success' || verifiedParam === 'email_changed') && (
+          <div className="mb-6 p-4 bg-green-50 border border-green-200 text-green-800 rounded-2xl flex items-center gap-3 text-sm">
+            <CheckCircle2 className="w-5 h-5 text-green-600 shrink-0" />
+            <span>
+              {verifiedParam === 'email_changed'
+                ? 'Your new email address has been verified and activated.'
+                : 'Your email address has been successfully verified.'}
+            </span>
+          </div>
+        )}
+
+        {(verifiedParam === 'expired' || verifiedParam === 'invalid' || verifiedParam === 'error') && (
+          <div className="mb-6 p-4 bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl flex items-center gap-3 text-sm">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+            <span>
+              That verification link was invalid or expired. You can request a fresh verification link below.
+            </span>
+          </div>
+        )}
+
+        {user && (!user.emailVerified || user.pendingEmail) && (
+          <div className="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Mail className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-sm">
+                <p className="font-semibold text-amber-900">
+                  {user.pendingEmail
+                    ? `Email change pending verification (${user.pendingEmail})`
+                    : 'Verify your email address'}
+                </p>
+                <p className="text-amber-800 mt-0.5">
+                  {user.pendingEmail
+                    ? `Check ${user.pendingEmail} for your confirmation link. Your current email (${user.email}) remains active until confirmed.`
+                    : 'Confirm your email address so password resets and order receipts always reach you.'}
+                </p>
+                {resendFeedback && (
+                  <p
+                    className={`mt-1.5 text-xs font-medium ${
+                      resendFeedback.type === 'success' ? 'text-green-700' : 'text-red-600'
+                    }`}
+                  >
+                    {resendFeedback.text}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={resendingVerification}
+              onClick={handleResendVerification}
+              className="px-4 py-2 bg-amber-600 text-white rounded-xl text-xs font-bold hover:bg-amber-700 transition-colors disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
+            >
+              {resendingVerification && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Resend Verification Email
+            </button>
+          </div>
+        )}
+
         <SustainabilityImpactBanner variant="personal" />
 
         <motion.div

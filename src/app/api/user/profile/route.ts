@@ -4,7 +4,8 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { normalizeEmail } from '@/lib/security';
+import { generateSecureToken, hashToken, normalizeEmail } from '@/lib/security';
+import { sendWelcomeEmail } from '@/lib/email';
 import { computeRescueImpact } from '@/lib/rescue-utils';
 
 function calculateAge(birthDate: Date | null | string): number | null {
@@ -33,6 +34,7 @@ export async function GET() {
         id: true,
         name: true,
         email: true,
+        pendingEmail: true,
         phone: true,
         avatar: true,
         birthDate: true,
@@ -179,24 +181,49 @@ export async function PATCH(req: NextRequest) {
 
     const currentUser = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { email: true },
+      select: { email: true, name: true },
     });
     if (!currentUser) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
     const emailChanged = currentUser.email !== email;
-    const avatarUrl = avatar !== undefined ? avatar || null : image !== undefined ? image || null : undefined;
+    let rawPendingToken: string | null = null;
+    let pendingEmailData:
+      | { pendingEmail: string; pendingEmailToken: string; pendingEmailExpires: Date }
+      | undefined;
+
+    if (emailChanged) {
+      const existing = await prisma.user.findUnique({
+        where: { email },
+        select: { id: true },
+      });
+      if (existing && existing.id !== session.user.id) {
+        return NextResponse.json(
+          { error: 'This email address is already in use by another account.' },
+          { status: 409 }
+        );
+      }
+
+      rawPendingToken = generateSecureToken(32);
+      pendingEmailData = {
+        pendingEmail: email,
+        pendingEmailToken: hashToken(rawPendingToken),
+        pendingEmailExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      };
+    }
+
+    const avatarUrl =
+      avatar !== undefined ? avatar || null : image !== undefined ? image || null : undefined;
 
     const updatedUser = await prisma.user.update({
       where: { id: session.user.id },
       data: {
         name,
-        email,
         phone: phone ? phone : null,
         ...(parsedBirthDate !== undefined && { birthDate: parsedBirthDate }),
         ...(avatarUrl !== undefined && { avatar: avatarUrl }),
-        ...(emailChanged && { emailVerified: false }),
+        ...(pendingEmailData ? pendingEmailData : {}),
         ...(notificationPreferences !== undefined && {
           notificationPreferences: notificationPreferences as Prisma.InputJsonValue,
         }),
@@ -205,6 +232,7 @@ export async function PATCH(req: NextRequest) {
         id: true,
         name: true,
         email: true,
+        pendingEmail: true,
         phone: true,
         avatar: true,
         birthDate: true,
@@ -214,8 +242,21 @@ export async function PATCH(req: NextRequest) {
       },
     });
 
+    if (emailChanged && rawPendingToken) {
+      await sendWelcomeEmail(email, name, rawPendingToken).catch((err) => {
+        console.error(
+          '[Profile PATCH] Failed to send pending email verification:',
+          err instanceof Error ? err.message : 'Unknown'
+        );
+      });
+    }
+
     return NextResponse.json({
       success: true,
+      pendingEmailChange: emailChanged,
+      message: emailChanged
+        ? `Profile saved. We sent a verification link to ${email} — your current email stays active until you confirm.`
+        : 'Profile updated successfully.',
       user: {
         ...updatedUser,
         image: updatedUser.avatar,
@@ -253,9 +294,64 @@ export async function DELETE() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const inTransitDeliveries = await prisma.order.count({
+      where: {
+        courierId: session.user.id,
+        status: { in: ['PICKED_UP', 'ON_THE_WAY'] },
+      },
+    });
+
+    if (inTransitDeliveries > 0) {
+      return NextResponse.json(
+        {
+          error:
+            'You cannot delete your account while you have active in-transit deliveries. Please complete them or contact area support first.',
+        },
+        { status: 409 }
+      );
+    }
+
     const anonymizedEmail = `deleted_${session.user.id}_${Date.now()}@deleted.replate.local`;
 
     await prisma.$transaction(async (tx) => {
+      // Release any pre-pickup assigned courier orders back to the city pool
+      const prePickupOrders = await tx.order.findMany({
+        where: {
+          courierId: session.user.id,
+          status: { in: ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'] },
+        },
+        select: { id: true, status: true },
+      });
+
+      for (const ord of prePickupOrders) {
+        await tx.order.update({
+          where: { id: ord.id },
+          data: { courierId: null, courierAssignedAt: null },
+        });
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: ord.id,
+            status: ord.status,
+            note: 'Courier deactivated their account prior to pickup; order returned to available city delivery queue.',
+          },
+        });
+      }
+
+      if (tx.courierProfile && typeof tx.courierProfile.updateMany === 'function') {
+        await tx.courierProfile.updateMany({
+          where: { userId: session.user.id },
+          data: { isAvailable: false },
+        });
+      }
+
+      // Pause any active restaurants owned by this user so customers cannot order from an unstaffed store
+      if (tx.restaurant && typeof tx.restaurant.updateMany === 'function') {
+        await tx.restaurant.updateMany({
+          where: { ownerId: session.user.id, isActive: true },
+          data: { isActive: false, isRescueActive: false },
+        });
+      }
+
       await tx.address.updateMany({
         where: { userId: session.user.id },
         data: { isActive: false, isDefault: false },
@@ -266,6 +362,9 @@ export async function DELETE() {
         data: {
           name: 'Deleted User',
           email: anonymizedEmail,
+          pendingEmail: null,
+          pendingEmailToken: null,
+          pendingEmailExpires: null,
           phone: null,
           avatar: null,
           fcmToken: null,

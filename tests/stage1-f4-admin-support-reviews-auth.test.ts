@@ -8,6 +8,8 @@ const mockEmitOrderEvent = vi.fn();
 const mockCreateAuditLog = vi.fn().mockResolvedValue(undefined);
 const mockIsUserInAdminScope = vi.fn().mockResolvedValue(true);
 
+const mockSendEmail = vi.fn().mockResolvedValue({ success: true });
+
 const mockTx = {
   order: { update: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
   orderGroup: { update: vi.fn() },
@@ -16,9 +18,11 @@ const mockTx = {
   nightlyRescueClaim: { updateMany: vi.fn() },
   review: { create: vi.fn(), update: vi.fn(), delete: vi.fn(), aggregate: vi.fn() },
   restaurant: { update: vi.fn(), updateMany: vi.fn() },
-  courierProfile: { update: vi.fn(), upsert: vi.fn() },
+  courierProfile: { update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
   courierApplication: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
   courierApplicationMessage: { create: vi.fn() },
+  address: { updateMany: vi.fn(), count: vi.fn(), create: vi.fn() },
+  verificationToken: { deleteMany: vi.fn(), create: vi.fn() },
   user: { update: vi.fn() },
   notification: { create: vi.fn() },
 };
@@ -26,13 +30,21 @@ const mockTx = {
 const mockPrisma = {
   $transaction: vi.fn(async (cb: (tx: typeof mockTx) => unknown) => cb(mockTx)),
   order: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), count: vi.fn(), update: vi.fn() },
-  user: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+  user: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
   review: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), count: vi.fn(), aggregate: vi.fn() },
-  restaurant: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  restaurant: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  address: { findFirst: vi.fn(), findMany: vi.fn() },
+  courierProfile: { findUnique: vi.fn() },
+  supportTicket: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
+  verificationToken: { findUnique: vi.fn(), delete: vi.fn(), deleteMany: vi.fn(), create: vi.fn() },
   notification: { create: vi.fn(), createMany: vi.fn() },
 };
 
 vi.mock('@/lib/auth', () => ({ auth: () => mockAuth() }));
+vi.mock('@/lib/email', () => ({
+  sendWelcomeEmail: (...args: unknown[]) => mockSendEmail(...args),
+  sendVerificationEmail: (...args: unknown[]) => mockSendEmail(...args),
+}));
 vi.mock('@/lib/payment', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/payment')>();
   return {
@@ -86,7 +98,6 @@ function mockCityAdmin(city = 'Karabük') {
     supervisorId: null,
     adminJurisdiction: [city],
   });
-  mockPrisma.user.findMany.mockResolvedValueOnce([]);
 }
 
 function mockGlobalAdmin() {
@@ -102,7 +113,6 @@ function mockGlobalAdmin() {
     supervisorId: null,
     adminJurisdiction: [],
   });
-  mockPrisma.user.findMany.mockResolvedValueOnce([]);
 }
 
 describe('Phase F4 — Task 8: City Admin Order Intervention, Review Moderation & User Recovery', () => {
@@ -436,5 +446,256 @@ describe('Phase F4 — Task 8: City Admin Order Intervention, Review Moderation 
     expect(mockCreateAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'USER_SESSIONS_REVOKED', targetId: 'cust_unverified' })
     );
+  });
+});
+
+describe('Phase F4 — Task 9: Unified Support Routing, Safe Self-Delete, Pending Email & Address Coords', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPrisma.$transaction.mockImplementation(async (cb: (tx: typeof mockTx) => unknown) => cb(mockTx));
+  });
+
+  it('routes Partner (Karabük store, Istanbul home) to Karabük, Courier to courierProfile.city, allows Partner/Courier order attachment, and notifies area admins', async () => {
+    const { POST } = await import('@/app/api/support/conversations/route');
+
+    // 1. Restaurant Owner living in Istanbul whose restaurant is in Karabük -> MUST route to Karabük & notify Karabük admins
+    mockAuth.mockResolvedValue({ user: { id: 'owner_1', name: 'Chef Mehmet', role: 'RESTAURANT_OWNER' } });
+    mockPrisma.restaurant.findFirst.mockResolvedValueOnce({ id: 'rest_kbk', city: 'Karabük' });
+    mockPrisma.address.findFirst.mockResolvedValueOnce({ city: 'Istanbul' });
+    mockPrisma.courierProfile.findUnique.mockResolvedValueOnce(null);
+    mockPrisma.supportTicket.create.mockResolvedValueOnce({
+      id: 't_owner_1',
+      subject: 'Payout question',
+      region: 'Karabük',
+      restaurantId: 'rest_kbk',
+    });
+    mockPrisma.user.findMany.mockResolvedValueOnce([
+      {
+        id: 'admin_kbk',
+        name: 'Karabuk Admin',
+        email: 'k@replate.com',
+        adminTier: 'CITY',
+        adminScopeRegion: null,
+        supervisorId: null,
+        adminJurisdiction: ['Karabük'],
+      },
+      {
+        id: 'admin_glob',
+        name: 'Global Admin',
+        email: 'g@replate.com',
+        adminTier: 'GLOBAL',
+        adminScopeRegion: null,
+        supervisorId: null,
+        adminJurisdiction: [],
+      },
+    ]);
+
+    const resOwner = await POST(
+      new NextRequest('http://localhost:3000/api/support/conversations', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          issueType: 'PAYMENT',
+          subject: 'Payout question',
+          initialMessage: 'Need payout reconciliation for Karabük store',
+        }),
+      })
+    );
+    expect(resOwner.status).toBe(201);
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ region: 'Karabük' }),
+      })
+    );
+    expect(mockPrisma.notification.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            userId: 'admin_kbk',
+            region: 'Karabük',
+          }),
+        ],
+      })
+    );
+
+    // 2. Courier with NO personal address attaching a delivered order they are assigned to -> succeeds & routes to order.restaurant.city / courierProfile.city
+    mockAuth.mockResolvedValue({ user: { id: 'cour_1', name: 'Courier Ali', role: 'COURIER' } });
+    mockPrisma.order.findFirst.mockResolvedValueOnce({
+      id: 'ord_cour_1',
+      restaurantId: 'rest_kbk',
+      restaurant: { city: 'Karabük' },
+    });
+    mockPrisma.supportTicket.create.mockResolvedValueOnce({
+      id: 't_cour_1',
+      subject: 'Customer phone died during rescue PIN',
+      region: 'Karabük',
+      orderId: 'ord_cour_1',
+    });
+    mockPrisma.user.findMany.mockResolvedValueOnce([]);
+
+    const resCourier = await POST(
+      new NextRequest('http://localhost:3000/api/support/conversations', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          issueType: 'ORDER',
+          subject: 'Customer phone died during rescue PIN',
+          initialMessage: 'Customer at door cannot show PIN',
+          orderId: 'ord_cour_1',
+        }),
+      })
+    );
+    expect(resCourier.status).toBe(201);
+    expect(mockPrisma.order.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'ord_cour_1',
+          OR: expect.arrayContaining([
+            { customerId: 'cour_1' },
+            { courierId: 'cour_1' },
+            { restaurant: { ownerId: 'cour_1' } },
+          ]),
+        }),
+      })
+    );
+  });
+
+  it('DELETE /api/user/profile blocks 409 for in-transit courier, otherwise releases pre-pickup orders and pauses owned restaurants', async () => {
+    const { DELETE } = await import('@/app/api/user/profile/route');
+
+    // 1. In-transit courier -> 409
+    mockAuth.mockResolvedValue({ user: { id: 'cour_1', role: 'COURIER' } });
+    mockPrisma.order.count.mockResolvedValueOnce(1);
+    const resBlocked = await DELETE();
+    expect(resBlocked.status).toBe(409);
+
+    // 2. Owner/courier with no in-transit orders -> releases pre-pickup orders & pauses owned restaurants
+    mockAuth.mockResolvedValue({ user: { id: 'owner_1', role: 'RESTAURANT_OWNER' } });
+    mockPrisma.order.count.mockResolvedValueOnce(0);
+    mockTx.order.findMany.mockResolvedValueOnce([]);
+    const resOk = await DELETE();
+    expect(resOk.status).toBe(200);
+    expect(mockTx.restaurant.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { ownerId: 'owner_1', isActive: true },
+        data: expect.objectContaining({ isActive: false, isRescueActive: false }),
+      })
+    );
+  });
+
+  it('PATCH /api/user/profile email change stores pendingEmail without overwriting user.email until verified', async () => {
+    mockAuth.mockResolvedValue({ user: { id: 'cust_1', role: 'CUSTOMER' } });
+    mockPrisma.user.findUnique
+      .mockResolvedValueOnce({ id: 'cust_1', email: 'old@replate.com', name: 'Ali' }) // current user
+      .mockResolvedValueOnce(null); // email availability check
+    mockPrisma.user.update.mockResolvedValueOnce({
+      id: 'cust_1',
+      name: 'Ali',
+      email: 'old@replate.com',
+      pendingEmail: 'new@replate.com',
+      phone: null,
+      avatar: null,
+      birthDate: null,
+      role: 'CUSTOMER',
+      emailVerified: true,
+      notificationPreferences: null,
+    });
+
+    const { PATCH } = await import('@/app/api/user/profile/route');
+    const res = await PATCH(
+      new NextRequest('http://localhost:3000/api/user/profile', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Ali', email: 'new@replate.com' }),
+      })
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.pendingEmailChange).toBe(true);
+    expect(mockPrisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          pendingEmail: 'new@replate.com',
+          pendingEmailToken: expect.any(String),
+          pendingEmailExpires: expect.any(Date),
+        }),
+      })
+    );
+    // Crucial: primary email MUST NOT be overwritten before verification!
+    expect(mockPrisma.user.update.mock.calls[0][0].data).not.toHaveProperty('email');
+  });
+
+  it('POST /api/user/addresses rejects (0, 0) null-island coordinates with 400', async () => {
+    mockAuth.mockResolvedValue({ user: { id: 'cust_1', role: 'CUSTOMER' } });
+    const { POST } = await import('@/app/api/user/addresses/route');
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/user/addresses', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          label: 'Home',
+          street: 'Atatürk Blv 10',
+          city: 'Karabük',
+          country: 'Turkey',
+          latitude: 0,
+          longitude: 0,
+        }),
+      })
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/location|coordinates|map/i);
+  });
+
+  it('GET /api/auth/verify-email swaps pendingEmail into email and redirects to /profile?verified=email_changed', async () => {
+    const { GET } = await import('@/app/api/auth/verify-email/route');
+    mockPrisma.user.findFirst.mockResolvedValueOnce({
+      id: 'cust_1',
+      pendingEmail: 'verified-new@replate.com',
+      pendingEmailExpires: new Date(Date.now() + 60_000),
+    });
+    mockPrisma.user.findUnique.mockResolvedValueOnce(null);
+    mockPrisma.user.update.mockResolvedValueOnce({ id: 'cust_1', email: 'verified-new@replate.com' });
+
+    const res = await GET(
+      new NextRequest('http://localhost:3000/api/auth/verify-email?token=raw-token-0123456789abcdef')
+    );
+    expect(res.status).toBe(307);
+    expect(res.headers.get('location')).toContain('/profile?verified=email_changed');
+    expect(mockPrisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'cust_1' },
+        data: expect.objectContaining({
+          email: 'verified-new@replate.com',
+          emailVerified: true,
+          pendingEmail: null,
+          pendingEmailToken: null,
+          pendingEmailExpires: null,
+        }),
+      })
+    );
+  });
+
+  it('useAddressStore.syncForUser clears User A saved address when switching to User B or signing out', async () => {
+    const { useAddressStore } = await import('@/presentation/stores/addressStore');
+    useAddressStore.getState().clearAddress();
+    useAddressStore.getState().syncForUser('user_a');
+    useAddressStore.getState().setSelectedAddress({
+      id: 'addr_a_1',
+      label: 'Home',
+      street: 'User A Street',
+      city: 'Karabük',
+      state: 'Karabük',
+      zipCode: '78050',
+      country: 'Turkey',
+      latitude: 41.2,
+      longitude: 32.6,
+      isDefault: true,
+    });
+    expect(useAddressStore.getState().selectedAddress?.id).toBe('addr_a_1');
+
+    // Switching directly to User B must wipe User A's saved address
+    useAddressStore.getState().syncForUser('user_b');
+    expect(useAddressStore.getState().ownerUserId).toBe('user_b');
+    expect(useAddressStore.getState().selectedAddress).toBeNull();
   });
 });

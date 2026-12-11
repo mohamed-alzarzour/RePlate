@@ -30,6 +30,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { UserDetailsModal } from '@/presentation/components/features/admin/UserDetailsModal';
+import { OrderDetailModal } from '@/presentation/components/features/admin/OrderDetailModal';
 import type { AdminTier } from '@/lib/admin-hierarchy';
 
 interface TicketUser {
@@ -88,6 +89,7 @@ interface Ticket {
     adminTier?: string | null;
   } | null;
   order?: { id: string; orderNumber: string; status: string } | null;
+  restaurant?: { id: string; name: string; city: string } | null;
   messages: Message[];
 }
 
@@ -190,6 +192,7 @@ export function SupportDashboard({
   const [oversightCity, setOversightCity] = useState('');
   const [filterableAdmins, setFilterableAdmins] = useState<FilterableAdmin[]>([]);
   const [isUserDetailsOpen, setIsUserDetailsOpen] = useState(false);
+  const [inspectOrderId, setInspectOrderId] = useState<string | null>(null);
 
   // Targeted Admin-to-Admin Ticket Modal
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -788,9 +791,22 @@ export function SupportDashboard({
                         <span className="px-2 py-0.5 bg-purple-100 text-purple-800 rounded-full text-[10px] font-bold">
                           ADMIN-TO-ADMIN
                         </span>
+                      ) : selectedTicket.user.role === 'RESTAURANT_OWNER' ? (
+                        <span className="px-2 py-0.5 bg-orange-100 text-orange-800 rounded-full text-[10px] font-bold">
+                          PARTNER TICKET
+                        </span>
+                      ) : selectedTicket.user.role === 'COURIER' ? (
+                        <span className="px-2 py-0.5 bg-sky-100 text-sky-800 rounded-full text-[10px] font-bold">
+                          COURIER TICKET
+                        </span>
                       ) : (
                         <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full text-[10px] font-bold">
                           CUSTOMER TICKET
+                        </span>
+                      )}
+                      {selectedTicket.restaurant && (
+                        <span className="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-full text-[10px] font-semibold">
+                          Store: {selectedTicket.restaurant.name}
                         </span>
                       )}
                     </div>
@@ -832,6 +848,15 @@ export function SupportDashboard({
                       className="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 hover:bg-gray-50 inline-flex items-center gap-1"
                     >
                       <ExternalLink className="w-3.5 h-3.5" /> User Profile
+                    </button>
+                  )}
+                  {selectedTicket.order && (
+                    <button
+                      type="button"
+                      onClick={() => setInspectOrderId(selectedTicket.order!.id)}
+                      className="px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-semibold text-emerald-800 hover:bg-emerald-100 inline-flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Order #{selectedTicket.order.orderNumber}
                     </button>
                   )}
 
@@ -1181,6 +1206,14 @@ export function SupportDashboard({
           isOpen={isUserDetailsOpen}
           onClose={() => setIsUserDetailsOpen(false)}
           readOnly={isGlobal}
+        />
+      )}
+
+      {inspectOrderId && (
+        <OrderDetailModal
+          orderId={inspectOrderId}
+          isOpen={Boolean(inspectOrderId)}
+          onClose={() => setInspectOrderId(null)}
         />
       )}
     </div>
