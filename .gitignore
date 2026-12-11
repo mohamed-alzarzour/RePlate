@@ -27,10 +27,12 @@
 .directory
 *.pem
 
-# local agent tooling & personal internship reports (kept locally, never pushed)
+# local agent tooling, private deployment/scaling notes & personal internship reports (kept locally, never pushed)
 .agent/
 Internship_1/
 Internship_2/
+DEPLOYMENT.md
+SCALING.md
 
 # debug
 npm-debug.log*
