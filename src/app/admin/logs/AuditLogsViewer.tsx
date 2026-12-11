@@ -62,6 +62,8 @@ interface VisibleAdminOption {
   tier: AdminTier;
   adminScopeRegion: string | null;
   adminJurisdiction: string[];
+  isActive?: boolean;
+  isRevoked?: boolean;
 }
 
 interface LogScopeInfo {
@@ -423,7 +425,8 @@ export function AuditLogsViewer() {
                 {visibleAdmins.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
-                    {a.id === scope.currentAdminId ? ' (You)' : ''} ·{' '}
+                    {a.id === scope.currentAdminId ? ' (You)' : ''}
+                    {a.isRevoked ? ' [Revoked]' : a.isActive === false ? ' [Inactive]' : ''} ·{' '}
                     {a.tier === 'GLOBAL'
                       ? 'Super Admin'
                       : a.tier === 'REGION'

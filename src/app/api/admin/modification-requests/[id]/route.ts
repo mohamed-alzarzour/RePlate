@@ -8,7 +8,7 @@ import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 
 const modRequestActionSchema = z.object({
-  action: z.enum(['CLAIM', 'APPROVE', 'REJECT', 'REQUEST_CHANGES']),
+  action: z.enum(['CLAIM', 'UNCLAIM', 'APPROVE', 'REJECT', 'REQUEST_CHANGES']),
   note: z.string().trim().max(1000).optional(),
   adminNote: z.string().trim().max(1000).optional(), // Backwards compat alias
 });
@@ -174,11 +174,6 @@ export async function PATCH(
     }
     const { ctx } = authRes;
 
-    const opGuard = requireOperationalAdmin(ctx);
-    if (!opGuard.ok) {
-      return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
-    }
-
     const body = await request.json();
     const parsed = modRequestActionSchema.safeParse(body);
     if (!parsed.success) {
@@ -192,6 +187,14 @@ export async function PATCH(
     const note = parsed.data.note ?? parsed.data.adminNote;
     const { id: requestId } = await params;
 
+    // Global Super Admin is allowed ONLY the deadlock-breaking UNCLAIM override; routine actions stay 403
+    if (action !== 'UNCLAIM') {
+      const opGuard = requireOperationalAdmin(ctx);
+      if (!opGuard.ok) {
+        return NextResponse.json({ error: opGuard.error }, { status: opGuard.status });
+      }
+    }
+
     const modRequest = await prisma.modificationRequest.findUnique({
       where: { id: requestId },
       include: {
@@ -203,7 +206,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Request not found' }, { status: 404 });
     }
 
-    if (!canAdminAccessCity(ctx, modRequest.targetCity || modRequest.restaurant.city)) {
+    if (!ctx.isGlobal && !canAdminAccessCity(ctx, modRequest.targetCity || modRequest.restaurant.city)) {
       return NextResponse.json(
         { error: 'Modification request is outside your jurisdiction' },
         { status: 403 }
@@ -214,11 +217,53 @@ export async function PATCH(
       return NextResponse.json({ error: 'Request already processed' }, { status: 400 });
     }
 
-    // Prevent hijacking requests already claimed by a different admin (unless global admin)
+    const clientIp = getClientIP(request);
+
+    if (action === 'UNCLAIM') {
+      if (
+        !ctx.isGlobal &&
+        ctx.adminTier !== 'REGION' &&
+        modRequest.assignedAdminId !== ctx.adminId
+      ) {
+        return NextResponse.json(
+          { error: 'Only the claiming admin, Regional Admin, or Global Super Admin can unclaim this request' },
+          { status: 403 }
+        );
+      }
+
+      await prisma.modificationRequest.update({
+        where: { id: requestId },
+        data: { assignedAdminId: null },
+      });
+
+      await createAuditLog({
+        action: 'ADMIN_UPDATED',
+        adminId: ctx.adminId,
+        adminScopeRegion: modRequest.targetCity || modRequest.restaurant.city,
+        targetId: requestId,
+        targetType: 'MOD_REQUEST',
+        details: buildRichAuditDetails({
+          summary: `Unclaimed ${modRequest.type.replace(/_/g, ' ').toLowerCase()} request for "${modRequest.restaurant.name}" (${modRequest.restaurant.city}) back to open queue`,
+          entityName: modRequest.restaurant.name,
+          city: modRequest.restaurant.city,
+          reason: note || 'Released stuck claim for reassignment',
+          changes: [
+            { field: 'assignedAdminId', label: 'Assigned Admin', from: modRequest.assignedAdminId, to: null },
+          ],
+          metadata: { type: modRequest.type, restaurantId: modRequest.restaurantId },
+        }),
+        ipAddress: clientIp,
+      });
+
+      return NextResponse.json({ success: true, status: 'UNCLAIMED' });
+    }
+
+    // Prevent hijacking requests already claimed by a different admin (Regional Admins CAN reclaim subordinate requests)
     if (
       modRequest.assignedAdminId &&
       modRequest.assignedAdminId !== ctx.adminId &&
-      !ctx.isGlobal
+      !ctx.isGlobal &&
+      ctx.adminTier !== 'REGION'
     ) {
       return NextResponse.json(
         { error: 'This request is currently claimed by another administrator' },
@@ -226,7 +271,6 @@ export async function PATCH(
       );
     }
 
-    const clientIp = getClientIP(request);
     const targetDashboardUrl =
       modRequest.type === 'INFO_UPDATE'
         ? '/restaurant/dashboard?tab=settings'

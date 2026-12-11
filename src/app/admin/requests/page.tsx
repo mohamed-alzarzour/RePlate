@@ -27,6 +27,9 @@ import {
   ImageIcon,
   CalendarClock,
   ShoppingBag,
+  Globe,
+  ShieldAlert,
+  UserMinus,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -578,6 +581,11 @@ export default function AdminRequestsPage() {
     rejected: 0,
   });
   const [statusTab, setStatusTab] = useState<StatusTab>('pending');
+  const [scopeMode, setScopeMode] = useState<'region' | 'direct'>('region');
+  const [isReadOnlyOversight, setIsReadOnlyOversight] = useState(false);
+  const [adminTier, setAdminTier] = useState<'GLOBAL' | 'REGION' | 'CITY'>('CITY');
+  const [currentAdminId, setCurrentAdminId] = useState<string | null>(null);
+  const [directCities, setDirectCities] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [activeRequest, setActiveRequest] = useState<ModificationRequest | null>(null);
@@ -585,15 +593,22 @@ export default function AdminRequestsPage() {
   const [note, setNote] = useState('');
   const [processingId, setProcessingId] = useState<string | null>(null);
 
-  const fetchRequests = useCallback(async (tab: StatusTab) => {
+  const fetchRequests = useCallback(async (tab: StatusTab, scope: 'region' | 'direct') => {
     try {
-      const res = await fetch(`/api/admin/modification-requests?status=${encodeURIComponent(tab)}`, {
-        cache: 'no-store',
-      });
+      const res = await fetch(
+        `/api/admin/modification-requests?status=${encodeURIComponent(tab)}&scope=${encodeURIComponent(scope)}`,
+        {
+          cache: 'no-store',
+        }
+      );
       if (res.ok) {
         const json = await res.json();
         setRequests(json.requests || []);
         if (json.counts) setCounts(json.counts);
+        setIsReadOnlyOversight(Boolean(json.isReadOnlyOversight));
+        if (json.adminTier) setAdminTier(json.adminTier);
+        if (json.currentAdminId) setCurrentAdminId(json.currentAdminId);
+        if (Array.isArray(json.directCities)) setDirectCities(json.directCities);
       }
     } catch (err) {
       console.error(err);
@@ -607,13 +622,17 @@ export default function AdminRequestsPage() {
     (async () => {
       try {
         const res = await fetch(
-          `/api/admin/modification-requests?status=${encodeURIComponent(statusTab)}`,
+          `/api/admin/modification-requests?status=${encodeURIComponent(statusTab)}&scope=${encodeURIComponent(scopeMode)}`,
           { cache: 'no-store' }
         );
         if (res.ok && !cancelled) {
           const json = await res.json();
           setRequests(json.requests || []);
           if (json.counts) setCounts(json.counts);
+          setIsReadOnlyOversight(Boolean(json.isReadOnlyOversight));
+          if (json.adminTier) setAdminTier(json.adminTier);
+          if (json.currentAdminId) setCurrentAdminId(json.currentAdminId);
+          if (Array.isArray(json.directCities)) setDirectCities(json.directCities);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -622,11 +641,11 @@ export default function AdminRequestsPage() {
     return () => {
       cancelled = true;
     };
-  }, [statusTab]);
+  }, [statusTab, scopeMode]);
 
   const executeAction = async (
     id: string,
-    action: 'CLAIM' | 'APPROVE' | 'REJECT' | 'REQUEST_CHANGES',
+    action: 'CLAIM' | 'UNCLAIM' | 'APPROVE' | 'REJECT' | 'REQUEST_CHANGES',
     noteVal?: string
   ) => {
     setProcessingId(id);
@@ -642,7 +661,7 @@ export default function AdminRequestsPage() {
         setActiveRequest(null);
         setActionType(null);
         setNote('');
-        await fetchRequests(statusTab);
+        await fetchRequests(statusTab, scopeMode);
       } else {
         alert(data.error || 'Action failed');
       }
@@ -700,17 +719,62 @@ export default function AdminRequestsPage() {
             Inspect full storefront context, owner contact info, live page preview, and field-by-field adjustments
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setLoading(true);
-            void fetchRequests(statusTab);
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:bg-gray-50"
-        >
-          <RefreshCw className="w-4 h-4" /> Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {adminTier === 'REGION' && directCities.length > 0 && (
+            <div className="inline-flex bg-white border border-gray-200 rounded-xl p-1 shadow-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  setScopeMode('region');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                  scopeMode === 'region'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" /> All Region Cities
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  setScopeMode('direct');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                  scopeMode === 'direct'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <MapPin className="w-3.5 h-3.5" /> My Direct Cities ({directCities.length})
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              void fetchRequests(statusTab, scopeMode);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:bg-gray-50"
+          >
+            <RefreshCw className="w-4 h-4" /> Refresh
+          </button>
+        </div>
       </div>
+
+      {isReadOnlyOversight && (
+        <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-xs text-purple-900 flex items-center gap-2.5">
+          <ShieldAlert className="w-4 h-4 text-purple-600 shrink-0" />
+          <span>
+            <strong>Global Governance Read-Only Oversight:</strong> Routine partner approvals are
+            processed by local City &amp; Regional Admins. You can inspect submissions and use{' '}
+            <strong>Unclaim Stuck Request</strong> to release deadlocked claims back to the city queue.
+          </span>
+        </div>
+      )}
 
       {/* Status Filter Bar + Search */}
       <div className="bg-white rounded-2xl border border-gray-200 p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -947,57 +1011,76 @@ export default function AdminRequestsPage() {
                 {/* Action Footer */}
                 {isActionable && (
                   <div className="p-4 bg-gray-50 border-t border-gray-100 flex flex-wrap justify-end gap-2.5">
-                    {!req.assignedAdminId && (
-                      <button
-                        type="button"
-                        disabled={processingId === req.id}
-                        onClick={() => executeAction(req.id, 'CLAIM')}
-                        className="px-4 py-2 bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-xl hover:bg-indigo-100 font-medium text-sm inline-flex items-center gap-1.5"
-                      >
-                        <UserCheck className="w-4 h-4" /> Claim for Review
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={processingId === req.id}
-                      onClick={() => {
-                        setActiveRequest(req);
-                        setActionType('REQUEST_CHANGES');
-                        setNote('');
-                      }}
-                      className="px-4 py-2 bg-white border border-orange-200 text-orange-700 rounded-xl hover:bg-orange-50 font-medium text-sm inline-flex items-center gap-1.5"
-                    >
-                      <MessageSquare className="w-4 h-4" /> Request Changes
-                    </button>
-                    <button
-                      type="button"
-                      disabled={processingId === req.id}
-                      onClick={() => {
-                        setActiveRequest(req);
-                        setActionType('REJECT');
-                        setNote('');
-                      }}
-                      className="px-4 py-2 bg-white border border-red-200 text-red-600 rounded-xl hover:bg-red-50 font-medium text-sm inline-flex items-center gap-1.5"
-                    >
-                      <X className="w-4 h-4" /> Reject
-                    </button>
-                    <button
-                      type="button"
-                      disabled={processingId === req.id}
-                      onClick={() => {
-                        if (confirm(`Approve and apply these adjustments live to ${rest.name}?`)) {
-                          void executeAction(req.id, 'APPROVE');
-                        }
-                      }}
-                      className="px-5 py-2 bg-green-600 text-white rounded-xl hover:bg-green-700 font-semibold text-sm inline-flex items-center gap-1.5"
-                    >
-                      {processingId === req.id ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Check className="w-4 h-4" />
+                    {req.assignedAdminId &&
+                      (isReadOnlyOversight ||
+                        adminTier === 'REGION' ||
+                        req.assignedAdminId === currentAdminId) && (
+                        <button
+                          type="button"
+                          disabled={processingId === req.id}
+                          onClick={() => executeAction(req.id, 'UNCLAIM')}
+                          className="px-4 py-2 bg-white border border-purple-200 text-purple-700 rounded-xl hover:bg-purple-50 font-medium text-sm inline-flex items-center gap-1.5"
+                        >
+                          <UserMinus className="w-4 h-4" /> Unclaim Request
+                        </button>
                       )}
-                      Approve &amp; Apply Live
-                    </button>
+                    {!isReadOnlyOversight && (
+                      <>
+                        {(!req.assignedAdminId ||
+                          (adminTier === 'REGION' && req.assignedAdminId !== currentAdminId)) && (
+                          <button
+                            type="button"
+                            disabled={processingId === req.id}
+                            onClick={() => executeAction(req.id, 'CLAIM')}
+                            className="px-4 py-2 bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-xl hover:bg-indigo-100 font-medium text-sm inline-flex items-center gap-1.5"
+                          >
+                            <UserCheck className="w-4 h-4" />{' '}
+                            {req.assignedAdminId ? 'Reclaim for Review' : 'Claim for Review'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={processingId === req.id}
+                          onClick={() => {
+                            setActiveRequest(req);
+                            setActionType('REQUEST_CHANGES');
+                            setNote('');
+                          }}
+                          className="px-4 py-2 bg-white border border-orange-200 text-orange-700 rounded-xl hover:bg-orange-50 font-medium text-sm inline-flex items-center gap-1.5"
+                        >
+                          <MessageSquare className="w-4 h-4" /> Request Changes
+                        </button>
+                        <button
+                          type="button"
+                          disabled={processingId === req.id}
+                          onClick={() => {
+                            setActiveRequest(req);
+                            setActionType('REJECT');
+                            setNote('');
+                          }}
+                          className="px-4 py-2 bg-white border border-red-200 text-red-600 rounded-xl hover:bg-red-50 font-medium text-sm inline-flex items-center gap-1.5"
+                        >
+                          <X className="w-4 h-4" /> Reject
+                        </button>
+                        <button
+                          type="button"
+                          disabled={processingId === req.id}
+                          onClick={() => {
+                            if (confirm(`Approve and apply these adjustments live to ${rest.name}?`)) {
+                              void executeAction(req.id, 'APPROVE');
+                            }
+                          }}
+                          className="px-5 py-2 bg-green-600 text-white rounded-xl hover:bg-green-700 font-semibold text-sm inline-flex items-center gap-1.5"
+                        >
+                          {processingId === req.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Check className="w-4 h-4" />
+                          )}
+                          Approve &amp; Apply Live
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

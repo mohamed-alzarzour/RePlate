@@ -40,11 +40,14 @@ export async function GET(request?: NextRequest) {
     const scopeMode = parseAdminScopeMode(request?.nextUrl?.searchParams.get('scope'));
     const statusFilter = buildStatusFilter(statusParam);
     const regionFilter = buildScopedModRequestWhere(ctx, scopeMode);
-    const assignmentFilter = ctx.isGlobal
-      ? {}
-      : {
-          OR: [{ assignedAdminId: null }, { assignedAdminId: ctx.adminId }],
-        };
+    // Global Super Admins and Regional Admins see ALL requests in their scope (including subordinate City Admins' claimed items).
+    // City Admins only see unassigned requests or those claimed by themselves.
+    const assignmentFilter =
+      ctx.isGlobal || ctx.adminTier === 'REGION'
+        ? {}
+        : {
+            OR: [{ assignedAdminId: null }, { assignedAdminId: ctx.adminId }],
+          };
 
     const baseScopeWhere = andWhere(regionFilter, assignmentFilter);
 
@@ -172,6 +175,11 @@ export async function GET(request?: NextRequest) {
     return NextResponse.json({
       requests: enrichedRequests,
       counts,
+      isReadOnlyOversight: ctx.isGlobal,
+      adminTier: ctx.adminTier,
+      currentAdminId: ctx.adminId,
+      directCities: ctx.adminJurisdiction,
+      scopeMode,
     });
   } catch (error) {
     console.error('[ModRequests GET] Error:', error instanceof Error ? error.message : 'Unknown');

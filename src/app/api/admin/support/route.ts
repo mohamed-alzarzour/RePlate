@@ -14,6 +14,7 @@ import {
 import { andWhere } from '@/lib/admin-jurisdiction';
 import {
   getEffectiveAdminCities,
+  isSubordinateCityAdmin,
   resolveAdminTier,
   type AdminHierarchyNode,
 } from '@/lib/admin-hierarchy';
@@ -92,6 +93,7 @@ export async function GET(request: NextRequest) {
       adminTier: string;
       adminScopeRegion: string | null;
       adminJurisdiction: string[];
+      isActive?: boolean;
     }> = [];
 
     if (channel === TicketChannel.ADMIN_INTERNAL) {
@@ -118,15 +120,16 @@ export async function GET(request: NextRequest) {
     } else {
       // CUSTOMER_SUPPORT channel
       if (ctx.isGlobal) {
-        // Global Super Admin: strictly read-only oversight (can search/filter by specific admin or city)
+        // Global Super Admin: strictly read-only oversight (can search/filter by specific active or inactive admin or city)
         readOnly = true;
         const allAdmins = await prisma.user.findMany({
-          where: { role: 'ADMIN', isActive: true },
+          where: { role: 'ADMIN' },
           select: {
             id: true,
             name: true,
             email: true,
             employeeNumber: true,
+            isActive: true,
             adminTier: true,
             adminScopeRegion: true,
             supervisorId: true,
@@ -145,6 +148,7 @@ export async function GET(request: NextRequest) {
             adminTier: resolveAdminTier(a),
             adminScopeRegion: a.adminScopeRegion,
             adminJurisdiction: a.adminJurisdiction,
+            isActive: a.isActive !== false,
           }));
 
         let adminFilterClause: Prisma.SupportTicketWhereInput = {};
@@ -200,7 +204,72 @@ export async function GET(request: NextRequest) {
                 })),
               }
             : {};
-        baseWhere = andWhere(scopedWhere, cityFilterClause) as Prisma.SupportTicketWhereInput;
+
+        let subordinateFilterClause: Prisma.SupportTicketWhereInput = {};
+        if (ctx.adminTier === 'REGION') {
+          const allAdmins = await prisma.user.findMany({
+            where: { role: 'ADMIN' },
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              employeeNumber: true,
+              isActive: true,
+              adminTier: true,
+              adminScopeRegion: true,
+              supervisorId: true,
+              adminJurisdiction: true,
+            },
+            orderBy: { name: 'asc' },
+          });
+          const callerNode: AdminHierarchyNode = {
+            id: ctx.adminId,
+            name: 'Regional Admin',
+            email: '',
+            adminTier: 'REGION',
+            adminScopeRegion: ctx.adminScopeRegion ?? null,
+            supervisorId: ctx.supervisorId ?? null,
+            adminJurisdiction: ctx.adminJurisdiction || [],
+          };
+          const subordinates = allAdmins.filter(
+            (a) => a.id === ctx.adminId || isSubordinateCityAdmin(callerNode, a)
+          );
+          filterableAdmins = subordinates.map((a) => ({
+            id: a.id,
+            name: a.name,
+            email: a.email,
+            employeeNumber: a.employeeNumber,
+            adminTier: resolveAdminTier(a),
+            adminScopeRegion: a.adminScopeRegion,
+            adminJurisdiction: a.adminJurisdiction,
+            isActive: a.isActive !== false,
+          }));
+
+          if (filterAdminId) {
+            const targetSub = subordinates.find((a) => a.id === filterAdminId);
+            if (targetSub) {
+              const targetCities = expandCityMatchers(
+                getEffectiveAdminCities(targetSub as AdminHierarchyNode, allAdmins, 'direct')
+              );
+              subordinateFilterClause = {
+                OR: [
+                  { handledByAdminId: targetSub.id },
+                  ...targetCities.map((city) => ({
+                    region: { equals: city, mode: 'insensitive' as const },
+                  })),
+                ],
+              };
+            } else {
+              subordinateFilterClause = { id: '__unknown_admin__' };
+            }
+          }
+        }
+
+        baseWhere = andWhere(
+          scopedWhere,
+          cityFilterClause,
+          subordinateFilterClause
+        ) as Prisma.SupportTicketWhereInput;
       }
     }
 

@@ -101,6 +101,7 @@ interface FilterableAdmin {
   adminTier: string;
   adminScopeRegion: string | null;
   adminJurisdiction: string[];
+  isActive?: boolean;
 }
 
 interface RecipientOption {
@@ -228,7 +229,10 @@ export function SupportDashboard({
       if (oversightCity.trim()) params.set('city', oversightCity.trim());
     } else {
       params.set('channel', 'CUSTOMER_SUPPORT');
-      if (isRegion) params.set('scope', scopeMode);
+      if (isRegion) {
+        params.set('scope', scopeMode);
+        if (oversightAdminId) params.set('adminId', oversightAdminId);
+      }
     }
     if (searchQuery.trim()) params.set('q', searchQuery.trim());
     return params;
@@ -608,6 +612,7 @@ export function SupportDashboard({
                 {filterableAdmins.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
+                    {a.isActive === false ? ' [Inactive]' : ''}
                     {a.employeeNumber ? ` (${a.employeeNumber})` : ''} —{' '}
                     {a.adminTier === 'REGION'
                       ? `Region: ${a.adminScopeRegion || 'Assigned'}`
@@ -629,6 +634,32 @@ export function SupportDashboard({
               />
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Regional Admin Subordinate City Admin Filter Bar */}
+      {isRegion && activeTab === 'customer_tickets' && filterableAdmins.length > 0 && (
+        <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-2xl flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-indigo-900 font-medium">
+            <strong>Regional Supervision:</strong> Filter customer, partner &amp; courier tickets by a subordinate City Admin.
+          </div>
+          <select
+            aria-label="Filter by subordinate City Admin"
+            value={oversightAdminId}
+            onChange={(e) => setOversightAdminId(e.target.value)}
+            className="px-3 py-1.5 bg-white border border-indigo-200 rounded-xl text-xs font-medium min-w-[230px]"
+          >
+            <option value="">All Regional &amp; City Admins</option>
+            {filterableAdmins.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+                {a.isActive === false ? ' [Inactive]' : ''} —{' '}
+                {a.adminTier === 'REGION'
+                  ? `Region (${a.adminScopeRegion || 'You'})`
+                  : a.adminJurisdiction.join(', ')}
+              </option>
+            ))}
+          </select>
         </div>
       )}
 

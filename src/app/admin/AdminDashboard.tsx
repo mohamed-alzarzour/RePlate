@@ -23,6 +23,11 @@ import {
   ScrollText,
   ArrowRight,
   RefreshCw,
+  ShieldAlert,
+  CheckCircle2,
+  Activity,
+  Send,
+  UserX,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -75,6 +80,74 @@ interface GlobalSearchResults {
   orders: Array<{ id: string; orderNumber: string; status: string; total: number; currency?: string }>;
 }
 
+interface GovernanceHealthData {
+  adminTier: 'GLOBAL' | 'REGION';
+  summary: {
+    uncoveredCityCount: number;
+    nullRegionTicketCount: number;
+    orphanedModRequestCount: number;
+    orphanedTicketCount: number;
+    brokenHierarchyCount: number;
+    totalIssues: number;
+  };
+  uncoveredCities: Array<{
+    city: string;
+    pendingRestaurants: number;
+    pendingCourierApps: number;
+    openTickets: number;
+    activeOrders: number;
+    totalRestaurants: number;
+  }>;
+  nullRegionTickets: Array<{
+    id: string;
+    subject: string;
+    status: string;
+    priority: string;
+    createdAt: string;
+    user: { id: string; name: string; email: string; role: string };
+  }>;
+  orphanedModRequests: Array<{
+    id: string;
+    type: string;
+    status: string;
+    targetCity: string;
+    restaurantName: string;
+    assignedAdminId: string;
+    assignedAdminName: string;
+    createdAt: string;
+  }>;
+  orphanedTickets: Array<{
+    id: string;
+    channel: 'CUSTOMER_SUPPORT' | 'ADMIN_INTERNAL';
+    subject: string;
+    status: string;
+    priority: string;
+    region: string | null;
+    assignedAdminId: string | null;
+    assignedAdminName: string | null;
+    reason: string;
+  }>;
+  brokenRegionalAdmins: Array<{
+    id: string;
+    name: string;
+    email: string;
+    adminTier: string;
+    adminScopeRegion: string | null;
+    issue: string;
+  }>;
+  citySlaHealth: Array<{
+    city: string;
+    stuckOrdersOver45m: number;
+    unassignedDeliveries: number;
+    overdueTicketsOver2h: number;
+    pendingRestaurantApprovals: number;
+    pendingCourierApps: number;
+    onlineCouriers: number;
+    isCovered: boolean;
+    assignedAdminsCount: number;
+  }>;
+}
+
 export default function AdminDashboard() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -93,6 +166,24 @@ export default function AdminDashboard() {
 
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [health, setHealth] = useState<GovernanceHealthData | null>(null);
+  const [triageInputs, setTriageInputs] = useState<Record<string, string>>({});
+  const [radarBusyId, setRadarBusyId] = useState<string | null>(null);
+  const [radarFeedback, setRadarFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+
+  const fetchGovernanceHealth = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/governance-health', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        setHealth(data);
+      }
+    } catch {
+      // Non-blocking radar fetch
+    }
+  }, []);
 
   const fetchStats = useCallback(async () => {
     setIsLoading(true);
@@ -102,12 +193,15 @@ export default function AdminDashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load dashboard overview');
       setStats(data.stats);
+      if (data.stats?.adminTier === 'GLOBAL' || data.stats?.adminTier === 'REGION') {
+        void fetchGovernanceHealth();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load dashboard overview');
     } finally {
       setIsLoading(false);
     }
-  }, [scopeMode]);
+  }, [scopeMode, fetchGovernanceHealth]);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,6 +213,12 @@ export default function AdminDashboard() {
         if (!res.ok) throw new Error(data.error || 'Failed to load dashboard overview');
         setStats(data.stats);
         setError(null);
+        if (data.stats?.adminTier === 'GLOBAL' || data.stats?.adminTier === 'REGION') {
+          const hRes = await fetch('/api/admin/governance-health', { cache: 'no-store' });
+          if (hRes.ok && !cancelled) {
+            setHealth(await hRes.json());
+          }
+        }
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Failed to load dashboard overview');
@@ -131,6 +231,63 @@ export default function AdminDashboard() {
       cancelled = true;
     };
   }, [scopeMode]);
+
+  const handleTriageTicket = async (ticketId: string) => {
+    const city = (triageInputs[ticketId] || '').trim();
+    if (!city) {
+      setRadarFeedback({ type: 'error', text: 'Enter a target city before routing the ticket.' });
+      return;
+    }
+    setRadarBusyId(ticketId);
+    setRadarFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/support/${encodeURIComponent(ticketId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'triage_region', region: city }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to route ticket');
+      setRadarFeedback({
+        type: 'success',
+        text: `Ticket routed to ${city} and local area admins notified.`,
+      });
+      await fetchGovernanceHealth();
+    } catch (err) {
+      setRadarFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to route ticket',
+      });
+    } finally {
+      setRadarBusyId(null);
+    }
+  };
+
+  const handleUnclaimModRequest = async (reqId: string) => {
+    setRadarBusyId(reqId);
+    setRadarFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/modification-requests/${encodeURIComponent(reqId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'UNCLAIM' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to unclaim request');
+      setRadarFeedback({
+        type: 'success',
+        text: 'Orphaned modification request unclaimed back to the open city queue.',
+      });
+      await fetchGovernanceHealth();
+    } catch (err) {
+      setRadarFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to unclaim request',
+      });
+    } finally {
+      setRadarBusyId(null);
+    }
+  };
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -384,6 +541,328 @@ export default function AdminDashboard() {
                   </p>
                   <p className="text-2xl font-bold mt-0.5">{stats.pendingInternalInbox ?? 0}</p>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Super Admin Live Governance Health Radar */}
+          {isGlobal && health && (
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3 bg-gray-50">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`p-2 rounded-xl ${
+                      health.summary.totalIssues > 0
+                        ? 'bg-amber-100 text-amber-700'
+                        : 'bg-emerald-100 text-emerald-700'
+                    }`}
+                  >
+                    {health.summary.totalIssues > 0 ? (
+                      <ShieldAlert className="w-5 h-5" />
+                    ) : (
+                      <CheckCircle2 className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-gray-900 text-sm">
+                      Global Governance Health Radar
+                    </h3>
+                    <p className="text-xs text-gray-500">
+                      {health.summary.totalIssues === 0
+                        ? 'All active cities are covered and zero orphaned or unrouted queues exist.'
+                        : `${health.summary.totalIssues} governance gap${health.summary.totalIssues === 1 ? '' : 's'} require triage or admin assignment.`}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                  <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                    Uncovered Cities: {health.summary.uncoveredCityCount}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-purple-50 text-purple-800 border border-purple-200">
+                    Unrouted Tickets: {health.summary.nullRegionTicketCount}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-red-50 text-red-700 border border-red-200">
+                    Orphaned Work: {health.summary.orphanedModRequestCount + health.summary.orphanedTicketCount}
+                  </span>
+                </div>
+              </div>
+
+              {radarFeedback && (
+                <div
+                  className={`mx-4 mt-3 px-3.5 py-2.5 rounded-xl text-xs font-medium ${
+                    radarFeedback.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-red-50 text-red-700 border border-red-200'
+                  }`}
+                >
+                  {radarFeedback.text}
+                </div>
+              )}
+
+              {health.summary.totalIssues > 0 && (
+                <div className="p-4 space-y-4">
+                  {/* Uncovered Cities */}
+                  {health.uncoveredCities.length > 0 && (
+                    <div>
+                      <p className="text-xs font-bold uppercase text-gray-500 mb-2">
+                        Uncovered Cities With Live / Pending Activity
+                      </p>
+                      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {health.uncoveredCities.map((c) => (
+                          <div
+                            key={c.city}
+                            className="p-3 rounded-xl border border-amber-200 bg-amber-50/50 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-sm text-gray-900 truncate">{c.city}</p>
+                              <p className="text-[11px] text-gray-600">
+                                {c.pendingRestaurants} stores · {c.pendingCourierApps} couriers ·{' '}
+                                {c.openTickets} tickets · {c.activeOrders} orders
+                              </p>
+                            </div>
+                            <Link
+                              href="/admin/users/admins"
+                              className="px-2.5 py-1.5 bg-purple-600 text-white rounded-lg text-[11px] font-bold hover:bg-purple-700 shrink-0"
+                            >
+                              Assign Admin
+                            </Link>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Null-Region Unrouted Tickets */}
+                  {health.nullRegionTickets.length > 0 && (
+                    <div>
+                      <p className="text-xs font-bold uppercase text-gray-500 mb-2">
+                        Unrouted Tickets (No City Attached — Triage Override)
+                      </p>
+                      <div className="space-y-2">
+                        {health.nullRegionTickets.slice(0, 6).map((t) => (
+                          <div
+                            key={t.id}
+                            className="p-3 rounded-xl border border-purple-200 bg-purple-50/40 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-xs text-gray-900 truncate">
+                                {t.subject}
+                              </p>
+                              <p className="text-[11px] text-gray-500">
+                                {t.user.name} ({t.user.role}) · {t.user.email}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={triageInputs[t.id] || ''}
+                                onChange={(e) =>
+                                  setTriageInputs((prev) => ({ ...prev, [t.id]: e.target.value }))
+                                }
+                                placeholder="Target city (e.g. Karabük)"
+                                className="px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs bg-white w-44"
+                              />
+                              <button
+                                type="button"
+                                disabled={radarBusyId === t.id}
+                                onClick={() => void handleTriageTicket(t.id)}
+                                className="px-3 py-1.5 bg-purple-600 text-white rounded-lg text-xs font-bold hover:bg-purple-700 disabled:opacity-50 inline-flex items-center gap-1"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                Route
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Orphaned Mod Requests */}
+                  {health.orphanedModRequests.length > 0 && (
+                    <div>
+                      <p className="text-xs font-bold uppercase text-gray-500 mb-2">
+                        Orphaned Modification Requests (Claimed by Inactive Admin)
+                      </p>
+                      <div className="space-y-2">
+                        {health.orphanedModRequests.slice(0, 6).map((mr) => (
+                          <div
+                            key={mr.id}
+                            className="p-3 rounded-xl border border-red-200 bg-red-50/40 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div>
+                              <p className="font-semibold text-xs text-gray-900">
+                                {mr.restaurantName} ({mr.targetCity}) · {mr.type.replace(/_/g, ' ')}
+                              </p>
+                              <p className="text-[11px] text-gray-500">
+                                Previously claimed by {mr.assignedAdminName}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={radarBusyId === mr.id}
+                              onClick={() => void handleUnclaimModRequest(mr.id)}
+                              className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-bold hover:bg-red-700 disabled:opacity-50"
+                            >
+                              Unclaim to Open Queue
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Orphaned Tickets & Broken Hierarchy */}
+                  {(health.orphanedTickets.length > 0 || health.brokenRegionalAdmins.length > 0) && (
+                    <div className="grid md:grid-cols-2 gap-3">
+                      {health.orphanedTickets.length > 0 && (
+                        <div className="p-3 rounded-xl border border-orange-200 bg-orange-50/50 space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <p className="text-xs font-bold text-orange-900 flex items-center gap-1.5">
+                              <UserX className="w-4 h-4" />
+                              Orphaned Tickets ({health.orphanedTickets.length})
+                            </p>
+                            <Link
+                              href="/admin/support"
+                              className="text-xs font-semibold text-orange-700 underline"
+                            >
+                              Open Support
+                            </Link>
+                          </div>
+                          {health.orphanedTickets.slice(0, 4).map((ot) => (
+                            <p key={ot.id} className="text-[11px] text-orange-900 truncate">
+                              • [{ot.channel === 'ADMIN_INTERNAL' ? 'Internal' : ot.region || 'No City'}]{' '}
+                              {ot.subject} ({ot.reason})
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                      {health.brokenRegionalAdmins.length > 0 && (
+                        <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <p className="text-xs font-bold text-indigo-900">
+                              Hierarchy Anomalies ({health.brokenRegionalAdmins.length})
+                            </p>
+                            <Link
+                              href="/admin/users/admins"
+                              className="text-xs font-semibold text-indigo-700 underline"
+                            >
+                              Fix in Admins
+                            </Link>
+                          </div>
+                          {health.brokenRegionalAdmins.slice(0, 4).map((ba) => (
+                            <p key={ba.id} className="text-[11px] text-indigo-900 truncate">
+                              • {ba.name}: {ba.issue}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Regional Admin City-by-City Operational SLA Health Table */}
+          {isRegion && health && health.citySlaHealth.length > 0 && (
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 bg-gray-50">
+                <div className="flex items-center gap-2">
+                  <Activity className="w-5 h-5 text-indigo-600" />
+                  <div>
+                    <h3 className="font-bold text-sm text-gray-900">
+                      City-by-City Operational Health &amp; SLA Monitor
+                    </h3>
+                    <p className="text-xs text-gray-500">
+                      Live operational bottlenecks across your region&apos;s cities
+                    </p>
+                  </div>
+                </div>
+                {health.uncoveredCities.length > 0 && (
+                  <Link
+                    href="/admin/users/admins"
+                    className="px-3 py-1.5 bg-amber-100 text-amber-900 rounded-xl text-xs font-bold hover:bg-amber-200"
+                  >
+                    {health.uncoveredCities.length} Uncovered Cit{health.uncoveredCities.length === 1 ? 'y' : 'ies'} — Assign City Admin
+                  </Link>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-gray-50 text-gray-500 uppercase text-[11px] border-b border-gray-100">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left">City</th>
+                      <th className="px-3 py-2.5 text-center">Stuck Orders (&gt;45m)</th>
+                      <th className="px-3 py-2.5 text-center">Unassigned</th>
+                      <th className="px-3 py-2.5 text-center">Overdue Tickets (&gt;2h)</th>
+                      <th className="px-3 py-2.5 text-center">Pending Stores</th>
+                      <th className="px-3 py-2.5 text-center">Courier Apps</th>
+                      <th className="px-3 py-2.5 text-center">Online Couriers</th>
+                      <th className="px-4 py-2.5 text-right">Coverage</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {health.citySlaHealth.slice(0, 15).map((row) => (
+                      <tr key={row.city} className="hover:bg-gray-50/70">
+                        <td className="px-4 py-2.5 font-bold text-gray-900">{row.city}</td>
+                        <td className="px-3 py-2.5 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-bold ${
+                              row.stuckOrdersOver45m > 0
+                                ? 'bg-red-100 text-red-700'
+                                : 'text-gray-400'
+                            }`}
+                          >
+                            {row.stuckOrdersOver45m}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-bold ${
+                              row.unassignedDeliveries > 0
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'text-gray-400'
+                            }`}
+                          >
+                            {row.unassignedDeliveries}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-bold ${
+                              row.overdueTicketsOver2h > 0
+                                ? 'bg-purple-100 text-purple-800'
+                                : 'text-gray-400'
+                            }`}
+                          >
+                            {row.overdueTicketsOver2h}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-medium text-gray-700">
+                          {row.pendingRestaurantApprovals}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-medium text-gray-700">
+                          {row.pendingCourierApps}
+                        </td>
+                        <td className="px-3 py-2.5 text-center font-semibold text-emerald-700">
+                          {row.onlineCouriers}
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          {row.isCovered ? (
+                            <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[10px] font-bold">
+                              {row.assignedAdminsCount} Admin{row.assignedAdminsCount === 1 ? '' : 's'}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 bg-red-50 text-red-700 border border-red-200 rounded-full text-[10px] font-bold">
+                              Uncovered
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

@@ -2,8 +2,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { requireAdmin } from '@/lib/admin-auth';
+import { requireAdmin, expandCityMatchers } from '@/lib/admin-auth';
 import {
+  getEffectiveAdminCities,
   getVisibleAdminsForFilter,
   getVisibleLogAdminIds,
   resolveAdminTier,
@@ -31,7 +32,7 @@ export async function GET(request: NextRequest) {
     const toParam = searchParams.get('to')?.trim() || undefined;
     const adminIdParam = searchParams.get('adminId')?.trim() || undefined;
 
-    // Fetch admin hierarchy nodes to enforce 3-tier pyramid log visibility
+    // Fetch admin hierarchy nodes (including inactive admins) to enforce 3-tier pyramid log visibility
     const rawAdmins =
       (await prisma.user.findMany({
         where: { role: 'ADMIN' },
@@ -39,6 +40,8 @@ export async function GET(request: NextRequest) {
           id: true,
           name: true,
           email: true,
+          role: true,
+          isActive: true,
           employeeNumber: true,
           adminTier: true,
           adminScopeRegion: true,
@@ -66,21 +69,66 @@ export async function GET(request: NextRequest) {
     };
 
     const allowedAdminIds = getVisibleLogAdminIds(callerNode, allAdmins);
+    const regionHistoryMatchers =
+      callerTier === 'REGION'
+        ? expandCityMatchers([
+            ...getEffectiveAdminCities(callerNode, allAdmins, 'region'),
+            ...(callerNode.adminScopeRegion ? [callerNode.adminScopeRegion] : []),
+          ])
+        : [];
 
     // Strictly reject explicit requests for another admin's logs outside caller's pyramid scope
     if (adminIdParam && allowedAdminIds !== null && !allowedAdminIds.includes(adminIdParam)) {
-      return NextResponse.json(
-        { error: 'You are not authorized to view audit logs for this administrator' },
-        { status: 403 }
-      );
+      if (callerTier !== 'REGION' || regionHistoryMatchers.length === 0) {
+        return NextResponse.json(
+          { error: 'You are not authorized to view audit logs for this administrator' },
+          { status: 403 }
+        );
+      }
+      // For Regional Admins, allow inspecting a revoked former subordinate strictly scoped to their region logs
+      const isCurrentActiveAdmin = allAdmins.some((a) => a.id === adminIdParam);
+      if (isCurrentActiveAdmin) {
+        return NextResponse.json(
+          { error: 'You are not authorized to view audit logs for this administrator' },
+          { status: 403 }
+        );
+      }
     }
 
-    const where: Prisma.AuditLogWhereInput = {};
+    const scopeClauses: Prisma.AuditLogWhereInput[] = [];
     if (adminIdParam) {
-      where.adminId = adminIdParam;
+      if (
+        callerTier === 'REGION' &&
+        allowedAdminIds !== null &&
+        !allowedAdminIds.includes(adminIdParam)
+      ) {
+        scopeClauses.push({
+          adminId: adminIdParam,
+          OR: regionHistoryMatchers.map((m) => ({
+            adminScopeRegion: { equals: m, mode: 'insensitive' as const },
+          })),
+        });
+      } else {
+        scopeClauses.push({ adminId: adminIdParam });
+      }
     } else if (allowedAdminIds !== null) {
-      where.adminId = { in: allowedAdminIds };
+      if (callerTier === 'REGION' && regionHistoryMatchers.length > 0) {
+        // Preserve historical audit logs of revoked subordinate City Admins via AuditLog.adminScopeRegion
+        scopeClauses.push({
+          OR: [
+            { adminId: { in: allowedAdminIds } },
+            ...regionHistoryMatchers.map((m) => ({
+              adminScopeRegion: { equals: m, mode: 'insensitive' as const },
+            })),
+          ],
+        });
+      } else {
+        scopeClauses.push({ adminId: { in: allowedAdminIds } });
+      }
     }
+
+    const where: Prisma.AuditLogWhereInput =
+      scopeClauses.length === 1 ? { ...scopeClauses[0] } : scopeClauses.length > 1 ? { AND: scopeClauses } : {};
 
     if (action) where.action = action;
     if (targetType) where.targetType = targetType;
@@ -107,13 +155,21 @@ export async function GET(request: NextRequest) {
     }
 
     if (q) {
-      where.OR = [
-        { action: { contains: q, mode: 'insensitive' } },
-        { targetId: { contains: q, mode: 'insensitive' } },
-        { targetType: { contains: q, mode: 'insensitive' } },
-        { admin: { name: { contains: q, mode: 'insensitive' } } },
-        { admin: { email: { contains: q, mode: 'insensitive' } } },
-      ];
+      const searchOr: Prisma.AuditLogWhereInput = {
+        OR: [
+          { action: { contains: q, mode: 'insensitive' } },
+          { targetId: { contains: q, mode: 'insensitive' } },
+          { targetType: { contains: q, mode: 'insensitive' } },
+          { admin: { name: { contains: q, mode: 'insensitive' } } },
+          { admin: { email: { contains: q, mode: 'insensitive' } } },
+        ],
+      };
+      if (where.OR) {
+        where.AND = [...(Array.isArray(where.AND) ? where.AND : []), { OR: where.OR }, searchOr];
+        delete where.OR;
+      } else {
+        where.OR = searchOr.OR;
+      }
     }
 
     const [logs, total] = await Promise.all([
@@ -125,6 +181,8 @@ export async function GET(request: NextRequest) {
               id: true,
               name: true,
               email: true,
+              role: true,
+              isActive: true,
               employeeNumber: true,
               adminTier: true,
               adminScopeRegion: true,
@@ -140,6 +198,52 @@ export async function GET(request: NextRequest) {
     ]);
 
     const visibleAdmins = getVisibleAdminsForFilter(callerNode, allAdmins);
+    const visibleAdminMap = new Map(
+      visibleAdmins.map((a) => [
+        a.id,
+        {
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          employeeNumber: a.employeeNumber ?? null,
+          tier: a.effectiveTier,
+          adminScopeRegion: a.adminScopeRegion ?? null,
+          adminJurisdiction: a.adminJurisdiction ?? [],
+          isActive: a.isActive !== false,
+          isRevoked: false,
+        },
+      ])
+    );
+
+    // Include historical revoked admins encountered in scoped logs so filters never lose former staff
+    for (const log of logs) {
+      const adm = log.admin as
+        | {
+            id: string;
+            name: string;
+            email: string;
+            role?: string;
+            isActive?: boolean;
+            employeeNumber?: string | null;
+            adminTier?: string | null;
+            adminScopeRegion?: string | null;
+            adminJurisdiction?: string[];
+          }
+        | undefined;
+      if (adm && !visibleAdminMap.has(adm.id)) {
+        visibleAdminMap.set(adm.id, {
+          id: adm.id,
+          name: adm.name,
+          email: adm.email,
+          employeeNumber: adm.employeeNumber ?? null,
+          tier: resolveAdminTier(adm),
+          adminScopeRegion: adm.adminScopeRegion ?? null,
+          adminJurisdiction: adm.adminJurisdiction ?? [],
+          isActive: adm.isActive !== false,
+          isRevoked: adm.role !== 'ADMIN',
+        });
+      }
+    }
 
     return NextResponse.json({
       logs,
@@ -153,15 +257,7 @@ export async function GET(request: NextRequest) {
             ? Math.max(0, allAdmins.length - 1)
             : Math.max(0, allowedAdminIds.length - 1),
       },
-      visibleAdmins: visibleAdmins.map((a) => ({
-        id: a.id,
-        name: a.name,
-        email: a.email,
-        employeeNumber: a.employeeNumber ?? null,
-        tier: a.effectiveTier,
-        adminScopeRegion: a.adminScopeRegion ?? null,
-        adminJurisdiction: a.adminJurisdiction ?? [],
-      })),
+      visibleAdmins: Array.from(visibleAdminMap.values()),
       pagination: {
         page,
         limit,

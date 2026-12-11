@@ -11,12 +11,16 @@ import {
 } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
+import { notifyAreaAdminsOfNewTicket } from '@/lib/services/support-routing';
 
 const postMessageSchema = z.object({
   content: z.string().trim().min(1, 'Message content is required').max(2000),
 });
 
 const patchTicketSchema = z.object({
+  action: z.enum(['triage_region', 'reassign_internal']).optional(),
+  region: z.string().trim().min(1).max(100).optional(),
+  targetAdminId: z.string().trim().min(1).optional(),
   status: z.nativeEnum(TicketStatus).optional(),
   priority: z.nativeEnum(TicketPriority).optional(),
 });
@@ -54,6 +58,8 @@ export async function GET(
             id: true,
             name: true,
             email: true,
+            isActive: true,
+            role: true,
             employeeNumber: true,
             adminTier: true,
             adminScopeRegion: true,
@@ -96,11 +102,14 @@ export async function GET(
       }
       const { ctx } = authRes;
       const isParticipant = ticket.userId === ctx.adminId || ticket.targetAdminId === ctx.adminId;
+      const targetDeparted = Boolean(
+        ticket.targetAdmin && (!ticket.targetAdmin.isActive || ticket.targetAdmin.role !== 'ADMIN')
+      );
       if (!isParticipant && !ctx.isGlobal) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
       }
-      canReply = isParticipant;
-      canManageStatus = isParticipant;
+      canReply = isParticipant || (ctx.isGlobal && targetDeparted);
+      canManageStatus = isParticipant || (ctx.isGlobal && targetDeparted);
     } else if (session.user.role === 'ADMIN') {
       const authRes = await requireAdmin();
       if (!authRes.ok || !canAdminAccessCity(authRes.ctx, ticket.region)) {
@@ -334,10 +343,135 @@ export async function PATCH(
         subject: true,
         status: true,
         priority: true,
+        user: { select: { name: true, role: true } },
       },
     });
     if (!existing) {
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+    }
+
+    // Global Super Admin Deadlock-Breaking Override #1: Triage unrouted/misrouted customer ticket to a city
+    if (parsed.data.action === 'triage_region') {
+      if (!ctx.isGlobal) {
+        return NextResponse.json(
+          { error: 'Only Global Super Administrators can triage ticket regions' },
+          { status: 403 }
+        );
+      }
+      if (existing.channel !== TicketChannel.CUSTOMER_SUPPORT) {
+        return NextResponse.json(
+          { error: 'Region triage applies only to customer/partner/courier support tickets' },
+          { status: 400 }
+        );
+      }
+      const nextRegion = parsed.data.region?.trim();
+      if (!nextRegion) {
+        return NextResponse.json({ error: 'Target city/region is required for triage' }, { status: 400 });
+      }
+
+      const triaged = await prisma.supportTicket.update({
+        where: { id },
+        data: { region: nextRegion, status: existing.status === 'CLOSED' ? 'OPEN' : existing.status },
+      });
+
+      await notifyAreaAdminsOfNewTicket({
+        ticketId: id,
+        subject: existing.subject,
+        region: nextRegion,
+        senderName: existing.user?.name || 'User',
+        senderRole: existing.user?.role || 'CUSTOMER',
+      });
+
+      await createAuditLog({
+        action: 'TICKET_TRIAGED',
+        adminId: ctx.adminId,
+        adminScopeRegion: nextRegion,
+        targetId: id,
+        targetType: 'TICKET',
+        details: buildRichAuditDetails({
+          summary: `Triaged support ticket "${existing.subject}" from ${existing.region || 'Unassigned'} to city ${nextRegion}`,
+          entityName: existing.subject,
+          city: nextRegion,
+          changes: [
+            { field: 'region', label: 'Routed City', from: existing.region || null, to: nextRegion },
+          ],
+          metadata: { channel: existing.channel },
+        }),
+        ipAddress: getClientIP(request),
+      });
+
+      return NextResponse.json({ success: true, ticket: triaged });
+    }
+
+    // Global Super Admin Deadlock-Breaking Override #2: Reassign ADMIN_INTERNAL escalation whose recipient departed
+    if (parsed.data.action === 'reassign_internal') {
+      if (!ctx.isGlobal) {
+        return NextResponse.json(
+          { error: 'Only Global Super Administrators can reassign internal admin tickets' },
+          { status: 403 }
+        );
+      }
+      if (existing.channel !== TicketChannel.ADMIN_INTERNAL) {
+        return NextResponse.json(
+          { error: 'Internal reassignment applies only to ADMIN_INTERNAL tickets' },
+          { status: 400 }
+        );
+      }
+      const nextTargetId = parsed.data.targetAdminId?.trim();
+      if (!nextTargetId) {
+        return NextResponse.json({ error: 'Target admin ID is required' }, { status: 400 });
+      }
+
+      const nextTarget = await prisma.user.findUnique({
+        where: { id: nextTargetId },
+        select: { id: true, name: true, role: true, isActive: true },
+      });
+      if (!nextTarget || nextTarget.role !== 'ADMIN' || !nextTarget.isActive) {
+        return NextResponse.json(
+          { error: 'Target recipient must be an active administrator' },
+          { status: 400 }
+        );
+      }
+
+      const reassigned = await prisma.supportTicket.update({
+        where: { id },
+        data: { targetAdminId: nextTarget.id },
+      });
+
+      if (prisma.notification && typeof prisma.notification.create === 'function') {
+        await prisma.notification.create({
+          data: {
+            userId: nextTarget.id,
+            type: 'SYSTEM',
+            title: 'Admin Escalation Reassigned to You',
+            message: `Global Governance reassigned admin ticket "${existing.subject}" to you.`,
+            data: { ticketId: id, channel: 'ADMIN_INTERNAL', url: `/admin/support?ticket=${id}` },
+          },
+        });
+      }
+
+      await createAuditLog({
+        action: 'TICKET_TRIAGED',
+        adminId: ctx.adminId,
+        targetId: id,
+        targetType: 'TICKET',
+        details: buildRichAuditDetails({
+          summary: `Reassigned internal admin ticket "${existing.subject}" to ${nextTarget.name}`,
+          entityName: existing.subject,
+          changes: [
+            {
+              field: 'targetAdminId',
+              label: 'Assigned Recipient',
+              from: existing.targetAdminId,
+              to: nextTarget.id,
+            },
+          ],
+          metadata: { channel: existing.channel, newRecipientName: nextTarget.name },
+        }),
+        ipAddress: getClientIP(request),
+      });
+
+      return NextResponse.json({ success: true, ticket: reassigned });
     }
 
     if (existing.channel === TicketChannel.ADMIN_INTERNAL) {

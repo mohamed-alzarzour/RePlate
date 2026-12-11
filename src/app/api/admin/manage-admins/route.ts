@@ -154,6 +154,107 @@ function findCityOutsideRegionalScope(
   return null;
 }
 
+async function countActiveGlobalAdmins(): Promise<number> {
+  const activeAdmins = await prisma.user.findMany({
+    where: { role: 'ADMIN', isActive: true },
+    select: {
+      id: true,
+      adminTier: true,
+      adminScopeRegion: true,
+      adminJurisdiction: true,
+    },
+  });
+  return activeAdmins.filter((a) => resolveAdminTier(a) === 'GLOBAL').length;
+}
+
+async function cleanupDepartedAdminWork(
+  tx: Prisma.TransactionClient,
+  departedAdmin: {
+    id: string;
+    name: string;
+    adminTier: string | null;
+    adminScopeRegion: string | null;
+    supervisorId: string | null;
+    adminJurisdiction: string[];
+  },
+  reasonLabel: 'deactivated' | 'revoked'
+) {
+  let unclaimedModRequests = 0;
+  let reopenedTickets = 0;
+  let flaggedInternalTickets = 0;
+  let detachedSubordinates = 0;
+
+  if (tx.modificationRequest && typeof tx.modificationRequest.updateMany === 'function') {
+    const res = await tx.modificationRequest.updateMany({
+      where: {
+        assignedAdminId: departedAdmin.id,
+        status: { in: ['PENDING', 'CHANGES_REQUESTED'] },
+      },
+      data: { assignedAdminId: null },
+    });
+    unclaimedModRequests = res?.count ?? 0;
+  }
+
+  if (tx.supportTicket && typeof tx.supportTicket.updateMany === 'function') {
+    const custRes = await tx.supportTicket.updateMany({
+      where: {
+        channel: 'CUSTOMER_SUPPORT',
+        handledByAdminId: departedAdmin.id,
+        status: 'IN_PROGRESS',
+      },
+      data: { status: 'OPEN', handledByAdminId: null },
+    });
+    reopenedTickets = custRes?.count ?? 0;
+
+    const internalRes = await tx.supportTicket.updateMany({
+      where: {
+        channel: 'ADMIN_INTERNAL',
+        targetAdminId: departedAdmin.id,
+        status: { in: ['OPEN', 'IN_PROGRESS', 'WAITING_CUSTOMER'] },
+      },
+      data: { priority: 'URGENT' },
+    });
+    flaggedInternalTickets = internalRes?.count ?? 0;
+  }
+
+  if (tx.user && typeof tx.user.updateMany === 'function') {
+    const detRes = await tx.user.updateMany({
+      where: { supervisorId: departedAdmin.id },
+      data: { supervisorId: null },
+    });
+    detachedSubordinates = detRes?.count ?? 0;
+  }
+
+  if (
+    departedAdmin.supervisorId &&
+    tx.notification &&
+    typeof tx.notification.create === 'function'
+  ) {
+    await tx.notification.create({
+      data: {
+        userId: departedAdmin.supervisorId,
+        type: 'SYSTEM',
+        title: `Subordinate Admin ${reasonLabel === 'deactivated' ? 'Deactivated' : 'Revoked'}`,
+        message: `${departedAdmin.name} was ${reasonLabel}. ${unclaimedModRequests} pending change request(s) were unclaimed and ${reopenedTickets} in-progress support ticket(s) were returned to OPEN.`,
+        region: departedAdmin.adminJurisdiction[0] || departedAdmin.adminScopeRegion || null,
+        data: {
+          departedAdminId: departedAdmin.id,
+          unclaimedModRequests,
+          reopenedTickets,
+          url: '/admin/support',
+        },
+      },
+    });
+  }
+
+  return {
+    unclaimedModRequests,
+    reopenedTickets,
+    flaggedInternalTickets,
+    detachedSubordinates,
+  };
+}
+
 async function getAuthenticatedAdmin() {
   const session = await auth();
   if (!session?.user?.id) {
@@ -599,6 +700,24 @@ export async function PATCH(request: NextRequest) {
     });
     const nextTier = input.adminTier ?? currentTier;
 
+    // Last-Super-Admin Lockout Protection: never deactivate or downgrade the sole active GLOBAL admin
+    const isLosingGlobalStatus =
+      currentTier === 'GLOBAL' &&
+      target.isActive &&
+      (input.isActive === false || nextTier !== 'GLOBAL');
+    if (isLosingGlobalStatus) {
+      const activeGlobalCount = await countActiveGlobalAdmins();
+      if (activeGlobalCount <= 1) {
+        return NextResponse.json(
+          {
+            error:
+              'Cannot deactivate or downgrade the last active Global Super Admin. Promote or create another Super Admin first.',
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     if (nextTier === 'GLOBAL') {
       updateData.adminTier = 'GLOBAL';
       updateData.adminJurisdiction = [];
@@ -669,11 +788,35 @@ export async function PATCH(request: NextRequest) {
       updateData.tokenVersion = { increment: 1 };
     }
 
-    const updated = await prisma.user.update({
-      where: { id: input.id },
-      data: updateData,
-      select: ADMIN_PUBLIC_SELECT,
-    });
+    let updated;
+    let cleanupSummary:
+      | {
+          unclaimedModRequests: number;
+          reopenedTickets: number;
+          flaggedInternalTickets: number;
+          detachedSubordinates: number;
+        }
+      | undefined;
+
+    if (input.isActive === false && target.isActive) {
+      const txResult = await prisma.$transaction(async (tx) => {
+        const updatedAdmin = await tx.user.update({
+          where: { id: input.id },
+          data: updateData,
+          select: ADMIN_PUBLIC_SELECT,
+        });
+        const cleanup = await cleanupDepartedAdminWork(tx, target, 'deactivated');
+        return { updatedAdmin, cleanup };
+      });
+      updated = txResult.updatedAdmin;
+      cleanupSummary = txResult.cleanup;
+    } else {
+      updated = await prisma.user.update({
+        where: { id: input.id },
+        data: updateData,
+        select: ADMIN_PUBLIC_SELECT,
+      });
+    }
 
     const adminChanges = computeFieldChanges(
       {
@@ -729,12 +872,17 @@ export async function PATCH(request: NextRequest) {
           employeeNumber: updated.employeeNumber,
           adminTier: updated.adminTier,
           adminScopeRegion: updated.adminScopeRegion,
+          ...(cleanupSummary ? { cleanup: cleanupSummary } : {}),
         },
       }),
       ipAddress: getClientIP(request),
     });
 
-    return NextResponse.json({ success: true, admin: updated });
+    return NextResponse.json({
+      success: true,
+      admin: updated,
+      ...(cleanupSummary ? { cleanup: cleanupSummary } : {}),
+    });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       return NextResponse.json({ error: 'Employee number already assigned' }, { status: 409 });
@@ -777,6 +925,7 @@ export async function DELETE(request: NextRequest) {
         name: true,
         email: true,
         role: true,
+        isActive: true,
         adminTier: true,
         adminScopeRegion: true,
         supervisorId: true,
@@ -785,6 +934,20 @@ export async function DELETE(request: NextRequest) {
     });
     if (!target || target.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Admin not found' }, { status: 404 });
+    }
+
+    // Last-Super-Admin Lockout Protection: never revoke the sole active GLOBAL Super Admin
+    if (resolveAdminTier(target) === 'GLOBAL' && target.isActive !== false) {
+      const activeGlobalCount = await countActiveGlobalAdmins();
+      if (activeGlobalCount <= 1) {
+        return NextResponse.json(
+          {
+            error:
+              'Cannot revoke the last active Global Super Admin. Promote or create another Super Admin first.',
+          },
+          { status: 400 }
+        );
+      }
     }
 
     if (callerTier === 'REGION') {
@@ -805,36 +968,46 @@ export async function DELETE(request: NextRequest) {
       }
     }
 
-    await prisma.user.update({
-      where: { id: adminId },
-      data: {
-        role: 'CUSTOMER',
-        adminTier: 'CITY',
-        adminScopeRegion: null,
-        supervisorId: null,
-        adminJurisdiction: [],
-        tokenVersion: { increment: 1 },
-      },
+    const cleanupSummary = await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: adminId },
+        data: {
+          role: 'CUSTOMER',
+          adminTier: 'CITY',
+          adminScopeRegion: null,
+          supervisorId: null,
+          adminJurisdiction: [],
+          tokenVersion: { increment: 1 },
+        },
+      });
+      return cleanupDepartedAdminWork(tx, target, 'revoked');
     });
 
     await createAuditLog({
       action: 'ADMIN_REVOKED',
       adminId: authResult.user.id,
+      adminScopeRegion: target.adminScopeRegion || target.adminJurisdiction[0] || null,
       targetId: adminId,
       targetType: 'USER',
       details: buildRichAuditDetails({
         summary: `Revoked administrator privileges for ${target.name} (${target.email}) and converted account to CUSTOMER`,
         entityName: target.name,
-        city: target.adminScopeRegion || null,
+        city: target.adminJurisdiction[0] || target.adminScopeRegion || null,
         changes: [
           { field: 'role', label: 'Account Role', from: 'ADMIN', to: 'CUSTOMER' },
         ],
-        metadata: { email: target.email, previousTier: target.adminTier },
+        metadata: {
+          email: target.email,
+          previousTier: target.adminTier,
+          previousScopeRegion: target.adminScopeRegion,
+          previousJurisdiction: target.adminJurisdiction,
+          cleanup: cleanupSummary,
+        },
       }),
       ipAddress: getClientIP(request),
     });
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, cleanup: cleanupSummary });
   } catch (error) {
     console.error('[ManageAdmins DELETE] Error:', error instanceof Error ? error.message : 'Unknown');
     return NextResponse.json({ error: 'Failed to revoke admin' }, { status: 500 });

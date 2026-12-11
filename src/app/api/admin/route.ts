@@ -18,7 +18,12 @@ import {
   buildScopedModRequestWhere,
   buildScopedCustomerTicketWhere,
 } from '@/lib/admin-auth';
-import { resolveAdminTier } from '@/lib/admin-hierarchy';
+import {
+  getEffectiveAdminCities,
+  resolveAdminTier,
+  type AdminHierarchyNode,
+} from '@/lib/admin-hierarchy';
+import { areCitiesMatching } from '@/lib/city-match';
 import { andWhere } from '@/lib/admin-jurisdiction';
 import { paymentService } from '@/lib/payment';
 import {
@@ -333,7 +338,15 @@ export async function GET(request: NextRequest) {
           ctx.isGlobal
             ? prisma.user.findMany({
                 where: { role: 'ADMIN', isActive: true },
-                select: { adminTier: true, adminJurisdiction: true, adminScopeRegion: true },
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                  adminTier: true,
+                  adminJurisdiction: true,
+                  adminScopeRegion: true,
+                  supervisorId: true,
+                },
               })
             : Promise.resolve([]),
         ]);
@@ -341,11 +354,23 @@ export async function GET(request: NextRequest) {
         let superAdminCount = 0;
         let regionAdminCount = 0;
         let cityAdminCount = 0;
+        const coveredCities: string[] = [];
         for (const a of adminRoster) {
           const t = resolveAdminTier(a);
           if (t === 'GLOBAL') superAdminCount += 1;
-          else if (t === 'REGION') regionAdminCount += 1;
-          else cityAdminCount += 1;
+          else if (t === 'REGION') {
+            regionAdminCount += 1;
+            coveredCities.push(
+              ...getEffectiveAdminCities(
+                a as AdminHierarchyNode,
+                adminRoster as AdminHierarchyNode[],
+                'region'
+              )
+            );
+          } else {
+            cityAdminCount += 1;
+            coveredCities.push(...(a.adminJurisdiction || []));
+          }
         }
 
         // 14-day daily trend map
@@ -375,6 +400,13 @@ export async function GET(request: NextRequest) {
         const primaryCurrency =
           recentOrdersForCharts.find((o) => Boolean(o.currency))?.currency || 'TRY';
 
+        const uncoveredRegions = ctx.isGlobal
+          ? Array.from(cityMap.keys()).filter(
+              (city) =>
+                city !== 'Other' && !coveredCities.some((covered) => areCitiesMatching(covered, city))
+            )
+          : [];
+
         return NextResponse.json({
           stats: {
             totalUsers,
@@ -389,7 +421,7 @@ export async function GET(request: NextRequest) {
             adminScopeRegion: ctx.adminScopeRegion,
             isReadOnlyOversight: ctx.isGlobal,
             scopeMode,
-            uncoveredRegions: [],
+            uncoveredRegions,
             openTickets,
             pendingInternalInbox,
             pendingModRequests,
