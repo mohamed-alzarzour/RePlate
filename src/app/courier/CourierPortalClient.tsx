@@ -28,8 +28,11 @@ import {
   Leaf,
   KeyRound,
   LifeBuoy,
+  Settings,
+  Lock,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/currency';
+import { CourierSettingsPanel } from './CourierSettingsPanel';
 
 interface CourierOrder {
   id: string;
@@ -114,6 +117,7 @@ interface CourierProfile {
   city?: string | null;
   isAvailable: boolean;
   vehicleType: 'BICYCLE' | 'MOTORCYCLE' | 'CAR' | 'WALKING';
+  licensePlate?: string | null;
   totalDeliveries: number;
   rating: number;
   currentLatitude: number | null;
@@ -148,9 +152,9 @@ const UNDELIVERABLE_PRESETS = [
 ];
 
 export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
-  const [activeTab, setActiveTab] = useState<'live' | 'history'>('live');
+  const [activeTab, setActiveTab] = useState<'live' | 'history' | 'settings'>('live');
+  const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const [profile, setProfile] = useState<CourierProfile | null>(null);
-  const [cityDraft, setCityDraft] = useState('');
   const [activeOrders, setActiveOrders] = useState<CourierOrder[]>([]);
   const [availableOrders, setAvailableOrders] = useState<CourierOrder[]>([]);
   const [completedToday, setCompletedToday] = useState(0);
@@ -177,7 +181,6 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
   const [rescuePinModalOrder, setRescuePinModalOrder] = useState<CourierOrder | null>(null);
   const [rescuePinInput, setRescuePinInput] = useState('');
   const [rescuePinError, setRescuePinError] = useState<string | null>(null);
-  const cityInitializedRef = useRef(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
@@ -198,10 +201,6 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
       const data = await res.json();
       if (data.success) {
         setProfile(data.profile);
-        if (!cityInitializedRef.current && data.profile?.city) {
-          setCityDraft(data.profile.city);
-          cityInitializedRef.current = true;
-        }
         setActiveOrders(data.activeOrders || []);
         setAvailableOrders(data.availableOrders || []);
         setCompletedToday(data.completedToday || 0);
@@ -250,15 +249,14 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
       fetch('/api/courier/history?filter=all', { cache: 'no-store' }).then((r) =>
         r.ok ? r.json() : null
       ),
+      fetch('/api/courier/requests', { cache: 'no-store' }).then((r) =>
+        r.ok ? r.json() : null
+      ),
     ])
-      .then(([availData, histData]) => {
+      .then(([availData, histData, reqData]) => {
         if (!active) return;
         if (availData?.success) {
           setProfile(availData.profile);
-          if (!cityInitializedRef.current && availData.profile?.city) {
-            setCityDraft(availData.profile.city);
-            cityInitializedRef.current = true;
-          }
           setActiveOrders(availData.activeOrders || []);
           setAvailableOrders(availData.availableOrders || []);
           setCompletedToday(availData.completedToday || 0);
@@ -272,6 +270,11 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
         if (histData?.success) {
           setHistoryOrders(histData.orders || []);
           if (histData.summary) setHistorySummary(histData.summary);
+        }
+        if (reqData?.success && Array.isArray(reqData.requests)) {
+          setPendingRequestCount(
+            reqData.requests.filter((r: { status: string }) => r.status === 'PENDING').length
+          );
         }
       })
       .finally(() => {
@@ -363,23 +366,6 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ vehicleType }),
     }).catch(() => {});
-  };
-
-  const handleSaveCity = async () => {
-    const trimmed = cityDraft.trim();
-    if (!profile) return;
-    const res = await fetch('/api/courier/location', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ city: trimmed || null }),
-    });
-    if (res.ok) {
-      setProfile({ ...profile, city: trimmed || null });
-      setFeedback({
-        type: 'success',
-        text: trimmed ? `Operating city set to ${trimmed}.` : 'Operating city cleared.',
-      });
-    }
   };
 
   const handleAcceptOrder = async (orderId: string) => {
@@ -528,29 +514,17 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
                 ))}
               </select>
 
-              {/* Operating City */}
-              <div className="flex items-center bg-white/15 border border-white/25 rounded-xl overflow-hidden">
-                <MapPin className="w-4 h-4 ml-2.5 text-blue-100 shrink-0" />
-                <input
-                  value={cityDraft}
-                  onChange={(e) => setCityDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void handleSaveCity();
-                    }
-                  }}
-                  placeholder="Operating city..."
-                  className="w-28 sm:w-32 px-2 py-2 bg-transparent text-white placeholder-blue-200 text-xs font-medium focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveCity}
-                  className="px-2.5 py-2 bg-white/20 hover:bg-white/30 text-xs font-semibold"
-                >
-                  Set
-                </button>
-              </div>
+              {/* Locked Operating Area Badge — Transfer requires Admin Approval in Settings */}
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                title="Operating area is locked — click to request an admin-approved area change"
+                className="flex items-center gap-1.5 px-3 py-2.5 bg-white/15 hover:bg-white/25 border border-white/25 rounded-xl text-xs font-semibold text-white transition-colors"
+              >
+                <Lock className="w-3.5 h-3.5 text-blue-100 shrink-0" />
+                <span>{profile?.city || 'Area Unset'}</span>
+                <span className="text-[10px] text-blue-200 underline ml-1">Change</span>
+              </button>
             </div>
           </div>
 
@@ -615,7 +589,7 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
               setActiveTab('history');
               void fetchHistory(historyFilter);
             }}
-            className={`px-4 py-3.5 text-sm font-semibold border-b-2 inline-flex items-center gap-2 transition-colors ${
+            className={`px-4 py-3.5 text-sm font-semibold border-b-2 inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
               activeTab === 'history'
                 ? 'border-blue-600 text-blue-600'
                 : 'border-transparent text-gray-500 hover:text-gray-800'
@@ -623,6 +597,23 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
           >
             <History className="w-4 h-4" />
             Delivery History ({historySummary.totalHistory})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('settings')}
+            className={`px-4 py-3.5 text-sm font-semibold border-b-2 inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+              activeTab === 'settings'
+                ? 'border-blue-600 text-blue-600'
+                : 'border-transparent text-gray-500 hover:text-gray-800'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            Settings &amp; Requests
+            {pendingRequestCount > 0 && (
+              <span className="px-1.5 py-0.5 bg-amber-400 text-gray-900 rounded-full text-[10px] font-extrabold">
+                {pendingRequestCount}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -1202,6 +1193,17 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
               </div>
             )}
           </section>
+        )}
+
+        {activeTab === 'settings' && (
+          <CourierSettingsPanel
+            profile={profile}
+            activeDeliveryCount={activeOrders.length}
+            isTrackingGps={isTrackingGps}
+            onToggleLiveGps={toggleLiveGps}
+            onProfileUpdated={() => fetchOrders(true)}
+            onPendingRequestCountChange={setPendingRequestCount}
+          />
         )}
       </div>
 

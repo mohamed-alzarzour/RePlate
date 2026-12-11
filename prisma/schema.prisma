@@ -80,6 +80,8 @@ model User {
   courierApplicationMessages  CourierApplicationMessage[] @relation("CourierApplicationMessages")
   deliveryPricingUpdates      DeliveryPricingRule[]       @relation("DeliveryPricingUpdates")
   portalActivityLogs          PortalActivityLog[]         @relation("PortalActivityActor")
+  courierRequestsSubmitted    CourierRequest[]            @relation("CourierRequestsSubmitted")
+  courierRequestsReviewed     CourierRequest[]            @relation("CourierRequestsReviewed")
 
 
 
@@ -133,6 +135,43 @@ enum CourierApplicationStatus {
   APPROVED
   REJECTED
   SUSPENDED
+  RESIGNED
+}
+
+enum CourierRequestType {
+  CITY_CHANGE
+  QUIT_COURIER
+}
+
+enum CourierRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model CourierRequest {
+  id                String               @id @default(cuid())
+  courierId         String
+  type              CourierRequestType
+  currentCity       String?
+  requestedCity     String?
+  reason            String
+  status            CourierRequestStatus @default(PENDING)
+  reviewNote        String?
+  reviewedByAdminId String?
+  reviewedAt        DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  courier         User  @relation("CourierRequestsSubmitted", fields: [courierId], references: [id], onDelete: Cascade)
+  reviewedByAdmin User? @relation("CourierRequestsReviewed", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+
+  @@index([courierId, status])
+  @@index([status, type])
+  @@index([currentCity])
+  @@index([requestedCity])
+  @@map("courier_requests")
 }
 
 model CourierApplication {

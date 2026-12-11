@@ -28,8 +28,10 @@ import {
   FileCheck2,
   Ban,
   Truck,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { CourierApplicationsPanel } from './CourierApplicationsPanel';
+import { CourierRequestsPanel } from './CourierRequestsPanel';
 import { DeliveryPricingPanel } from './DeliveryPricingPanel';
 
 interface ActiveOrderBrief {
@@ -145,16 +147,20 @@ interface CourierDetailResponse {
 function AdminCouriersPageContent() {
   const searchParams = useSearchParams();
   const rawTab = searchParams.get('tab');
-  const initialTab: 'fleet' | 'suspended' | 'applications' | 'pricing' =
-    rawTab === 'suspended' || rawTab === 'applications' || rawTab === 'pricing'
+  const initialTab: 'fleet' | 'suspended' | 'applications' | 'requests' | 'pricing' =
+    rawTab === 'suspended' ||
+    rawTab === 'applications' ||
+    rawTab === 'requests' ||
+    rawTab === 'pricing'
       ? rawTab
       : 'fleet';
 
-  const [mainTab, setMainTab] = useState<'fleet' | 'suspended' | 'applications' | 'pricing'>(
-    initialTab
-  );
+  const [mainTab, setMainTab] = useState<
+    'fleet' | 'suspended' | 'applications' | 'requests' | 'pricing'
+  >(initialTab);
   const [pendingAppCount, setPendingAppCount] = useState<number>(0);
   const [suspendedCount, setSuspendedCount] = useState<number>(0);
+  const [pendingRequestCount, setPendingRequestCount] = useState<number>(0);
 
   const [couriers, setCouriers] = useState<AdminCourierRow[]>([]);
   const [summary, setSummary] = useState<CourierSummary>({
@@ -241,22 +247,37 @@ function AdminCouriersPageContent() {
     };
   }, [statusFilter, searchQuery, scopeMode]);
 
-  // Keep Suspended & Pending Applications tab badges accurate even while on Active Fleet
+  // Keep Suspended, Pending Applications & Courier Requests tab badges accurate even while on Active Fleet
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(
-          `/api/admin/courier-applications?status=ALL&scope=${encodeURIComponent(scopeMode)}`,
-          { cache: 'no-store' }
-        );
-        if (!res.ok || cancelled) return;
-        const data = await res.json();
-        if (cancelled || !data?.counts) return;
-        setPendingAppCount(
-          (data.counts.PENDING || 0) + (data.counts.MORE_INFO_REQUESTED || 0)
-        );
-        setSuspendedCount(data.counts.SUSPENDED || 0);
+        const [appRes, reqRes] = await Promise.all([
+          fetch(
+            `/api/admin/courier-applications?status=ALL&scope=${encodeURIComponent(scopeMode)}`,
+            { cache: 'no-store' }
+          ),
+          fetch(
+            `/api/admin/courier-requests?status=PENDING&scope=${encodeURIComponent(scopeMode)}`,
+            { cache: 'no-store' }
+          ),
+        ]);
+        if (cancelled) return;
+        if (appRes.ok) {
+          const data = await appRes.json();
+          if (!cancelled && data?.counts) {
+            setPendingAppCount(
+              (data.counts.PENDING || 0) + (data.counts.MORE_INFO_REQUESTED || 0)
+            );
+            setSuspendedCount(data.counts.SUSPENDED || 0);
+          }
+        }
+        if (reqRes.ok) {
+          const reqData = await reqRes.json();
+          if (!cancelled && reqData?.counts) {
+            setPendingRequestCount(reqData.counts.PENDING || 0);
+          }
+        }
       } catch {
         // Non-critical badge refresh
       }
@@ -435,6 +456,23 @@ function AdminCouriersPageContent() {
         </button>
         <button
           type="button"
+          onClick={() => setMainTab('requests')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            mainTab === 'requests'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <ArrowLeftRight className="w-4 h-4" />
+          Area &amp; Quit Requests
+          {pendingRequestCount > 0 && (
+            <span className="ml-1 px-1.5 py-0.5 bg-amber-400 text-gray-900 rounded-full text-[10px] font-extrabold">
+              {pendingRequestCount}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
           onClick={() => setMainTab('pricing')}
           className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
             mainTab === 'pricing'
@@ -465,6 +503,13 @@ function AdminCouriersPageContent() {
           onPendingCountChange={setPendingAppCount}
           onSuspendedCountChange={setSuspendedCount}
           onApproved={() => void fetchCouriers()}
+        />
+      ) : mainTab === 'requests' ? (
+        <CourierRequestsPanel
+          scopeMode={scopeMode}
+          onPendingCountChange={setPendingRequestCount}
+          onProcessed={() => void fetchCouriers()}
+          onInspectCourier={(id, tab) => void openCourierInspector(id, tab)}
         />
       ) : mainTab === 'pricing' ? (
         <DeliveryPricingPanel />

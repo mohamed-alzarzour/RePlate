@@ -51,7 +51,7 @@ interface CourierApplicationRecord {
   licenseImageUrl: string | null;
   vehicleImageUrl: string | null;
   notes: string | null;
-  status: 'PENDING' | 'MORE_INFO_REQUESTED' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
+  status: 'PENDING' | 'MORE_INFO_REQUESTED' | 'APPROVED' | 'REJECTED' | 'SUSPENDED' | 'RESIGNED';
   reviewNote: string | null;
   reviewedAt: string | null;
   createdAt: string;
@@ -326,6 +326,20 @@ export default function BecomeCourierPage() {
             </div>
           </div>
         </div>
+
+        {currentRole !== 'COURIER' && application?.status === 'RESIGNED' && (
+          <div className="p-4 bg-blue-50 border border-blue-200 rounded-2xl text-sm text-blue-900 flex items-start gap-3">
+            <ShieldCheck className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Previous Courier Resignation Approved</p>
+              <p className="text-xs text-blue-800 mt-0.5">
+                You previously stepped down from the courier fleet cleanly.
+                {application.reviewNote ? ` Admin note: "${application.reviewNote}"` : ''} You can
+                submit a new application below anytime if you would like to deliver again.
+              </p>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center gap-2">

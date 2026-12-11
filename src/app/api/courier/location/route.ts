@@ -13,6 +13,13 @@ const locationSchema = z.object({
   longitude: z.number().min(-180).max(180).optional(),
   isAvailable: z.boolean().optional(),
   vehicleType: z.nativeEnum(VehicleType).optional(),
+  licensePlate: z
+    .string()
+    .trim()
+    .max(32)
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v.toUpperCase() : v === null || v === '' ? null : undefined)),
   city: z.string().trim().max(80).optional().nullable(),
 });
 
@@ -35,16 +42,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { latitude, longitude, isAvailable, vehicleType, city } = parsed.data;
+    const { latitude, longitude, isAvailable, vehicleType, licensePlate, city } = parsed.data;
     const now = new Date();
 
-    // Prevent clearing operating city to empty/null, and prevent changing city mid-delivery
+    // Couriers CANNOT unilaterally change their approved operating city — requires Admin approval via /api/courier/requests!
     let cleanCity: string | undefined;
     if (city !== undefined) {
       const trimmed = (city || '').trim();
       if (!trimmed) {
         return NextResponse.json(
-          { error: 'Operating city cannot be empty. Enter a valid city name.' },
+          { error: 'Operating city cannot be empty. Submit a City Change Request in Settings for admin approval.' },
           { status: 400 }
         );
       }
@@ -52,6 +59,19 @@ export async function POST(request: NextRequest) {
         where: { userId: session.user.id },
         select: { city: true },
       });
+      if (
+        session.user.role === 'COURIER' &&
+        existingProfile?.city &&
+        existingProfile.city.trim().toLowerCase() !== trimmed.toLowerCase()
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              'Operating city is locked. Submit an Area / City Change Request inside Courier Settings for admin approval.',
+          },
+          { status: 403 }
+        );
+      }
       if (existingProfile?.city && existingProfile.city.trim().toLowerCase() !== trimmed.toLowerCase()) {
         const activeCount = await prisma.order.count({
           where: {
@@ -80,6 +100,7 @@ export async function POST(request: NextRequest) {
         ...(latitude !== undefined && longitude !== undefined && { lastLocationAt: now }),
         ...(isAvailable !== undefined && { isAvailable }),
         ...(vehicleType !== undefined && { vehicleType }),
+        ...(licensePlate !== undefined && { licensePlate }),
         ...(cleanCity !== undefined && { city: cleanCity }),
       },
       create: {
@@ -90,6 +111,7 @@ export async function POST(request: NextRequest) {
         lastLocationAt: latitude !== undefined && longitude !== undefined ? now : null,
         isAvailable: isAvailable ?? true,
         vehicleType: vehicleType ?? 'MOTORCYCLE',
+        licensePlate: licensePlate ?? null,
       },
     });
 
@@ -118,19 +140,30 @@ export async function POST(request: NextRequest) {
 
     if (
       session.user.role === 'COURIER' &&
-      (isAvailable !== undefined || cleanCity !== undefined || vehicleType !== undefined)
+      (isAvailable !== undefined ||
+        cleanCity !== undefined ||
+        vehicleType !== undefined ||
+        licensePlate !== undefined)
     ) {
       const parts: string[] = [];
       if (isAvailable !== undefined) parts.push(isAvailable ? 'went Online' : 'went Offline');
       if (cleanCity !== undefined) parts.push(`set operating city to ${cleanCity}`);
       if (vehicleType !== undefined) parts.push(`set vehicle to ${vehicleType}`);
+      if (licensePlate !== undefined) {
+        parts.push(licensePlate ? `updated plate to ${licensePlate}` : 'cleared license plate');
+      }
       await recordPortalActivity({
         actorId: session.user.id,
         actorRole: 'COURIER',
         action: 'COURIER_STATUS_UPDATED',
         summary: `Courier ${parts.join(', ')}`,
         city: cleanCity ?? profile.city ?? null,
-        metadata: { isAvailable, city: cleanCity ?? profile.city ?? null, vehicleType },
+        metadata: {
+          isAvailable,
+          city: cleanCity ?? profile.city ?? null,
+          vehicleType,
+          licensePlate,
+        },
         ipAddress: getClientIP(request),
       });
     }
