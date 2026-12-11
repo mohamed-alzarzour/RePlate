@@ -24,7 +24,13 @@
 
 # misc
 .DS_Store
+.directory
 *.pem
+
+# local agent tooling & personal internship reports (kept locally, never pushed)
+.agent/
+Internship_1/
+Internship_2/
 
 # debug
 npm-debug.log*

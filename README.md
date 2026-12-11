@@ -1,104 +1,182 @@
-# RePlate — Food Delivery & Nightly Food Rescue Platform
+# RePlate — Food Ordering & Nightly Food Rescue Platform
 
-RePlate is a full-stack Turkish food delivery and sustainability marketplace (inspired by Yemeksepeti / Trendyol Go + Too Good To Go) built with **Next.js 16 (App Router + Turbopack)**, **React 19**, **TypeScript 5**, **PostgreSQL 16 + Prisma 7**, **Auth.js v5**, **Stripe Elements & Webhooks**, **Server-Sent Events (SSE)**, **Mapbox GL**, and **Tailwind CSS 4**.
+RePlate is a full-stack food ordering, courier delivery, and surplus food rescue platform inspired by apps like Yemeksepeti, Trendyol Go, and Too Good To Go. Customers can order regular meals from restaurants in their city or rescue discounted surplus food during nightly rescue windows, while restaurants, couriers, and a three-tier operations team manage everything from dedicated portals.
 
----
-
-## Core Capabilities
-
-- **4 Dedicated Role Portals:**
-  - **Customer Storefront (`/`, `/search`, `/restaurants/[id]`, `/rescue`, `/cart`, `/tracking/[orderId]`, `/profile`):** Geo-aware Haversine search & filters, customizable menu modifiers, multi-restaurant basket with Delivery/Pickup toggle, coupons & tipping, Stripe Card + Cash on Delivery checkout, live SSE delivery map & timeline, 1-click reorder, self-cancellation, photo reviews, and personal CO₂/food-waste impact metrics.
-  - **Nightly Food Rescue (`/rescue` + `/api/cron/rescue-lifecycle`):** Automated 15-minute Europe/Istanbul (`UTC+3`) lifecycle (`SCHEDULED → ACTIVE → EXPIRED / SOLD_OUT`), daily stock reset, favorite alerts, 6-char `RP-XXXXXX` Pickup PIN verification, and platform sustainability analytics.
-  - **Courier Portal (`/courier`):** Atomic race-safe order acceptance, online availability & vehicle selector, live `watchPosition` GPS broadcasting over SSE, and step-by-step pickup/delivery updates.
-  - **Restaurant Partner Portal (`/restaurant/dashboard`):** 4-step Restaurant Onboarding Wizard, Multi-Restaurant branch switcher, live SSE order desk with Web Audio chime alerts, Rescue Pickup PIN verifier, `zodResolver` Menu & Modifier Builder (`MENU_UPDATE` approval workflow), Promotional Offers CRUD, Partner Review Replies, Financial Analytics (Gross Sales, Platform Commission, True Net Payout + CSV export), and Turkish-default Settings.
-  - **Admin Command Center (`/admin/*`):** Server-enforced RBAC layout with Regional Jurisdiction Scope isolation, Recharts platform trends & regional breakdown, Restaurant approvals/suspension, Consolidated Change Requests side-by-side `DiffView`, searchable/paginated Users Directory (Ban/Unban + Role management), real Stripe Refunds, Marketing (Coupons + Offers), Regional Admins CRUD, Live Support Desk, and Immutable Audit Logs with CSV export.
+The platform is designed to work in **any city or country** (with multi-currency support, customizable distance-based delivery pricing, and region-independent administration) and ships with full light & dark mode, real-time order updates over Server-Sent Events (SSE), Stripe + Cash on Delivery checkout, and forensic activity logging.
 
 ---
 
-## Quick Start (Local Development)
+## How the Platform Works
+
+RePlate is built around **four role-based portals**, each isolated by server-enforced authentication and permissions:
+
+### 1. Customer Experience (`/`, `/search`, `/restaurants/[id]`, `/rescue`, `/cart`, `/tracking/[orderId]`, `/profile`)
+- **City-Matched Ordering:** Customers browse and order from restaurants serving their selected city, with search, cuisine/rating/price filters, and distance-aware sorting.
+- **Customizable Menus & Cart:** Items support required/optional modifier groups (sauces, sides, portion sizes) and special notes. Delivery fees are calculated automatically from the distance between the restaurant and the customer's delivery address based on regional distance zones.
+- **Nightly Food Rescue (`/rescue`):** Restaurants list surplus meals at steep discounts during evening rescue hours. Both **Courier Delivery** and **Self-Pickup** rescue orders generate a 6-digit handoff PIN (`RP-XXXXXX`) that must be verified before completion—no accidental or unverified handoffs.
+- **Checkout & Live Tracking:** Supports Stripe card payments (with webhook reconciliation & automatic refunds) and Cash on Delivery/Pickup, promo coupons, and courier tips. Once placed, `/tracking/[orderId]` streams real-time order status and live courier GPS location via SSE.
+- **Profile & Support (`/profile`):** Manage saved addresses, favorites, order history (including self-cancellation before prep and 1-click reorder), food-waste/CO₂ savings impact, support tickets (routed directly to local area admins), and the **Become a Courier** application portal.
+
+### 2. Restaurant Partner Portal (`/restaurant/dashboard`)
+- **Multi-Branch Management:** Restaurant owners can onboard new branches and switch between them from a single dashboard.
+- **Store Hours, Daily Opening Mode & Early Close:** Owners choose between **Automatic Daily Schedule** (opens/closes automatically by operating hours) or **Manual Daily Open** (requires pressing *Reopen Store Now* each day), and can trigger an **Early Close** at any time to stop accepting new orders immediately.
+- **Live Kitchen Order Desk:** Receives incoming orders in real time over SSE with audio alerts, status transitions (`PENDING → CONFIRMED → PREPARING → READY_FOR_PICKUP / DELIVERED`), and an inline **Nightly Rescue Pickup PIN Verifier** (with documented manual counter override when a customer's phone dies).
+- **Menu, Modifiers, Offers & Rescue Inventory:** Adding or editing approved menu items and core restaurant details goes through an Admin Approval workflow (`ModificationRequest`) so customers always see verified listings, while daily stock availability, rescue listings, promotional offers, kitchen tasks, and customer review replies update immediately.
+- **Analytics & Payouts:** Tracks gross sales, platform commission, card vs. cash settlement, completed vs. cancelled orders, rescue sell-through, and CSV export.
+
+### 3. Courier Portal (`/courier`)
+- **Customer-to-Courier Onboarding (`/profile/become-courier`):** Any customer can apply to deliver in a chosen city by submitting their phone, vehicle type, license plate, and ID/license documents. Applications route strictly to that area's City/Regional Admins, who can message the applicant inside the thread before approving, requesting more info, or rejecting.
+- **Live Deliveries & Safe Cancellation Rules:** Couriers go online/offline, broadcast live GPS coordinates, and claim ready orders atomically (preventing double-assignment races).
+  - *Before pickup:* If a courier changes their mind, they **Release** the order back into the queue for other couriers rather than cancelling the customer's food.
+  - *After pickup:* If an emergency or unreachable customer prevents delivery, reporting a failed delivery flags the order for **City Admin Dispute Review** immediately.
+  - *Nightly Rescue Deliveries:* Completing a rescue delivery requires entering the customer's 6-digit `RP-XXXXXX` PIN.
+- **Delivery History & Area Governance:** Dedicated **Delivery History** tab (delivered vs. not delivered, earnings & tips) plus a **Settings & Requests** tab where couriers update vehicle/plate/GPS. A courier's operating city is locked—moving to another city or quitting the fleet submits a formal **Area Transfer** or **Quit Courier** request for admin approval. Suspended couriers automatically revert to standard customer accounts and see their suspension reason + appeal chat in *Become a Courier*.
+
+### 4. The 3-Tier Admin Governance Pyramid (`/admin/*`)
+Instead of giving every administrator unrestricted access to the entire platform, RePlate organizes operations into a strict **three-tier pyramid** so every issue has a clear owner and zero dead ends:
+
+```text
+                    ┌───────────────────────────────────┐
+                    │       Global Super Admin          │
+                    │  • Worldwide read-only oversight  │
+                    │  • Creates/edits/revokes admins   │
+                    │  • Views all admin audit logs     │
+                    │  • Escalation support for admins  │
+                    └─────────────────┬─────────────────┘
+                                      │
+                    ┌─────────────────┴─────────────────┐
+                    │          Regional Admin           │
+                    │  • Oversees an entire region      │
+                    │  • Manages City Admins in region  │
+                    │  • Sets regional delivery pricing │
+                    │  • Direct restaurant create/edit  │
+                    │  • Views own + City Admins' logs  │
+                    └─────────────────┬─────────────────┘
+                                      │
+                    ┌─────────────────┴─────────────────┐
+                    │            City Admin             │
+                    │  • Owns 1–3 assigned cities       │
+                    │  • Approves/reverts menu & edits  │
+                    │  • Order interventions & refunds  │
+                    │  • Courier onboarding & requests  │
+                    │  • User bans & local support desk │
+                    └───────────────────────────────────┘
+```
+
+- **Global Super Admin (`GLOBAL`):** Oversees platform health across all regions without cluttering day-to-day local queues. Creates and manages Regional and City Admins (tracking employee number, job title, phone, email, and assigned region/cities), inspects any admin's audit trail, responds to internal escalations from specific Regional/City Admins, and searches anything across the entire platform.
+- **Regional Admin (`REGION`):** Runs a full country/region (and can optionally cover direct cities too). Can create and supervise City Admins in their region, directly add or edit restaurants, manage customizable distance-based delivery pricing zones & regional currencies, communicate via internal tickets with City Admins beneath them or escalate to a specific Super Admin above them, and inspect both their own logs and their City Admins' logs.
+- **City Admin (`CITY`):** Owns day-to-day operations in 1–3 cities—approving, requesting changes on, or reverting restaurant/menu edits; unassigning/reassigning couriers; issuing full or partial Stripe refunds; reactivating accidentally cancelled orders; resolving delivery disputes; issuing timed or permanent user bans (with visible ban reasons and auto-expiry); onboarding/suspending couriers and approving city-transfer/quit requests; and answering local support tickets.
+- **Unified Scoped Search & Forensics (`Ctrl+K` in the Admin Top Bar → `/admin/search`):**
+  - Every admin can search within their exact scope (Global = platform-wide, Regional = region-wide, City = city-wide).
+  - Searching an **Order #** automatically displays the order (including **who cancelled it, how, and why** if cancelled) together with its connected **Customer**, **Restaurant**, and **Courier**.
+  - **Admin Audit Logs**, **Courier Activity Logs**, and **Restaurant Partner Logs** are strictly admin-only and share a consistent **20-entries-per-page** + **Day-by-Day History Strip** + **Date/Week/Range & Keyword Search** viewer.
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Framework & Runtime | Next.js 16 (App Router + Turbopack), React 19, TypeScript 5, Node.js 22+ |
+| Styling & UI | Tailwind CSS 4 (full light & dark mode), Framer Motion, Lucide Icons, Recharts |
+| Database & ORM | PostgreSQL 16, Prisma 7 (`@prisma/adapter-pg`) |
+| Authentication | Auth.js v5 (`next-auth`), JWT sessions with `tokenVersion` revocation, `bcryptjs` |
+| Payments | Stripe SDK + Stripe Elements + verified webhook handling |
+| Real-Time & Maps | Server-Sent Events (SSE), Mapbox GL (with built-in fallback map) |
+| Media, Email & Cache | UploadThing v7, Resend + React Email, Redis 7 / Upstash Redis |
+| Testing & CI | Vitest 3 (38 test files, 218 tests), Playwright E2E, ESLint 9 (`--max-warnings=0`), GitHub Actions |
+
+---
+
+## Local Development Setup
 
 ### Prerequisites
 - **Node.js 22+** and `npm`
-- **PostgreSQL 16** (or Docker Desktop)
+- **Docker** (for PostgreSQL 16 & Redis 7) — or a local/hosted PostgreSQL 16 database
 
-### Setup
+### Step-by-Step Quick Start
+
 ```bash
-# 1. Install dependencies
+# 1. Clone the repository
+git clone https://github.com/mohamed-alzarzour/RePlate.git
+cd RePlate
+
+# 2. Install dependencies
 npm install
 
-# 2. Configure environment variables
+# 3. Create your local environment file
 cp .env.example .env
+# Edit .env and set AUTH_SECRET to any 32+ character random string:
+# openssl rand -base64 32
 
-# 3. Start local PostgreSQL + Redis (optional via Docker)
+# 4. Start PostgreSQL 16 and Redis 7 with Docker
 docker compose up -d postgres redis
 
-# 4. Generate Prisma Client, apply migrations, and seed sample Turkish accounts & restaurants
+# 5. Generate Prisma Client, apply all migrations, and load the 24/7 test seed
 npx prisma generate
 npx prisma migrate deploy
 npm run db:seed
 
-# 5. Start Next.js development server
+# 6. Run the development server
 npm run dev
 ```
 
-Visit **http://localhost:3000** (health check at `GET /api/health`).
+Open **[http://localhost:3000](http://localhost:3000)** (health endpoint: `GET /api/health`).
 
-### Seeded Demo Accounts (`prisma/seed.ts`)
-| Role | Email | Password | Portal |
-|---|---|---|---|
-| Customer | `ali@customer.com` (also `fatma@customer.com`, `zeynep@customer.com`) | `password123` | `/`, `/search`, `/rescue`, `/profile` |
-| Partner | `partner1@replate.com` .. `partner7@replate.com` (`pending@replate.com`) | `password123` | `/restaurant/dashboard` |
-| Courier | `courier1@replate.com` / `courier2@replate.com` | `password123` | `/courier` |
-| Admin (Global) | `admin@replate.com` | `password123` | `/admin` |
-| Admin (Regional) | `admin.karabuk@replate.com` / `admin.kastamonu@replate.com` | `password123` | `/admin` |
-
-**Seeded Promo Coupons:** `WELCOME20`, `RESCUE50`, `KARABUK25`
+> **Note on `.env` credentials:** Make sure `POSTGRES_PASSWORD` in `.env` matches the password inside `DATABASE_URL`. If you previously created a Docker Postgres volume with a different password, reset it with `docker compose down -v && docker compose up -d postgres redis`.
 
 ---
 
-## Verification & Automated Testing
+## Seeded Demo Accounts
+
+Running `npm run db:seed` populates a full multi-region dataset (Turkey in `TRY` and Tunisia in `TND`, including 24/7 open test restaurants so you can place orders at any hour of the day or night). Every demo account uses the password **`password123`**:
+
+| Role / Tier | Email | Scope / Notes | Portal |
+|---|---|---|---|
+| **Global Super Admin** | `admin@replate.com` | Global oversight (`ADM-2026-001`) | `/admin` |
+| **Global Super Admin #2** | `superadmin2@replate.com` | Second global admin for escalation testing | `/admin` |
+| **Regional Admin (Turkey)** | `admin.karabuk@replate.com` | Turkey region + Karabük direct | `/admin` |
+| **Regional Admin (Tunisia)** | `admin.tunisia@replate.com` | Tunisia region (`TND`) | `/admin` |
+| **City Admin** | `admin.elif@replate.com` | Karabük city operations | `/admin` |
+| **City Admin** | `admin.kastamonu@replate.com` | Kastamonu city operations | `/admin` |
+| **City Admin** | `admin.bolu@replate.com` | Bolu city operations | `/admin` |
+| **Restaurant Partners** | `partner1@replate.com` … `partner8@replate.com` | Approved restaurants (`pending@replate.com` is pending approval) | `/restaurant/dashboard` |
+| **Active Couriers** | `courier1@replate.com`, `courier2@replate.com`, `courier3@replate.com` | Karabük, Kastamonu, Bolu | `/courier` |
+| **Suspended Courier** | `suspended.courier@replate.com` | Reverted to customer; shows suspension appeal chat | `/profile/become-courier` |
+| **Customers** | `ali@customer.com`, `fatma@customer.com`, `zeynep@customer.com`, `murat@customer.com`, `amira@customer.com` | Karabük, Kastamonu, Bolu, Tunis | `/`, `/search`, `/rescue`, `/profile` |
+| **Timed-Banned Customer** | `banned@customer.com` | Demonstrates timed ban & admin ban record | `/login` |
+
+- **Promo Coupons:** `WELCOME20`, `RESCUE50`, `KARABUK25`, `TUNIS10`
+- **Ready-to-Test Rescue PINs:** `RP-123456` (courier delivery PIN on Order #2) and `RP-654321` (counter pickup PIN on Order #3)
+
+---
+
+## Quality Checks & Automated Tests
 
 ```bash
 # TypeScript strict check
 npx tsc --noEmit
 
-# Zero-warning ESLint check across entire repository
+# ESLint zero-warning check
 npm run lint -- --max-warnings=0
 
-# Unit & API Integration suite (Vitest — 21 files, 92+ tests)
+# Unit & API integration tests (Vitest — 38 test files, 218 tests)
 npm test
 
-# End-to-End browser suite (Playwright — Desktop & Mobile Chromium)
+# End-to-End browser smoke tests (Playwright)
 npx playwright install chromium
 npm run test:e2e
 
-# Production standalone build
+# Production build check
 npm run build
 ```
 
 ---
 
-## Production Deployment
+## Guides & Technical Documentation
 
-### Option A: Vercel + Neon/Supabase PostgreSQL + Upstash Redis (Recommended)
-1. Provision a PostgreSQL 16 database (Neon or Supabase) and run `npx prisma migrate deploy`.
-2. Import this repository into Vercel and set all required environment variables from [`.env.example`](.env.example).
-3. [`vercel.json`](vercel.json) automatically registers the 15-minute Cron Job hitting `/api/cron/rescue-lifecycle` (authenticated via `CRON_SECRET`).
-4. Point your Stripe webhook endpoint to `https://<your-domain>/api/webhooks/stripe` listening for `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, and `charge.refunded`.
-
-### Option B: Self-Hosted Docker Compose
-```bash
-# Configure .env with a 32+ char AUTH_SECRET and PostgreSQL credentials
-docker compose up -d --build
-
-# Run Prisma migrations inside the stack
-docker compose exec app npx prisma migrate deploy
-```
-
----
-
-## Documentation
-- [System Architecture](docs/ARCHITECTURE.md)
-- [REST & SSE API Reference](docs/API.md)
-- [Database Entity-Relationship Diagram](docs/ER_DIAGRAM.md)
-- [Project Roadmap & Delivery Status](docs/ROADMAP.md)
+- **[DEPLOYMENT.md](DEPLOYMENT.md)** — How to publish RePlate live (both as a free/low-cost live demo and as a full production site on Vercel or a Docker VPS).
+- **[SCALING.md](SCALING.md)** — Step-by-step scaling roadmap from 1 server → separated database → load balancer + cache + workers → 1,000,000+ users.
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture and request flow.
+- **[docs/API.md](docs/API.md)** — REST & SSE API endpoint reference.
+- **[docs/ER_DIAGRAM.md](docs/ER_DIAGRAM.md)** — Database schema & Entity-Relationship diagram.
