@@ -19,6 +19,8 @@ import {
   Instagram,
   Twitter,
   Truck,
+  Power,
+  CalendarClock,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { DualImageInput } from '../../common/DualImageInput';
@@ -66,6 +68,7 @@ interface RestaurantSettingsFormData {
   imageUrl: string;
   coverImage: string;
   themeColor: string;
+  autoOpenEnabled: boolean;
   operatingHours: OperatingHourEntry[];
 }
 
@@ -108,6 +111,7 @@ const DEFAULT_DATA: RestaurantSettingsFormData = {
   imageUrl: '',
   coverImage: '',
   themeColor: '#22C55E',
+  autoOpenEnabled: true,
   operatingHours: DEFAULT_HOURS,
 };
 
@@ -249,6 +253,7 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
   const watchedImageUrl = useWatch({ control, name: 'imageUrl' });
   const watchedCoverImage = useWatch({ control, name: 'coverImage' });
   const watchedThemeColor = useWatch({ control, name: 'themeColor' });
+  const watchedAutoOpenEnabled = useWatch({ control, name: 'autoOpenEnabled' });
   const watchedCuisineTags = useWatch({ control, name: 'cuisineTags' }) || [];
   const watchedOperatingHours = useWatch({ control, name: 'operatingHours' }) || DEFAULT_HOURS;
 
@@ -321,6 +326,7 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
             imageUrl: r.imageUrl || '',
             coverImage: r.coverImage || '',
             themeColor: r.themeColor || '#22C55E',
+            autoOpenEnabled: r.autoOpenEnabled !== false,
             operatingHours: mapHours(rawHours),
           };
           setInitialSnapshot(initialForm);
@@ -368,6 +374,7 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
         imageUrl: formData.imageUrl || null,
         coverImage: formData.coverImage || null,
         themeColor: formData.themeColor || '#22C55E',
+        autoOpenEnabled: Boolean(formData.autoOpenEnabled),
       };
 
       // Only send approval-gated sensitive fields when actually modified (or when resubmitting requested changes)
@@ -907,12 +914,82 @@ export function RestaurantSettings({ restaurantId, onUpdate }: RestaurantSetting
           )}
 
           {activeTab === 'schedule' && (
-            <div className="space-y-3 max-w-3xl">
-              <div className="bg-green-50 p-4 rounded-xl flex gap-3 text-green-800 text-sm mb-4 border border-green-100">
+            <div className="space-y-4 max-w-3xl">
+              {/* Daily Store Opening Mode: Automatic Schedule vs Manual Daily Open */}
+              <div className="p-4 bg-white border border-gray-200 rounded-2xl space-y-3">
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                    <Power className="w-4 h-4 text-emerald-600" />
+                    Daily Store Opening Mode
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Choose whether your restaurant opens automatically every day on schedule, or
+                    stays closed each morning until you manually press{' '}
+                    <strong>Reopen Store Now</strong> in your dashboard. Updates apply immediately
+                    without admin approval.
+                  </p>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setValue('autoOpenEnabled', true, { shouldDirty: true })}
+                    className={`text-left p-3.5 rounded-xl border-2 transition-all ${
+                      watchedAutoOpenEnabled !== false
+                        ? 'border-emerald-500 bg-emerald-50/70'
+                        : 'border-gray-200 bg-white hover:border-gray-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-900">
+                        <CalendarClock className="w-4 h-4 text-emerald-600" />
+                        Open Automatically Every Day
+                      </span>
+                      {watchedAutoOpenEnabled !== false && (
+                        <span className="px-2 py-0.5 bg-emerald-600 text-white rounded-full text-[10px] font-bold">
+                          Selected
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-gray-600">
+                      Follows your 7-day operating hours below automatically each day. You can still
+                      close early anytime.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setValue('autoOpenEnabled', false, { shouldDirty: true })}
+                    className={`text-left p-3.5 rounded-xl border-2 transition-all ${
+                      watchedAutoOpenEnabled === false
+                        ? 'border-orange-500 bg-orange-50/70'
+                        : 'border-gray-200 bg-white hover:border-gray-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-900">
+                        <Power className="w-4 h-4 text-orange-600" />
+                        Manual Open Each Day
+                      </span>
+                      {watchedAutoOpenEnabled === false && (
+                        <span className="px-2 py-0.5 bg-orange-600 text-white rounded-full text-[10px] font-bold">
+                          Selected
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-gray-600">
+                      Your store stays closed every new day until you press{' '}
+                      <strong>Reopen Store Now</strong> in the Partner Portal header.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-green-50 p-4 rounded-xl flex gap-3 text-green-800 text-sm border border-green-100">
                 <Clock className="w-5 h-5 shrink-0 mt-0.5" />
                 <p>
                   Configure both regular opening hours and your optional Nightly Rescue pickup
-                  window (Europe/Istanbul time) for each day.
+                  window for each day.
                 </p>
               </div>
               {watchedOperatingHours.map((day, index) => (

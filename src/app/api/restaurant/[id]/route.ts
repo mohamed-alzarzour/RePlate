@@ -44,6 +44,8 @@ export async function GET(
         isRescueActive: true,
         closedEarlyUntil: true,
         closedEarlyReason: true,
+        autoOpenEnabled: true,
+        manualOpenDate: true,
         timezone: true,
         minimumOrderAmount: true,
         deliveryFee: true,

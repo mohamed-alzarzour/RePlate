@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const optionChoiceSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -213,6 +215,23 @@ export async function PUT(
         }
       }
 
+      if (session.user.role === 'RESTAURANT_OWNER') {
+        await recordPortalActivity({
+          actorId: session.user.id,
+          actorRole: 'RESTAURANT_OWNER',
+          action: 'PARTNER_MENU_ITEM_UPDATE_REQUESTED',
+          summary: `Submitted menu edit request for "${menuItem.name}" (fields: ${Object.keys(proposedData).join(', ')})`,
+          restaurantId: menuItem.restaurantId,
+          city: menuItem.restaurant.city,
+          metadata: {
+            menuItemId: itemId,
+            modificationId: modRequest.id,
+            fields: Object.keys(proposedData),
+          },
+          ipAddress: getClientIP(request),
+        });
+      }
+
       return NextResponse.json({
         success: true,
         pendingApproval: true,
@@ -332,6 +351,26 @@ export async function PUT(
       // Ignore outside Next.js cache context
     }
 
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_MENU_ITEM_UPDATED',
+        summary:
+          input.isAvailable !== undefined && !hasApprovalGatedEdits
+            ? `Marked "${updatedItem.name}" ${input.isAvailable ? 'available (in stock)' : 'unavailable (sold out)'}`
+            : `Updated menu item "${updatedItem.name}"`,
+        restaurantId: menuItem.restaurantId,
+        city: menuItem.restaurant.city,
+        metadata: {
+          menuItemId: itemId,
+          isAvailable: updatedItem.isAvailable,
+          resubmittedModId,
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
+
     return NextResponse.json({
       menuItem: updatedItem,
       ...(resubmittedModId
@@ -351,7 +390,7 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ itemId: string }> }
 ) {
   try {
@@ -419,6 +458,19 @@ export async function DELETE(
       revalidateTag('restaurants', 'default');
     } catch {
       // Ignore outside Next.js cache context
+    }
+
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_MENU_ITEM_DELETED',
+        summary: `Deleted menu item "${menuItem.name}"`,
+        restaurantId: menuItem.restaurantId,
+        city: menuItem.restaurant.city,
+        metadata: { menuItemId: itemId, name: menuItem.name },
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({ success: true });

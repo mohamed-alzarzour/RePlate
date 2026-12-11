@@ -7,6 +7,7 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const replySchema = z.object({
   message: z
@@ -109,6 +110,17 @@ export async function POST(
           entityName: review.restaurant.name,
           city: review.restaurant.city,
         }),
+        ipAddress: getClientIP(request),
+      });
+    } else {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_REVIEW_REPLIED',
+        summary: `Replied to customer review (${review.overallRating}★): "${parsed.data.message.slice(0, 120)}"`,
+        restaurantId: review.restaurantId,
+        city: review.restaurant.city,
+        metadata: { reviewId, rating: review.overallRating },
         ipAddress: getClientIP(request),
       });
     }

@@ -29,6 +29,9 @@ export const getHomepageData = unstable_cache(
       isRescueActive: true,
       closedEarlyUntil: true,
       closedEarlyReason: true,
+      autoOpenEnabled: true,
+      manualOpenDate: true,
+      timezone: true,
       operatingHours: true,
       nightlyRescueItems: {
         where: {

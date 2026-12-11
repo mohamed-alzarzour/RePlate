@@ -336,9 +336,37 @@ export function computeNextOpeningDate(
   return zonedWallTimeToUtc(local.year, local.month, local.day + 1, 9, 0, safeTz);
 }
 
+export function getLocalDateKey(
+  date: Date = new Date(),
+  timezone: string = 'Europe/Istanbul'
+): string {
+  const z = getZonedDateParts(date, timezone);
+  return `${z.year}-${String(z.month).padStart(2, '0')}-${String(z.day).padStart(2, '0')}`;
+}
+
+export interface RestaurantOpeningModeOptions {
+  autoOpenEnabled?: boolean | null;
+  manualOpenDate?: string | null;
+}
+
+/**
+ * Returns true when a restaurant is configured for Manual Daily Opening (`autoOpenEnabled === false`)
+ * and the owner has NOT yet pressed "Reopen Store Now" for today's local date.
+ */
+export function isRestaurantWaitingForManualOpen(
+  openingMode: RestaurantOpeningModeOptions | null | undefined,
+  now: Date = new Date(),
+  timezone: string = 'Europe/Istanbul'
+): boolean {
+  if (!openingMode || openingMode.autoOpenEnabled !== false) return false;
+  const todayKey = getLocalDateKey(now, timezone);
+  return openingMode.manualOpenDate !== todayKey;
+}
+
 /**
  * Evaluate whether a restaurant is currently open in its IANA timezone,
- * respecting any active owner early-close override and overnight shifts (e.g. 18:00 - 02:00).
+ * respecting Manual Daily Opening mode, any active owner early-close override,
+ * and overnight shifts (e.g. 18:00 - 02:00).
  */
 export function isRestaurantOpenNow(
   operatingHours: Array<{
@@ -349,9 +377,16 @@ export function isRestaurantOpenNow(
   }>,
   now: Date = new Date(),
   closedEarlyUntil?: Date | string | null,
-  timezone: string = 'Europe/Istanbul'
+  timezone: string = 'Europe/Istanbul',
+  openingMode?: RestaurantOpeningModeOptions | null
 ): boolean {
   if (isRestaurantClosedEarly(closedEarlyUntil, now)) return false;
+
+  if (openingMode && openingMode.autoOpenEnabled === false) {
+    const todayKey = getLocalDateKey(now, timezone);
+    return openingMode.manualOpenDate === todayKey;
+  }
+
   if (!operatingHours || operatingHours.length === 0) return true;
 
   const local = getZonedDateParts(now, timezone);

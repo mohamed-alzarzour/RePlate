@@ -17,7 +17,7 @@ const moderateCourierSchema = z.object({
 
 interface CourierActivityLogEntry {
   id: string;
-  category: 'DELIVERY_EVENT' | 'GPS_HEARTBEAT' | 'ACCOUNT_AUDIT';
+  category: 'DELIVERY_EVENT' | 'GPS_HEARTBEAT' | 'ACCOUNT_AUDIT' | 'COURIER_PORTAL';
   title: string;
   description: string;
   orderNumber?: string | null;
@@ -68,10 +68,28 @@ export async function GET(
           select: { city: true },
           take: 3,
         },
+        courierApplications: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: {
+            id: true,
+            city: true,
+            status: true,
+            reviewNote: true,
+            reviewedAt: true,
+          },
+        },
       },
     });
 
-    if (!courier || courier.role !== 'COURIER') {
+    const latestApp = Array.isArray(courier?.courierApplications)
+      ? courier.courierApplications[0] ?? null
+      : null;
+
+    if (
+      !courier ||
+      (courier.role !== 'COURIER' && !courier.courierProfile && !latestApp)
+    ) {
       return NextResponse.json({ error: 'Courier not found' }, { status: 404 });
     }
 
@@ -119,6 +137,7 @@ export async function GET(
       new Set(
         [
           courier.courierProfile?.city,
+          latestApp?.city,
           ...courier.addresses.map((a) => a.city),
           ...orders.map((o) => o.restaurant.city),
           ...orders.map((o) => o.deliveryCity),
@@ -247,6 +266,46 @@ export async function GET(
       });
     }
 
+    // Merge immutable courier portal activity logs (admin-only forensic trail)
+    const portalLogModel = (
+      prisma as unknown as {
+        portalActivityLog?: {
+          findMany?: (args: {
+            where: { actorId: string; actorRole: string };
+            orderBy: { createdAt: 'desc' };
+            take: number;
+          }) => Promise<
+            Array<{
+              id: string;
+              action: string;
+              summary: string;
+              city: string | null;
+              orderId: string | null;
+              createdAt: Date;
+            }>
+          >;
+        };
+      }
+    ).portalActivityLog;
+
+    if (portalLogModel && typeof portalLogModel.findMany === 'function') {
+      const portalLogs = await portalLogModel.findMany({
+        where: { actorId: courierId, actorRole: 'COURIER' },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      });
+      for (const pLog of portalLogs) {
+        activityLogs.push({
+          id: `portal-${pLog.id}`,
+          category: 'COURIER_PORTAL',
+          title: pLog.action.replace(/_/g, ' '),
+          description: pLog.summary,
+          city: pLog.city,
+          timestamp: pLog.createdAt.toISOString(),
+        });
+      }
+    }
+
     activityLogs.sort(
       (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
     );
@@ -261,10 +320,11 @@ export async function GET(
         name: courier.name,
         email: courier.email,
         phone: courier.phone,
+        role: courier.role,
         isActive: courier.isActive,
         lastLoginAt: courier.lastLoginAt ? courier.lastLoginAt.toISOString() : null,
         createdAt: courier.createdAt.toISOString(),
-        city: courier.courierProfile?.city || knownCities[0] || null,
+        city: courier.courierProfile?.city || latestApp?.city || knownCities[0] || null,
         citiesOperated: knownCities,
         vehicleType: courier.courierProfile?.vehicleType || 'MOTORCYCLE',
         licensePlate: courier.courierProfile?.licensePlate || null,
@@ -275,6 +335,15 @@ export async function GET(
           ? courier.courierProfile.lastLocationAt.toISOString()
           : null,
         rating: courier.courierProfile?.rating ?? 5.0,
+        suspensionInfo:
+          latestApp?.status === 'SUSPENDED'
+            ? {
+                isSuspended: true,
+                applicationId: latestApp.id,
+                reason: latestApp.reviewNote,
+                suspendedAt: latestApp.reviewedAt ? latestApp.reviewedAt.toISOString() : null,
+              }
+            : null,
       },
       stats: {
         activeCount,

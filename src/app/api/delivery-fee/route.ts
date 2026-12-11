@@ -9,7 +9,7 @@ import {
 } from '@/lib/delivery-pricing';
 import { getEffectivePricingRuleForRestaurant } from '@/lib/delivery-pricing-server';
 import { isStripeCardCurrencySupported } from '@/lib/currency';
-import { isRestaurantClosedEarly } from '@/lib/search-params';
+import { isRestaurantClosedEarly, isRestaurantWaitingForManualOpen } from '@/lib/search-params';
 
 export async function GET(request: NextRequest) {
   try {
@@ -41,6 +41,8 @@ export async function GET(request: NextRequest) {
         minimumOrderAmount: true,
         closedEarlyUntil: true,
         closedEarlyReason: true,
+        autoOpenEnabled: true,
+        manualOpenDate: true,
       },
     });
 
@@ -70,7 +72,16 @@ export async function GET(request: NextRequest) {
     });
 
     const now = new Date();
+    const effectiveTz = restaurant.timezone || rule.timezone || 'Europe/Istanbul';
     const isClosedEarly = isRestaurantClosedEarly(restaurant.closedEarlyUntil, now);
+    const waitingForManualOpen = isRestaurantWaitingForManualOpen(
+      {
+        autoOpenEnabled: restaurant.autoOpenEnabled,
+        manualOpenDate: restaurant.manualOpenDate,
+      },
+      now,
+      effectiveTz
+    );
     const effectiveMinOrder = Math.max(
       restaurant.minimumOrderAmount ?? 0,
       rule.minOrderFloor ?? 0
@@ -91,13 +102,15 @@ export async function GET(request: NextRequest) {
       taxRate: rule.taxRate ?? 0.08,
       minOrderFloor: rule.minOrderFloor ?? 0,
       effectiveMinimumOrderAmount: effectiveMinOrder,
-      timezone: restaurant.timezone || rule.timezone || 'Europe/Istanbul',
+      timezone: effectiveTz,
       outOfRange: quote.outOfRange,
       source: quote.source,
       maxDistanceKm: rule.maxDistanceKm,
       outOfRangePolicy: rule.outOfRangePolicy,
       tiers: rule.tiers,
       isClosedEarly,
+      waitingForManualOpen,
+      autoOpenEnabled: restaurant.autoOpenEnabled ?? true,
       closedEarlyUntil: restaurant.closedEarlyUntil ? restaurant.closedEarlyUntil.toISOString() : null,
       closedEarlyReason: restaurant.closedEarlyReason ?? null,
     });

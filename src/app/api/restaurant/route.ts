@@ -7,6 +7,8 @@ import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 import { normalizeCuisineType } from '@/lib/search-params';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 export async function GET(request: NextRequest) {
   try {
@@ -141,6 +143,7 @@ const updateRestaurantSchema = z.object({
   estimatedPrepTime: z.coerce.number().int().min(5).max(180).optional(),
   deliveryRadius: z.coerce.number().min(1).max(100).optional(),
   isRescueActive: z.boolean().optional(),
+  autoOpenEnabled: z.boolean().optional(),
   cuisineTypes: z.array(z.string()).optional(),
   enabledCategories: z.array(z.string()).optional(),
   imageUrl: z.string().optional().nullable().or(z.literal('')),
@@ -195,6 +198,7 @@ export async function PATCH(request: NextRequest) {
     // Build safe direct-update fields (ONLY include fields explicitly provided so nothing is wiped!)
     const directUpdate: Prisma.RestaurantUpdateInput = {};
     if (data.isRescueActive !== undefined) directUpdate.isRescueActive = data.isRescueActive;
+    if (data.autoOpenEnabled !== undefined) directUpdate.autoOpenEnabled = data.autoOpenEnabled;
     if (data.enabledCategories !== undefined) directUpdate.enabledCategories = data.enabledCategories;
     if (data.email !== undefined) directUpdate.email = data.email || null;
     if (data.website !== undefined) directUpdate.website = data.website || null;
@@ -330,6 +334,23 @@ export async function PATCH(request: NextRequest) {
         }
       }
 
+      if (session.user.role === 'RESTAURANT_OWNER') {
+        await recordPortalActivity({
+          actorId: session.user.id,
+          actorRole: 'RESTAURANT_OWNER',
+          action: 'PARTNER_SETTINGS_CHANGE_REQUESTED',
+          summary: `Submitted profile change request (${Object.keys(modificationData).join(', ')}) for admin review`,
+          restaurantId: restaurant.id,
+          city: restaurant.city,
+          metadata: {
+            modificationId: pendingRequest.id,
+            requestedFields: Object.keys(modificationData),
+            directUpdatedFields: Object.keys(directUpdate),
+          },
+          ipAddress: getClientIP(request),
+        });
+      }
+
       return NextResponse.json({
         success: true,
         pendingApproval: true,
@@ -343,6 +364,25 @@ export async function PATCH(request: NextRequest) {
       data: directUpdate,
       include: { menuItems: true, operatingHours: true },
     });
+
+    if (session.user.role === 'RESTAURANT_OWNER' && Object.keys(directUpdate).length > 0) {
+      const openingModeChanged = data.autoOpenEnabled !== undefined;
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: openingModeChanged ? 'PARTNER_OPENING_MODE_CHANGED' : 'PARTNER_SETTINGS_UPDATED',
+        summary: openingModeChanged
+          ? `Changed daily opening mode to ${data.autoOpenEnabled ? 'Automatic Daily Schedule' : 'Manual Daily Open'} (fields: ${Object.keys(directUpdate).join(', ')})`
+          : `Updated restaurant settings (${Object.keys(directUpdate).join(', ')})`,
+        restaurantId: restaurant.id,
+        city: restaurant.city,
+        metadata: {
+          updatedFields: Object.keys(directUpdate),
+          autoOpenEnabled: data.autoOpenEnabled,
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
 
     try {
       revalidateTag('homepage', 'default');

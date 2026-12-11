@@ -7,6 +7,8 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 import { getRescueWindowForTimezone } from '@/lib/rescue-utils';
 import { getZonedDateParts, zonedWallTimeToUtc } from '@/lib/search-params';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -307,6 +309,26 @@ export async function POST(request: NextRequest) {
       revalidateTag('restaurant-menu', 'default');
     } catch {
       // Ignore outside Next.js cache context
+    }
+
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      const enabledCount = items.filter((i) => i.enabled).length;
+      const disabledCount = items.length - enabledCount;
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_RESCUE_ITEMS_UPDATED',
+        summary: `Updated Nightly Rescue inventory (${enabledCount} active/scheduled, ${disabledCount} removed)`,
+        restaurantId,
+        city: restaurant.city,
+        metadata: {
+          enabledCount,
+          disabledCount,
+          pickupStart: pickupStart || null,
+          pickupEnd: pickupEnd || null,
+        },
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({ success: true });

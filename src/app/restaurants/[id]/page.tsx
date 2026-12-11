@@ -89,7 +89,12 @@ export default async function RestaurantPage({ params }: PageProps) {
     isOpen: isRestaurantOpenNow(
       restaurantData.operatingHours,
       now,
-      restaurantData.closedEarlyUntil
+      restaurantData.closedEarlyUntil,
+      restaurantData.timezone || 'Europe/Istanbul',
+      {
+        autoOpenEnabled: restaurantData.autoOpenEnabled,
+        manualOpenDate: restaurantData.manualOpenDate,
+      }
     ),
     isClosedEarly: isRestaurantClosedEarly(restaurantData.closedEarlyUntil, now),
     closedEarlyUntil: restaurantData.closedEarlyUntil

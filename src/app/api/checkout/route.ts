@@ -18,7 +18,11 @@ import { releaseOrderInventory } from '@/lib/services/order-inventory';
 import { emitOrderEvent } from '@/lib/services/order-status';
 import { isDeliveryInRestaurantCity, normalizeCityName } from '@/lib/city-match';
 import { getPresetCitiesForRegion } from '@/lib/admin-hierarchy';
-import { isRestaurantClosedEarly, isRestaurantOpenNow } from '@/lib/search-params';
+import {
+  isRestaurantClosedEarly,
+  isRestaurantOpenNow,
+  isRestaurantWaitingForManualOpen,
+} from '@/lib/search-params';
 import {
   hasValidGpsCoords,
   haversineDistanceKm,
@@ -258,6 +262,8 @@ export async function POST(request: NextRequest) {
             isApproved: true,
             closedEarlyUntil: true,
             closedEarlyReason: true,
+            autoOpenEnabled: true,
+            manualOpenDate: true,
             deliveryFee: true,
             minimumOrderAmount: true,
             paymentMethods: true,
@@ -292,6 +298,18 @@ export async function POST(request: NextRequest) {
           );
         }
 
+        const openingMode = {
+          autoOpenEnabled: restaurant.autoOpenEnabled,
+          manualOpenDate: restaurant.manualOpenDate,
+        };
+
+        if (isRestaurantWaitingForManualOpen(openingMode, now, effectiveTimezone)) {
+          throw new CheckoutBusinessError(
+            `${restaurant.name} has not opened for today yet. Please check back once the store opens.`,
+            400
+          );
+        }
+
         if (
           Array.isArray(restaurant.operatingHours) &&
           restaurant.operatingHours.length > 0 &&
@@ -299,7 +317,8 @@ export async function POST(request: NextRequest) {
             restaurant.operatingHours,
             now,
             restaurant.closedEarlyUntil,
-            effectiveTimezone
+            effectiveTimezone,
+            openingMode
           )
         ) {
           throw new CheckoutBusinessError(

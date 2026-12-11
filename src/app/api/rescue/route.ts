@@ -4,7 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { getIstanbulRescueWindow } from '@/lib/rescue-utils';
-import { calculateDistanceKm } from '@/lib/search-params';
+import { calculateDistanceKm, isRestaurantWaitingForManualOpen } from '@/lib/search-params';
 import { areCitiesMatching } from '@/lib/city-match';
 import type { RescueItem, RescueReason, RescueResponse } from '@/types/rescue';
 
@@ -63,6 +63,9 @@ export async function GET(request: NextRequest) {
             longitude: true,
             deliveryFee: true,
             minimumOrderAmount: true,
+            timezone: true,
+            autoOpenEnabled: true,
+            manualOpenDate: true,
           },
         },
         menuItem: {
@@ -82,6 +85,18 @@ export async function GET(request: NextRequest) {
     const mappedItems: RescueItem[] = [];
     for (const item of rawItems) {
       if (cityFilter && !areCitiesMatching(item.restaurant.city, cityFilter)) {
+        continue;
+      }
+      if (
+        isRestaurantWaitingForManualOpen(
+          {
+            autoOpenEnabled: item.restaurant.autoOpenEnabled,
+            manualOpenDate: item.restaurant.manualOpenDate,
+          },
+          now,
+          item.restaurant.timezone || 'Europe/Istanbul'
+        )
+      ) {
         continue;
       }
       const quantityLeft = item.quantityAvailable - item.quantityClaimed;

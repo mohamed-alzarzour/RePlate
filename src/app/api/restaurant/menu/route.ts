@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const optionChoiceSchema = z.object({
   name: z.string().trim().min(1, 'Choice name is required').max(80),
@@ -140,6 +142,24 @@ export async function POST(request: NextRequest) {
       revalidateTag('restaurant-menu', 'default');
     } catch {
       // Ignore outside Next.js cache context
+    }
+
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_MENU_ITEM_CREATED',
+        summary: `Submitted new menu item "${menuItem.name}" (${menuItem.category}, ${menuItem.price}) for admin approval`,
+        restaurantId,
+        city: restaurant.city,
+        metadata: {
+          menuItemId: menuItem.id,
+          name: menuItem.name,
+          category: menuItem.category,
+          price: menuItem.price,
+        },
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({ menuItem }, { status: 201 });

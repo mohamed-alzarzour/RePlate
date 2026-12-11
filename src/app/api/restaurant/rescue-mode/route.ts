@@ -4,6 +4,8 @@ import { revalidateTag } from 'next/cache';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 export async function PATCH(request: NextRequest) {
   try {
@@ -76,6 +78,21 @@ export async function PATCH(request: NextRequest) {
       revalidateTag('restaurants', 'default');
     } catch {
       // Ignore outside Next.js cache context
+    }
+
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_RESCUE_MODE_TOGGLED',
+        summary: isRescueActive
+          ? `Activated Nightly Rescue mode for "${restaurant.name}"`
+          : `Deactivated Nightly Rescue mode for "${restaurant.name}"`,
+        restaurantId: restaurant.id,
+        city: restaurant.city,
+        metadata: { isRescueActive },
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({

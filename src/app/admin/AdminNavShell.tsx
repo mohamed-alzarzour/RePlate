@@ -17,7 +17,6 @@ import {
   Users,
   Store,
   ShoppingBag,
-  Truck,
   Settings,
 } from 'lucide-react';
 import { resolveAdminTier } from '@/lib/admin-hierarchy';
@@ -61,7 +60,6 @@ export function AdminNavShell({
         { href: '/admin/restaurants', label: 'Restaurants', icon: Store, exact: false },
         { href: '/admin/orders', label: 'Orders', icon: ShoppingBag, exact: false },
         { href: '/admin/couriers', label: 'Couriers', icon: Bike, exact: false },
-        { href: '/admin/pricing', label: 'Pricing', icon: Truck, exact: false },
         { href: '/admin/logs', label: 'Logs', icon: ScrollText, exact: false },
         { href: '/admin/settings', label: 'Settings', icon: Settings, exact: false },
       ]
@@ -72,7 +70,6 @@ export function AdminNavShell({
         { href: '/admin/users', label: 'Users', icon: Users, exact: true },
         { href: '/admin/orders', label: 'Orders', icon: ShoppingBag, exact: false },
         { href: '/admin/couriers', label: 'Couriers', icon: Bike, exact: false },
-        { href: '/admin/pricing', label: 'Pricing', icon: Truck, exact: false },
         { href: '/admin/marketing', label: 'Marketing', icon: Tag, exact: false },
         { href: '/admin/support', label: 'Support', icon: MessageSquare, exact: false },
         ...(isRegion

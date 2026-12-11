@@ -41,7 +41,13 @@ export async function GET(request: NextRequest) {
     });
 
     const formattedRestaurants = restaurants.map((r) => {
-      const isOpen = isRestaurantOpenNow(r.operatingHours, now, r.closedEarlyUntil);
+      const isOpen = isRestaurantOpenNow(
+        r.operatingHours,
+        now,
+        r.closedEarlyUntil,
+        r.timezone || 'Europe/Istanbul',
+        { autoOpenEnabled: r.autoOpenEnabled, manualOpenDate: r.manualOpenDate }
+      );
       const activeRescueCount = r.nightlyRescueItems.filter(
         (item) => item.quantityAvailable - item.quantityClaimed > 0
       ).length;

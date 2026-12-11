@@ -119,6 +119,9 @@ export async function GET(request: NextRequest) {
         isRescueActive: true,
         closedEarlyUntil: true,
         closedEarlyReason: true,
+        autoOpenEnabled: true,
+        manualOpenDate: true,
+        timezone: true,
         operatingHours: {
           select: { dayOfWeek: true, openTime: true, closeTime: true, isClosed: true },
         },
@@ -165,7 +168,13 @@ export async function GET(request: NextRequest) {
         priceLevel: level,
         distance,
         deliveryRadius: r.deliveryRadius,
-        isOpen: isRestaurantOpenNow(r.operatingHours, now, r.closedEarlyUntil),
+        isOpen: isRestaurantOpenNow(
+          r.operatingHours,
+          now,
+          r.closedEarlyUntil,
+          r.timezone || 'Europe/Istanbul',
+          { autoOpenEnabled: r.autoOpenEnabled, manualOpenDate: r.manualOpenDate }
+        ),
         hasRescueDeals: r.isRescueActive || hasActiveRescue,
         isRescueActive: r.isRescueActive,
       };

@@ -8,6 +8,8 @@ import { prisma } from '@/infrastructure/database/prisma/client';
 import { normalizePickupCode } from '@/lib/rescue-utils';
 import { emitOrderEvent } from '@/lib/services/order-status';
 import { recomputeOrderGroupStatus } from '@/lib/services/order-cancellation';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const verifySchema = z.union([
   z.object({
@@ -250,6 +252,20 @@ export async function POST(request: NextRequest) {
         timestamp: now.toISOString(),
       });
 
+      if (session.user.role === 'RESTAURANT_OWNER') {
+        await recordPortalActivity({
+          actorId: session.user.id,
+          actorRole: 'RESTAURANT_OWNER',
+          action: 'PARTNER_RESCUE_MANUAL_OVERRIDE',
+          summary: `Completed manual counter handoff for rescue order #${order.orderNumber} (phone last-4 verified): ${reason}`,
+          restaurantId: order.restaurant.id,
+          orderId: order.id,
+          city: order.restaurant.city,
+          metadata: { orderNumber: order.orderNumber, reason },
+          ipAddress: getClientIP(request),
+        });
+      }
+
       return NextResponse.json({
         success: true,
         manualOverride: true,
@@ -440,6 +456,24 @@ export async function POST(request: NextRequest) {
         status: 'DELIVERED',
         note: `Nightly Rescue pickup verified via PIN ${normalizedCode}`,
         timestamp: now.toISOString(),
+      });
+    }
+
+    if (session.user.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_RESCUE_PIN_VERIFIED',
+        summary: `Verified Rescue Pickup PIN for ${claim.quantity}x ${claim.rescueItem.menuItem.name}${verified.orderNumber ? ` (#${verified.orderNumber})` : ''}`,
+        restaurantId: claim.rescueItem.restaurant.id,
+        orderId: claim.orderId ?? null,
+        city: claim.rescueItem.restaurant.city,
+        metadata: {
+          claimId: claim.id,
+          orderNumber: verified.orderNumber,
+          quantity: claim.quantity,
+        },
+        ipAddress: getClientIP(request),
       });
     }
 

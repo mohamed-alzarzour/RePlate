@@ -13,7 +13,7 @@ import { normalizeCityName } from '@/lib/city-match';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
 import {
-  DEFAULT_TURKEY_PRICING_CONFIG,
+  DEFAULT_REGIONAL_PRICING_CONFIG,
   parseDeliveryPricingTiers,
   validateDeliveryPricingTiers,
 } from '@/lib/delivery-pricing';
@@ -98,7 +98,7 @@ export async function GET() {
       adminTier: ctx.adminTier,
       callerRegion: ctx.adminScopeRegion,
       effectiveCities: ctx.effectiveCities,
-      defaultConfig: DEFAULT_TURKEY_PRICING_CONFIG,
+      defaultConfig: DEFAULT_REGIONAL_PRICING_CONFIG,
     });
   } catch (error) {
     console.error('[AdminDeliveryPricing GET] Error:', error instanceof Error ? error.message : 'Unknown');

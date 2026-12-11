@@ -8,7 +8,7 @@ import {
   inferCountryForCity,
 } from '@/lib/world-countries';
 import {
-  DEFAULT_TURKEY_PRICING_CONFIG,
+  DEFAULT_REGIONAL_PRICING_CONFIG,
   parseDeliveryPricingTiers,
   type DeliveryPricingConfig,
   type OutOfRangePolicy,
@@ -39,7 +39,7 @@ export function inferRegionForRestaurant(
       }
     }
   }
-  return 'Turkey';
+  return 'Global';
 }
 
 interface RawPricingRow {
@@ -99,7 +99,7 @@ function hydrateDbRule(row: RawPricingRow): DeliveryPricingConfig {
  * Resolve the effective distance pricing & commercial rule for a restaurant:
  * 1. Active City Override matching `city`
  * 2. Active Region Default matching `country`, inferred country, or macro-region
- * 3. Platform default (`DEFAULT_TURKEY_PRICING_CONFIG` with region-appropriate default timezone)
+ * 3. Platform default (`DEFAULT_REGIONAL_PRICING_CONFIG` with region-appropriate default timezone)
  */
 export async function getEffectivePricingRuleForRestaurant(params: {
   city?: string | null;
@@ -114,7 +114,7 @@ export async function getEffectivePricingRuleForRestaurant(params: {
   const defaultTz = getDefaultTimezoneForRegion(inferredRegion, params.city);
 
   const fallbackConfig: DeliveryPricingConfig = {
-    ...DEFAULT_TURKEY_PRICING_CONFIG,
+    ...DEFAULT_REGIONAL_PRICING_CONFIG,
     region: inferredRegion,
     timezone: defaultTz,
   };

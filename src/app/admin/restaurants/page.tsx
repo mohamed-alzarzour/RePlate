@@ -20,6 +20,9 @@ import {
   Star,
   Plus,
   Pencil,
+  ScrollText,
+  Clock,
+  Shield,
 } from 'lucide-react';
 import {
   RegionalCreateRestaurantModal,
@@ -42,6 +45,24 @@ interface AdminRestaurant {
   _count: { menuItems: number; orders?: number };
 }
 
+interface PartnerActivityLogEntry {
+  id: string;
+  actorRole: string;
+  action: string;
+  summary: string;
+  orderId: string | null;
+  city: string | null;
+  metadata: Record<string, unknown> | null;
+  ipAddress: string | null;
+  createdAt: string;
+  actor: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+  };
+}
+
 export default function AdminRestaurantsPage() {
   const [restaurants, setRestaurants] = useState<AdminRestaurant[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -56,6 +77,13 @@ export default function AdminRestaurantsPage() {
   const [scopeMode, setScopeMode] = useState<'region' | 'direct'>('region');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [editingRestaurantId, setEditingRestaurantId] = useState<string | null>(null);
+
+  // Admin-only Partner Activity Logs inspector modal
+  const [activityTarget, setActivityTarget] = useState<AdminRestaurant | null>(null);
+  const [activityLogs, setActivityLogs] = useState<PartnerActivityLogEntry[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const [activityActionFilter, setActivityActionFilter] = useState('');
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'active' | 'suspended'>('all');
   const [activeSection, setActiveSection] = useState<'restaurants' | 'reviews'>('restaurants');
@@ -134,6 +162,30 @@ export default function AdminRestaurantsPage() {
       setError(err instanceof Error ? err.message : 'Action failed');
     } finally {
       setActionLoading(null);
+    }
+  };
+
+  const openPartnerLogs = async (restaurant: AdminRestaurant, actionFilter = '') => {
+    setActivityTarget(restaurant);
+    setActivityActionFilter(actionFilter);
+    setActivityLoading(true);
+    setActivityError(null);
+    try {
+      const qs = actionFilter ? `?action=${encodeURIComponent(actionFilter)}` : '';
+      const res = await fetch(
+        `/api/admin/restaurants/${encodeURIComponent(restaurant.id)}/activity${qs}`,
+        { cache: 'no-store' }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load partner activity logs');
+      setActivityLogs(data.logs || []);
+    } catch (err) {
+      setActivityError(
+        err instanceof Error ? err.message : 'Failed to load partner activity logs'
+      );
+      setActivityLogs([]);
+    } finally {
+      setActivityLoading(false);
     }
   };
 
@@ -396,6 +448,13 @@ export default function AdminRestaurantsPage() {
                         >
                           <ExternalLink className="w-3.5 h-3.5" /> Storefront
                         </Link>
+                        <button
+                          type="button"
+                          onClick={() => void openPartnerLogs(r)}
+                          className="px-2.5 py-1.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-lg text-xs font-semibold hover:bg-purple-100 inline-flex items-center gap-1"
+                        >
+                          <ScrollText className="w-3.5 h-3.5" /> Partner Logs
+                        </button>
                         {adminTier === 'REGION' && (
                           <button
                             type="button"
@@ -476,6 +535,128 @@ export default function AdminRestaurantsPage() {
             allowedCities={effectiveCities.length > 0 ? effectiveCities : directCities}
           />
         </>
+      )}
+
+      {/* Admin-Only Restaurant Partner Activity Logs Modal */}
+      {activityTarget && (
+        <div
+          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+          onClick={() => setActivityTarget(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-purple-100 text-purple-700 rounded-xl">
+                  <ScrollText className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-lg font-bold text-gray-900">
+                      Partner Activity Logs — {activityTarget.name}
+                    </h3>
+                    <span className="px-2 py-0.5 bg-purple-50 text-purple-700 border border-purple-200 rounded-full text-[10px] font-bold inline-flex items-center gap-1">
+                      <Shield className="w-3 h-3" /> ADMIN-ONLY
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-500">
+                    {activityTarget.city} · Owner: {activityTarget.owner.name} (
+                    {activityTarget.owner.email})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivityTarget(null)}
+                aria-label="Close partner activity logs"
+                className="p-1.5 hover:bg-gray-100 rounded-lg"
+              >
+                <X className="w-5 h-5 text-gray-400" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 bg-gray-50 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-gray-600">
+                Forensic partner portal actions (orders, menu changes, store open/close, rescue,
+                offers, review replies) — hidden from partners.
+              </span>
+              <select
+                value={activityActionFilter}
+                onChange={(e) => void openPartnerLogs(activityTarget, e.target.value)}
+                aria-label="Filter partner log action"
+                className="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-medium"
+              >
+                <option value="">All Actions</option>
+                <option value="PARTNER_ORDER_STATUS_UPDATED">Order Status Updates</option>
+                <option value="PARTNER_ORDER_CANCELLED">Order Cancellations</option>
+                <option value="PARTNER_STORE_OPENED">Store Manual Opens</option>
+                <option value="PARTNER_STORE_CLOSED_EARLY">Store Early Closes</option>
+                <option value="PARTNER_OPENING_MODE_CHANGED">Opening Mode Changes</option>
+                <option value="PARTNER_MENU_ITEM_CREATED">Menu Items Created</option>
+                <option value="PARTNER_MENU_ITEM_UPDATED">Menu Stock / Updates</option>
+                <option value="PARTNER_MENU_ITEM_UPDATE_REQUESTED">Menu Edit Requests</option>
+                <option value="PARTNER_MENU_ITEM_DELETED">Menu Items Deleted</option>
+                <option value="PARTNER_RESCUE_MODE_TOGGLED">Rescue Mode Toggles</option>
+                <option value="PARTNER_RESCUE_ITEMS_UPDATED">Rescue Inventory Updates</option>
+                <option value="PARTNER_RESCUE_PIN_VERIFIED">Rescue PIN Verifications</option>
+                <option value="PARTNER_RESCUE_MANUAL_OVERRIDE">Rescue Manual Overrides</option>
+                <option value="PARTNER_OFFER_CREATED">Offers Created</option>
+                <option value="PARTNER_REVIEW_REPLIED">Review Replies</option>
+              </select>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-2.5">
+              {activityLoading ? (
+                <div className="py-12 flex justify-center">
+                  <Loader2 className="w-7 h-7 animate-spin text-purple-600" />
+                </div>
+              ) : activityError ? (
+                <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  {activityError}
+                </div>
+              ) : activityLogs.length === 0 ? (
+                <div className="py-14 text-center text-gray-500">
+                  <ScrollText className="w-10 h-10 mx-auto mb-2 text-gray-300" />
+                  <p className="font-medium text-sm">No partner portal activity recorded yet.</p>
+                  <p className="text-xs text-gray-400 mt-1">
+                    Actions performed by this restaurant owner in their Partner Portal will appear
+                    here automatically.
+                  </p>
+                </div>
+              ) : (
+                activityLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="p-3.5 rounded-xl border border-gray-200 bg-white space-y-1 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 bg-purple-50 text-purple-800 border border-purple-200 rounded-md font-mono text-[10px] font-bold">
+                          {log.action.replace(/^PARTNER_/, '').replace(/_/g, ' ')}
+                        </span>
+                        <span className="font-semibold text-gray-800">
+                          {log.actor?.name || 'Partner'}
+                        </span>
+                        <span className="text-gray-400">({log.actor?.email})</span>
+                      </div>
+                      <span className="text-[11px] text-gray-400 inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {new Date(log.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="text-gray-700 leading-relaxed">{log.summary}</p>
+                    {log.ipAddress && (
+                      <p className="text-[10px] text-gray-400 font-mono">IP: {log.ipAddress}</p>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

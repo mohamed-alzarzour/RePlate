@@ -27,8 +27,10 @@ import {
   Globe,
   FileCheck2,
   Ban,
+  Truck,
 } from 'lucide-react';
 import { CourierApplicationsPanel } from './CourierApplicationsPanel';
+import { DeliveryPricingPanel } from './DeliveryPricingPanel';
 
 interface ActiveOrderBrief {
   id: string;
@@ -96,7 +98,7 @@ interface CourierDeliveryDetail {
 
 interface CourierActivityLog {
   id: string;
-  category: 'DELIVERY_EVENT' | 'GPS_HEARTBEAT' | 'ACCOUNT_AUDIT';
+  category: 'DELIVERY_EVENT' | 'GPS_HEARTBEAT' | 'ACCOUNT_AUDIT' | 'COURIER_PORTAL';
   title: string;
   description: string;
   orderNumber?: string | null;
@@ -111,6 +113,7 @@ interface CourierDetailResponse {
     name: string;
     email: string;
     phone: string | null;
+    role?: string;
     city: string | null;
     citiesOperated: string[];
     vehicleType: string;
@@ -120,6 +123,12 @@ interface CourierDetailResponse {
     currentLongitude: number | null;
     lastLocationAt: string | null;
     rating: number;
+    suspensionInfo?: {
+      isSuspended: boolean;
+      applicationId: string;
+      reason: string | null;
+      suspendedAt: string | null;
+    } | null;
   };
   stats: {
     activeCount: number;
@@ -135,10 +144,17 @@ interface CourierDetailResponse {
 
 function AdminCouriersPageContent() {
   const searchParams = useSearchParams();
-  const initialTab = searchParams.get('tab') === 'applications' ? 'applications' : 'fleet';
+  const rawTab = searchParams.get('tab');
+  const initialTab: 'fleet' | 'suspended' | 'applications' | 'pricing' =
+    rawTab === 'suspended' || rawTab === 'applications' || rawTab === 'pricing'
+      ? rawTab
+      : 'fleet';
 
-  const [mainTab, setMainTab] = useState<'fleet' | 'applications'>(initialTab);
+  const [mainTab, setMainTab] = useState<'fleet' | 'suspended' | 'applications' | 'pricing'>(
+    initialTab
+  );
   const [pendingAppCount, setPendingAppCount] = useState<number>(0);
+  const [suspendedCount, setSuspendedCount] = useState<number>(0);
 
   const [couriers, setCouriers] = useState<AdminCourierRow[]>([]);
   const [summary, setSummary] = useState<CourierSummary>({
@@ -225,6 +241,31 @@ function AdminCouriersPageContent() {
     };
   }, [statusFilter, searchQuery, scopeMode]);
 
+  // Keep Suspended & Pending Applications tab badges accurate even while on Active Fleet
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/admin/courier-applications?status=ALL&scope=${encodeURIComponent(scopeMode)}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled || !data?.counts) return;
+        setPendingAppCount(
+          (data.counts.PENDING || 0) + (data.counts.MORE_INFO_REQUESTED || 0)
+        );
+        setSuspendedCount(data.counts.SUSPENDED || 0);
+      } catch {
+        // Non-critical badge refresh
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [scopeMode]);
+
   const openCourierInspector = async (courierId: string, initialTab: 'history' | 'logs' = 'history') => {
     setSelectedCourierId(courierId);
     setDetailTab(initialTab);
@@ -263,10 +304,11 @@ function AdminCouriersPageContent() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to suspend courier');
       setActionSuccess(
-        `${suspendTarget.name} has been suspended and returned to a Customer account. They can view your explanation in "Become a Courier" and appeal via the Applications & Suspensions tab.`
+        `${suspendTarget.name} has been suspended and returned to a Customer account. View or reinstate them anytime in the Suspended Couriers tab.`
       );
       setSuspendTarget(null);
       setSuspendReason('');
+      setSuspendedCount((c) => c + 1);
       await fetchCouriers();
     } catch (err) {
       setSuspendError(err instanceof Error ? err.message : 'Failed to suspend courier');
@@ -337,7 +379,7 @@ function AdminCouriersPageContent() {
         </div>
       </div>
 
-      {/* Top Mode Tabs: Active Courier Fleet | Courier Applications */}
+      {/* Top Mode Tabs: Active Fleet | Suspended Couriers | Applications | Delivery Pricing */}
       <div className="flex flex-wrap gap-2 bg-white p-1.5 rounded-2xl border border-gray-200 shadow-xs">
         <button
           type="button"
@@ -349,7 +391,30 @@ function AdminCouriersPageContent() {
           }`}
         >
           <Bike className="w-4 h-4" />
-          Active Courier Fleet ({summary.totalCouriers})
+          Active Fleet ({summary.totalCouriers})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMainTab('suspended')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            mainTab === 'suspended'
+              ? 'bg-rose-600 text-white shadow-xs'
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <Ban className="w-4 h-4" />
+          Suspended Couriers
+          {suspendedCount > 0 && (
+            <span
+              className={`ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                mainTab === 'suspended'
+                  ? 'bg-white text-rose-700'
+                  : 'bg-rose-100 text-rose-700'
+              }`}
+            >
+              {suspendedCount}
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -361,21 +426,48 @@ function AdminCouriersPageContent() {
           }`}
         >
           <FileCheck2 className="w-4 h-4" />
-          Applications &amp; Suspensions
+          Applications
           {pendingAppCount > 0 && (
             <span className="ml-1 px-1.5 py-0.5 bg-amber-400 text-gray-900 rounded-full text-[10px] font-extrabold">
               {pendingAppCount}
             </span>
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setMainTab('pricing')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            mainTab === 'pricing'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <Truck className="w-4 h-4" />
+          Delivery Pricing
+        </button>
       </div>
 
-      {mainTab === 'applications' ? (
+      {mainTab === 'suspended' ? (
         <CourierApplicationsPanel
+          key="suspended-panel"
+          mode="suspended"
           scopeMode={scopeMode}
           onPendingCountChange={setPendingAppCount}
+          onSuspendedCountChange={setSuspendedCount}
+          onApproved={() => void fetchCouriers()}
+          onInspectCourier={(id, tab) => void openCourierInspector(id, tab)}
+        />
+      ) : mainTab === 'applications' ? (
+        <CourierApplicationsPanel
+          key="applications-panel"
+          mode="applications"
+          scopeMode={scopeMode}
+          onPendingCountChange={setPendingAppCount}
+          onSuspendedCountChange={setSuspendedCount}
           onApproved={() => void fetchCouriers()}
         />
+      ) : mainTab === 'pricing' ? (
+        <DeliveryPricingPanel />
       ) : (
         <>
           {/* KPI Cards */}
@@ -666,8 +758,10 @@ function AdminCouriersPageContent() {
           </div>
         </div>
       )}
+        </>
+      )}
 
-      {/* Courier Delivery History & Activity Logs Modal */}
+      {/* Courier Delivery History & Activity Logs Modal (Accessible from both Active Fleet & Suspended Couriers) */}
       {selectedCourierId && (
         <div
           className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
@@ -683,9 +777,16 @@ function AdminCouriersPageContent() {
                   <Bike className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-gray-900">
-                    {detail?.courier.name || 'Courier Inspector'}
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-lg font-bold text-gray-900">
+                      {detail?.courier.name || 'Courier Inspector'}
+                    </h3>
+                    {detail?.courier.suspensionInfo?.isSuspended && (
+                      <span className="px-2 py-0.5 bg-rose-100 text-rose-800 border border-rose-200 rounded-full text-[10px] font-bold">
+                        SUSPENDED COURIER
+                      </span>
+                    )}
+                  </div>
                   {detail && (
                     <p className="text-xs text-gray-500">
                       {detail.courier.email}
@@ -909,13 +1010,17 @@ function AdminCouriersPageContent() {
                                   ? 'bg-blue-50 text-blue-600'
                                   : log.category === 'GPS_HEARTBEAT'
                                     ? 'bg-green-50 text-green-600'
-                                    : 'bg-purple-50 text-purple-600'
+                                    : log.category === 'COURIER_PORTAL'
+                                      ? 'bg-sky-50 text-sky-600'
+                                      : 'bg-purple-50 text-purple-600'
                               }`}
                             >
                               {log.category === 'DELIVERY_EVENT' ? (
                                 <Package className="w-4 h-4" />
                               ) : log.category === 'GPS_HEARTBEAT' ? (
                                 <Navigation className="w-4 h-4" />
+                              ) : log.category === 'COURIER_PORTAL' ? (
+                                <Bike className="w-4 h-4" />
                               ) : (
                                 <Shield className="w-4 h-4" />
                               )}
@@ -1016,8 +1121,6 @@ function AdminCouriersPageContent() {
             </div>
           </div>
         </div>
-      )}
-        </>
       )}
     </div>
   );

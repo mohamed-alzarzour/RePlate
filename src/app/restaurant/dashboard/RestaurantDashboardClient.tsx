@@ -43,6 +43,7 @@ import { PartnerOffersTab } from '@/presentation/components/features/restaurant/
 import { RestaurantOnboardingWizard } from '@/presentation/components/features/restaurant/RestaurantOnboardingWizard';
 import { RestaurantAnalytics } from '@/presentation/components/features/restaurant/RestaurantAnalytics';
 import { RestaurantTasks } from '@/presentation/components/features/restaurant/RestaurantTasks';
+import { getLocalDateKey } from '@/lib/search-params';
 
 type Tab =
   | 'overview'
@@ -105,6 +106,9 @@ interface Restaurant {
   isRescueActive: boolean;
   closedEarlyUntil?: string | null;
   closedEarlyReason?: string | null;
+  autoOpenEnabled?: boolean;
+  manualOpenDate?: string | null;
+  timezone?: string | null;
   enabledCategories: string[];
   cuisineTypes: string[];
   rating: number;
@@ -329,6 +333,16 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
     restaurant?.closedEarlyUntil && new Date(restaurant.closedEarlyUntil).getTime() > nowTs
   );
 
+  const isManualMode = restaurant?.autoOpenEnabled === false;
+  const todayLocalKey = getLocalDateKey(
+    new Date(nowTs),
+    restaurant?.timezone || 'Europe/Istanbul'
+  );
+  const needsManualOpenToday = Boolean(
+    restaurant && isManualMode && restaurant.manualOpenDate !== todayLocalKey
+  );
+  const showReopenStoreButton = isClosedEarlyNow || needsManualOpenToday;
+
   const handleEarlyCloseToggle = async (closeEarly: boolean, reason?: string) => {
     if (!restaurant || isTogglingEarlyClose) return;
     setIsTogglingEarlyClose(true);
@@ -352,6 +366,12 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
               ...prev,
               closedEarlyUntil: data.closedEarlyUntil,
               closedEarlyReason: data.closedEarlyReason,
+              autoOpenEnabled:
+                typeof data.autoOpenEnabled === 'boolean'
+                  ? data.autoOpenEnabled
+                  : prev.autoOpenEnabled,
+              manualOpenDate:
+                data.manualOpenDate !== undefined ? data.manualOpenDate : prev.manualOpenDate,
               ...(closeEarly ? { isRescueActive: false } : {}),
             }
           : null
@@ -468,7 +488,7 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
                 <button
                   type="button"
                   onClick={() => {
-                    if (isClosedEarlyNow) {
+                    if (showReopenStoreButton) {
                       void handleEarlyCloseToggle(false);
                     } else {
                       setEarlyCloseReason('');
@@ -477,20 +497,24 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
                   }}
                   disabled={isTogglingEarlyClose}
                   className={`flex items-center gap-2 px-3.5 py-2 rounded-xl font-semibold text-sm transition-colors disabled:opacity-60 ${
-                    isClosedEarlyNow
+                    showReopenStoreButton
                       ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm'
                       : 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
                   }`}
                 >
                   {isTogglingEarlyClose ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : isClosedEarlyNow ? (
+                  ) : showReopenStoreButton ? (
                     <Power className="w-4 h-4" />
                   ) : (
                     <DoorClosed className="w-4 h-4" />
                   )}
                   <span className="hidden sm:inline">
-                    {isClosedEarlyNow ? 'Reopen Store Now' : 'Close Early Today'}
+                    {showReopenStoreButton
+                      ? 'Reopen Store Now'
+                      : isManualMode
+                        ? 'Close Store Now'
+                        : 'Close Early Today'}
                   </span>
                 </button>
               )}
@@ -592,14 +616,43 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
               <div className="flex items-center gap-3">
                 <DoorClosed className="w-5 h-5 text-red-600 shrink-0" />
                 <span>
-                  <strong>Closed Early — Not Receiving Orders:</strong> Customers cannot place new
-                  orders until{' '}
-                  <strong>
-                    {restaurant.closedEarlyUntil
-                      ? new Date(restaurant.closedEarlyUntil).toLocaleString()
-                      : 'tomorrow'}
-                  </strong>
-                  {restaurant.closedEarlyReason ? ` (${restaurant.closedEarlyReason})` : ''}.
+                  <strong>Closed Early — Not Receiving Orders:</strong>{' '}
+                  {isManualMode ? (
+                    <>
+                      Manual Daily Opening is active — your store will remain closed until you click{' '}
+                      <strong>Reopen Store Now</strong>
+                      {restaurant.closedEarlyReason ? ` (${restaurant.closedEarlyReason})` : ''}.
+                    </>
+                  ) : (
+                    <>
+                      Customers cannot place new orders until{' '}
+                      <strong>
+                        {restaurant.closedEarlyUntil
+                          ? new Date(restaurant.closedEarlyUntil).toLocaleString()
+                          : 'tomorrow'}
+                      </strong>
+                      {restaurant.closedEarlyReason ? ` (${restaurant.closedEarlyReason})` : ''}.
+                    </>
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={isTogglingEarlyClose}
+                onClick={() => void handleEarlyCloseToggle(false)}
+                className="px-3.5 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-60 shrink-0"
+              >
+                Reopen Store Now
+              </button>
+            </div>
+          ) : needsManualOpenToday ? (
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-sm text-amber-900">
+              <div className="flex items-center gap-3">
+                <Power className="w-5 h-5 text-amber-600 shrink-0" />
+                <span>
+                  <strong>Manual Opening Mode — Store Closed for Today:</strong> You configured your
+                  store to open manually each day. Press <strong>Reopen Store Now</strong> when
+                  you&apos;re ready to accept customer orders today.
                 </span>
               </div>
               <button
@@ -612,10 +665,16 @@ export function RestaurantDashboardClient(_props: RestaurantDashboardClientProps
               </button>
             </div>
           ) : (
-            <div className="px-3.5 py-2 bg-green-50/80 border border-green-200 rounded-xl flex items-center gap-2 text-xs text-green-800">
-              <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
-              <span>
-                <strong>Approved &amp; Live</strong> — Accepting orders in {restaurant.city || 'Turkey'}
+            <div className="px-3.5 py-2 bg-green-50/80 border border-green-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-green-800">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
+                <span>
+                  <strong>Approved &amp; Live</strong> — Accepting orders in{' '}
+                  {restaurant.city || 'your area'}
+                </span>
+              </div>
+              <span className="px-2 py-0.5 bg-white/80 border border-green-200 rounded-full text-[11px] font-semibold text-green-700">
+                {isManualMode ? 'Manual Daily Open (Opened Today)' : 'Auto Daily Schedule'}
               </span>
             </div>
           )}

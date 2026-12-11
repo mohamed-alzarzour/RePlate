@@ -16,6 +16,7 @@ import {
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const updateOrderSchema = z.object({
   status: z.enum([
@@ -124,6 +125,23 @@ export async function PATCH(
           }),
           ipAddress: getClientIP(request),
         });
+      } else {
+        await recordPortalActivity({
+          actorId: session.user.id,
+          actorRole: 'RESTAURANT_OWNER',
+          action: 'PARTNER_ORDER_CANCELLED',
+          summary: `Cancelled order #${outcome.order.orderNumber}${validated.data.note ? ` — ${validated.data.note}` : ''}`,
+          restaurantId: order.restaurant.id,
+          orderId: order.id,
+          city: order.restaurant.city,
+          metadata: {
+            orderNumber: outcome.order.orderNumber,
+            fromStatus: order.status,
+            note: validated.data.note || null,
+            refundId: outcome.refundId ?? null,
+          },
+          ipAddress: getClientIP(request),
+        });
       }
 
       return NextResponse.json({
@@ -196,6 +214,25 @@ export async function PATCH(
       note: validated.data.note,
       timestamp: now.toISOString(),
     });
+
+    if (actorRole === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_ORDER_STATUS_UPDATED',
+        summary: `Updated order #${order.orderNumber} from ${order.status} to ${nextStatus}${validated.data.note ? ` (${validated.data.note})` : ''}`,
+        restaurantId: order.restaurant.id,
+        orderId: order.id,
+        city: order.restaurant.city,
+        metadata: {
+          orderNumber: order.orderNumber,
+          fromStatus: order.status,
+          toStatus: nextStatus,
+          note: validated.data.note || null,
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
 
     return NextResponse.json({
       success: true,

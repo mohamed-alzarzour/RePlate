@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const createOfferSchema = z.object({
   restaurantId: z.string().min(1, 'Restaurant ID is required'),
@@ -160,6 +162,23 @@ export async function POST(request: NextRequest) {
       // Ignore outside Next.js cache context
     }
 
+    if (authRes.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: authRes.userId,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_OFFER_CREATED',
+        summary: `Created promotional offer "${offer.title}" (${offer.discountPercentage}% off)`,
+        restaurantId: restaurant.id,
+        city: restaurant.city,
+        metadata: {
+          offerId: offer.id,
+          title: offer.title,
+          discountPercentage: offer.discountPercentage,
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
+
     return NextResponse.json({ success: true, offer }, { status: 201 });
   } catch (error) {
     console.error('[PartnerOffers POST] Error:', error instanceof Error ? error.message : 'Unknown');
@@ -249,6 +268,19 @@ export async function PATCH(request: NextRequest) {
       // Ignore outside Next.js cache context
     }
 
+    if (authRes.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: authRes.userId,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_OFFER_UPDATED',
+        summary: `Updated promotional offer "${offer.title}" (${offer.isActive ? 'active' : 'paused'}, ${offer.discountPercentage}% off)`,
+        restaurantId: existing.restaurantId,
+        city: existing.restaurant?.city ?? null,
+        metadata: { offerId: offer.id, isActive: offer.isActive },
+        ipAddress: getClientIP(request),
+      });
+    }
+
     return NextResponse.json({ success: true, offer });
   } catch (error) {
     console.error('[PartnerOffers PATCH] Error:', error instanceof Error ? error.message : 'Unknown');
@@ -295,6 +327,19 @@ export async function DELETE(request: NextRequest) {
       revalidateTag('restaurants', 'default');
     } catch {
       // Ignore outside Next.js cache context
+    }
+
+    if (authRes.role === 'RESTAURANT_OWNER') {
+      await recordPortalActivity({
+        actorId: authRes.userId,
+        actorRole: 'RESTAURANT_OWNER',
+        action: 'PARTNER_OFFER_DELETED',
+        summary: `Deleted promotional offer "${existing.title}"`,
+        restaurantId: existing.restaurantId,
+        city: existing.restaurant?.city ?? null,
+        metadata: { offerId, title: existing.title },
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({ success: true });

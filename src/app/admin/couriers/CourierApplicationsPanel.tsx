@@ -20,6 +20,9 @@ import {
   AlertTriangle,
   ExternalLink,
   ShieldCheck,
+  Ban,
+  History,
+  ScrollText,
 } from 'lucide-react';
 
 interface AppMessage {
@@ -63,8 +66,11 @@ export interface AdminCourierApplication {
 
 interface CourierApplicationsPanelProps {
   scopeMode: 'region' | 'direct';
+  mode?: 'applications' | 'suspended';
   onPendingCountChange?: (count: number) => void;
+  onSuspendedCountChange?: (count: number) => void;
   onApproved?: () => void;
+  onInspectCourier?: (courierUserId: string, initialTab?: 'history' | 'logs') => void;
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -77,9 +83,13 @@ const STATUS_BADGE: Record<string, string> = {
 
 export function CourierApplicationsPanel({
   scopeMode,
+  mode = 'applications',
   onPendingCountChange,
+  onSuspendedCountChange,
   onApproved,
+  onInspectCourier,
 }: CourierApplicationsPanelProps) {
+  const isSuspendedView = mode === 'suspended';
   const [applications, setApplications] = useState<AdminCourierApplication[]>([]);
   const [counts, setCounts] = useState({
     ALL: 0,
@@ -89,10 +99,11 @@ export function CourierApplicationsPanel({
     REJECTED: 0,
     SUSPENDED: 0,
   });
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState(isSuspendedView ? 'SUSPENDED' : 'ALL');
   const [isReadOnly, setIsReadOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [quickReinstatingId, setQuickReinstatingId] = useState<string | null>(null);
 
   // Selected review modal
   const [selected, setSelected] = useState<AdminCourierApplication | null>(null);
@@ -100,20 +111,29 @@ export function CourierApplicationsPanel({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const effectiveStatusParam = isSuspendedView ? 'SUSPENDED' : statusFilter;
+
   const fetchApplications = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ status: statusFilter, scope: scopeMode });
+      const params = new URLSearchParams({ status: effectiveStatusParam, scope: scopeMode });
       const res = await fetch(`/api/admin/courier-applications?${params.toString()}`, {
         cache: 'no-store',
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load courier applications');
-      const list: AdminCourierApplication[] = data.applications || [];
+      const rawList: AdminCourierApplication[] = data.applications || [];
+      const list = isSuspendedView
+        ? rawList.filter((a) => a.status === 'SUSPENDED')
+        : rawList.filter((a) => a.status !== 'SUSPENDED');
       setApplications(list);
       if (data.counts) {
+        const nonSuspendedAll = Math.max(
+          0,
+          (data.counts.ALL || 0) - (data.counts.SUSPENDED || 0)
+        );
         setCounts({
-          ALL: data.counts.ALL || 0,
+          ALL: nonSuspendedAll,
           PENDING: data.counts.PENDING || 0,
           MORE_INFO_REQUESTED: data.counts.MORE_INFO_REQUESTED || 0,
           APPROVED: data.counts.APPROVED || 0,
@@ -121,10 +141,9 @@ export function CourierApplicationsPanel({
           SUSPENDED: data.counts.SUSPENDED || 0,
         });
         onPendingCountChange?.(
-          (data.counts.PENDING || 0) +
-            (data.counts.MORE_INFO_REQUESTED || 0) +
-            (data.counts.SUSPENDED || 0)
+          (data.counts.PENDING || 0) + (data.counts.MORE_INFO_REQUESTED || 0)
         );
+        onSuspendedCountChange?.(data.counts.SUSPENDED || 0);
       }
       setIsReadOnly(Boolean(data.isReadOnlyOversight));
       setSelected((prev) => (prev ? list.find((a) => a.id === prev.id) || prev : null));
@@ -134,24 +153,31 @@ export function CourierApplicationsPanel({
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, scopeMode, onPendingCountChange]);
+  }, [effectiveStatusParam, scopeMode, isSuspendedView, onPendingCountChange, onSuspendedCountChange]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const params = new URLSearchParams({ status: statusFilter, scope: scopeMode });
+        const params = new URLSearchParams({ status: effectiveStatusParam, scope: scopeMode });
         const res = await fetch(`/api/admin/courier-applications?${params.toString()}`, {
           cache: 'no-store',
         });
         const data = await res.json();
         if (cancelled) return;
         if (!res.ok) throw new Error(data.error || 'Failed to load courier applications');
-        const list: AdminCourierApplication[] = data.applications || [];
+        const rawList: AdminCourierApplication[] = data.applications || [];
+        const list = isSuspendedView
+          ? rawList.filter((a) => a.status === 'SUSPENDED')
+          : rawList.filter((a) => a.status !== 'SUSPENDED');
         setApplications(list);
         if (data.counts) {
+          const nonSuspendedAll = Math.max(
+            0,
+            (data.counts.ALL || 0) - (data.counts.SUSPENDED || 0)
+          );
           setCounts({
-            ALL: data.counts.ALL || 0,
+            ALL: nonSuspendedAll,
             PENDING: data.counts.PENDING || 0,
             MORE_INFO_REQUESTED: data.counts.MORE_INFO_REQUESTED || 0,
             APPROVED: data.counts.APPROVED || 0,
@@ -159,10 +185,9 @@ export function CourierApplicationsPanel({
             SUSPENDED: data.counts.SUSPENDED || 0,
           });
           onPendingCountChange?.(
-            (data.counts.PENDING || 0) +
-              (data.counts.MORE_INFO_REQUESTED || 0) +
-              (data.counts.SUSPENDED || 0)
+            (data.counts.PENDING || 0) + (data.counts.MORE_INFO_REQUESTED || 0)
           );
+          onSuspendedCountChange?.(data.counts.SUSPENDED || 0);
         }
         setIsReadOnly(Boolean(data.isReadOnlyOversight));
         setSelected((prev) => (prev ? list.find((a) => a.id === prev.id) || prev : null));
@@ -178,7 +203,38 @@ export function CourierApplicationsPanel({
     return () => {
       cancelled = true;
     };
-  }, [statusFilter, scopeMode, onPendingCountChange]);
+  }, [effectiveStatusParam, scopeMode, isSuspendedView, onPendingCountChange, onSuspendedCountChange]);
+
+  const handleQuickReinstate = async (app: AdminCourierApplication) => {
+    if (isReadOnly) return;
+    if (
+      !confirm(
+        `Reinstate ${app.user.name} as an active Courier in ${app.city}? Their Courier Portal will be restored immediately.`
+      )
+    ) {
+      return;
+    }
+    setQuickReinstatingId(app.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/courier-applications/${encodeURIComponent(app.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'REINSTATE',
+          note: 'Courier privileges reinstated from Suspended Couriers list.',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to reinstate courier');
+      await fetchApplications();
+      onApproved?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reinstate courier');
+    } finally {
+      setQuickReinstatingId(null);
+    }
+  };
 
   const handleReviewAction = async (
     action: 'REQUEST_INFO' | 'APPROVE' | 'REJECT' | 'REPLY' | 'REINSTATE'
@@ -238,32 +294,49 @@ export function CourierApplicationsPanel({
         </div>
       )}
 
-      {/* Status Filter Pills */}
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            { key: 'ALL', label: `All (${counts.ALL})` },
-            { key: 'PENDING', label: `Pending (${counts.PENDING})` },
-            { key: 'MORE_INFO_REQUESTED', label: `Info Requested (${counts.MORE_INFO_REQUESTED})` },
-            { key: 'SUSPENDED', label: `Suspended (${counts.SUSPENDED})` },
-            { key: 'APPROVED', label: `Approved (${counts.APPROVED})` },
-            { key: 'REJECTED', label: `Rejected (${counts.REJECTED})` },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setStatusFilter(tab.key)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
-              statusFilter === tab.key
-                ? 'bg-gray-900 text-white'
-                : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+      {/* Dedicated Suspended Couriers Banner OR Application Status Filter Pills */}
+      {isSuspendedView ? (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Ban className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-bold text-rose-900">
+                Suspended Couriers ({counts.SUSPENDED})
+              </h3>
+              <p className="text-xs text-rose-800 mt-0.5">
+                Suspended couriers are reverted to standard Customer accounts and removed from the
+                Active Fleet. Review their suspension reason, inspect historical delivery logs,
+                answer appeals, or reinstate them below.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { key: 'ALL', label: `All (${counts.ALL})` },
+              { key: 'PENDING', label: `Pending (${counts.PENDING})` },
+              { key: 'MORE_INFO_REQUESTED', label: `Info Requested (${counts.MORE_INFO_REQUESTED})` },
+              { key: 'APPROVED', label: `Approved (${counts.APPROVED})` },
+              { key: 'REJECTED', label: `Rejected (${counts.REJECTED})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setStatusFilter(tab.key)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                statusFilter === tab.key
+                  ? 'bg-gray-900 text-white'
+                  : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
@@ -272,7 +345,7 @@ export function CourierApplicationsPanel({
         </div>
       )}
 
-      {/* Applications List */}
+      {/* Applications / Suspended List */}
       <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
         {loading ? (
           <div className="flex items-center justify-center py-16 text-gray-400">
@@ -280,17 +353,31 @@ export function CourierApplicationsPanel({
           </div>
         ) : applications.length === 0 ? (
           <div className="py-16 text-center text-gray-500">
-            <FileCheck2 className="w-10 h-10 mx-auto mb-2 text-gray-300" />
-            <p className="font-medium text-sm">No courier applications in this view.</p>
+            {isSuspendedView ? (
+              <>
+                <ShieldCheck className="w-10 h-10 mx-auto mb-2 text-emerald-300" />
+                <p className="font-medium text-sm text-gray-700">
+                  No suspended couriers in your area.
+                </p>
+                <p className="text-xs text-gray-400 mt-1">
+                  Any courier suspended from the Active Fleet will be listed here.
+                </p>
+              </>
+            ) : (
+              <>
+                <FileCheck2 className="w-10 h-10 mx-auto mb-2 text-gray-300" />
+                <p className="font-medium text-sm">No courier applications in this view.</p>
+              </>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-gray-100">
             {applications.map((app) => (
               <div
                 key={app.id}
-                className="p-4 flex flex-wrap items-center justify-between gap-4 hover:bg-gray-50/80"
+                className="p-4 flex flex-wrap items-start justify-between gap-4 hover:bg-gray-50/80"
               >
-                <div className="space-y-1 min-w-0">
+                <div className="space-y-1.5 min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="font-bold text-sm text-gray-900">{app.user.name}</p>
                     <span
@@ -303,6 +390,12 @@ export function CourierApplicationsPanel({
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full text-[11px] font-semibold">
                       <MapPin className="w-3 h-3" /> {app.city}
                     </span>
+                    {isSuspendedView && app.messages.length > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-full text-[11px] font-semibold">
+                        <MessageSquare className="w-3 h-3" /> {app.messages.length} msg
+                        {app.messages.length === 1 ? '' : 's'}
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500">
                     <span>{app.user.email}</span>
@@ -314,23 +407,80 @@ export function CourierApplicationsPanel({
                       {app.licensePlate ? ` (${app.licensePlate})` : ''}
                     </span>
                     <span className="inline-flex items-center gap-1 text-gray-400">
-                      <Clock className="w-3 h-3" /> {new Date(app.createdAt).toLocaleDateString()}
+                      <Clock className="w-3 h-3" />{' '}
+                      {isSuspendedView && app.reviewedAt
+                        ? `Suspended ${new Date(app.reviewedAt).toLocaleString()}`
+                        : new Date(app.createdAt).toLocaleDateString()}
                     </span>
+                    {isSuspendedView && app.reviewedByAdmin && (
+                      <span className="text-gray-500">
+                        by <strong>{app.reviewedByAdmin.name}</strong>
+                      </span>
+                    )}
                   </div>
+                  {isSuspendedView && app.reviewNote && (
+                    <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900 max-w-2xl">
+                      <strong className="text-rose-800">Suspension Reason:</strong> {app.reviewNote}
+                    </div>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelected(app);
-                    setNoteInput('');
-                    setActionError(null);
-                  }}
-                  className="px-3.5 py-2 bg-sky-600 text-white rounded-xl text-xs font-bold hover:bg-sky-700 inline-flex items-center gap-1.5"
-                >
-                  <FileCheck2 className="w-3.5 h-3.5" />
-                  {isReadOnly ? 'Inspect Application' : 'Review & Verify'}
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {isSuspendedView && onInspectCourier && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onInspectCourier(app.user.id, 'history')}
+                        className="px-3 py-2 bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 rounded-xl text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <History className="w-3.5 h-3.5" /> History
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onInspectCourier(app.user.id, 'logs')}
+                        className="px-3 py-2 bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 rounded-xl text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <ScrollText className="w-3.5 h-3.5" /> Logs
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelected(app);
+                      setNoteInput('');
+                      setActionError(null);
+                    }}
+                    className="px-3.5 py-2 bg-sky-600 text-white rounded-xl text-xs font-bold hover:bg-sky-700 inline-flex items-center gap-1.5"
+                  >
+                    {isSuspendedView ? (
+                      <>
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        {isReadOnly ? 'View Details' : 'Appeal & Reply'}
+                      </>
+                    ) : (
+                      <>
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        {isReadOnly ? 'Inspect Application' : 'Review & Verify'}
+                      </>
+                    )}
+                  </button>
+                  {isSuspendedView && !isReadOnly && (
+                    <button
+                      type="button"
+                      disabled={quickReinstatingId === app.id}
+                      onClick={() => void handleQuickReinstate(app)}
+                      className="px-3.5 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {quickReinstatingId === app.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                      )}
+                      Reinstate
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

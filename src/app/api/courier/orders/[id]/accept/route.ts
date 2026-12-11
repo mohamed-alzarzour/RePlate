@@ -4,11 +4,13 @@ import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { emitOrderEvent } from '@/lib/services/order-status';
 import { areCitiesMatching } from '@/lib/city-match';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const MAX_CONCURRENT_ACTIVE_DELIVERIES = 3;
 
 export async function POST(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -188,6 +190,21 @@ export async function POST(
         longitude: assigned.courier?.courierProfile?.currentLongitude ?? null,
       },
       timestamp: now.toISOString(),
+    });
+
+    await recordPortalActivity({
+      actorId: session.user.id,
+      actorRole: 'COURIER',
+      action: 'COURIER_ORDER_ACCEPTED',
+      summary: `Accepted delivery for order #${assigned.orderNumber} from ${assigned.restaurant.name}`,
+      restaurantId: assigned.restaurant.id,
+      orderId: assigned.id,
+      city: assigned.restaurant.city,
+      metadata: {
+        orderNumber: assigned.orderNumber,
+        restaurantName: assigned.restaurant.name,
+      },
+      ipAddress: getClientIP(request),
     });
 
     return NextResponse.json({

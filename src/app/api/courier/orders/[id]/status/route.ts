@@ -10,6 +10,8 @@ import { normalizePickupCode } from '@/lib/rescue-utils';
 import { areCitiesMatching } from '@/lib/city-match';
 import { getEffectiveAdminCities, resolveAdminTier } from '@/lib/admin-hierarchy';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const courierStatusSchema = z.object({
   status: z.enum(['RELEASE', 'PICKED_UP', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED']),
@@ -153,6 +155,20 @@ export async function PATCH(
         note: `Courier released assignment before pickup: ${note}`,
         timestamp: now.toISOString(),
       });
+
+      if (session.user.role === 'COURIER') {
+        await recordPortalActivity({
+          actorId: session.user.id,
+          actorRole: 'COURIER',
+          action: 'COURIER_ORDER_RELEASED',
+          summary: `Released pre-pickup delivery for order #${order.orderNumber} back to queue: ${note}`,
+          restaurantId: order.restaurant.id,
+          orderId: order.id,
+          city: order.restaurant.city,
+          metadata: { orderNumber: order.orderNumber, reason: note },
+          ipAddress: getClientIP(request),
+        });
+      }
 
       return NextResponse.json({
         success: true,
@@ -403,6 +419,34 @@ export async function PATCH(
         : note || undefined,
       timestamp: now.toISOString(),
     });
+
+    if (session.user.role === 'COURIER') {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'COURIER',
+        action:
+          nextStatus === 'CANCELLED'
+            ? 'COURIER_DELIVERY_FAILED_DISPUTE'
+            : 'COURIER_DELIVERY_STATUS_UPDATED',
+        summary:
+          nextStatus === 'CANCELLED'
+            ? `Reported post-pickup delivery failure for #${order.orderNumber}: ${note}`
+            : verifiedRescuePin
+              ? `Completed PIN-verified Nightly Rescue delivery for #${order.orderNumber} (${order.restaurant.name})`
+              : `Marked order #${order.orderNumber} as ${nextStatus.replace(/_/g, ' ')} (${order.restaurant.name})`,
+        restaurantId: order.restaurant.id,
+        orderId: order.id,
+        city: order.restaurant.city,
+        metadata: {
+          orderNumber: order.orderNumber,
+          fromStatus: order.status,
+          toStatus: nextStatus,
+          pinVerified: Boolean(verifiedRescuePin),
+          note: note || null,
+        },
+        ipAddress: getClientIP(request),
+      });
+    }
 
     return NextResponse.json({
       success: true,

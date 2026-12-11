@@ -41,24 +41,31 @@ export const CURRENCY_PRESETS: CurrencyPreset[] = [
   { code: 'SAR', symbol: 'SAR', name: 'Saudi Riyal (SAR)' },
 ];
 
-export const DEFAULT_TURKEY_PRICING_CONFIG: DeliveryPricingConfig = {
-  region: 'Turkey',
+export const DEFAULT_REGIONAL_PRICING_CONFIG: DeliveryPricingConfig = {
+  region: 'Default Region',
   city: '',
   currencyCode: 'TRY',
   currencySymbol: '₺',
-  timezone: 'Europe/Istanbul',
+  timezone: 'UTC',
   serviceFeeRate: 0.05,
   taxRate: 0.08,
   minOrderFloor: 0,
   tiers: [
-    { maxKm: 3, fee: 20, label: 'Same Neighborhood (0–3 km)' },
-    { maxKm: 7, fee: 40, label: 'Nearby District (3–7 km)' },
-    { maxKm: 15, fee: 60, label: 'Across City (7–15 km)' },
+    { maxKm: 3, fee: 20, label: 'Zone 1 (Nearest)' },
+    { maxKm: 7, fee: 40, label: 'Zone 2 (Mid-Range)' },
+    { maxKm: 15, fee: 60, label: 'Zone 3 (Extended)' },
   ],
   maxDistanceKm: 20,
   outOfRangePolicy: 'SURCHARGE',
   overflowFee: 80,
   isActive: true,
+};
+
+/** Backwards-compatible alias for legacy imports/tests. */
+export const DEFAULT_TURKEY_PRICING_CONFIG: DeliveryPricingConfig = {
+  ...DEFAULT_REGIONAL_PRICING_CONFIG,
+  region: 'Turkey',
+  timezone: 'Europe/Istanbul',
 };
 
 /**

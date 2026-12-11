@@ -5,10 +5,11 @@ import { revalidateTag } from 'next/cache';
 import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
-import { computeNextOpeningDate } from '@/lib/search-params';
+import { computeNextOpeningDate, getLocalDateKey } from '@/lib/search-params';
 import { requireScopedOperationalAdminForCity } from '@/lib/admin-auth';
 import { createAuditLog, getClientIP } from '@/lib/auditLog';
 import { buildRichAuditDetails } from '@/lib/audit-log-formatter';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const earlyCloseSchema = z.object({
   restaurantId: z.string().trim().min(1, 'Restaurant ID is required'),
@@ -52,6 +53,8 @@ export async function POST(request: NextRequest) {
         slug: true,
         city: true,
         timezone: true,
+        autoOpenEnabled: true,
+        manualOpenDate: true,
         operatingHours: {
           select: {
             dayOfWeek: true,
@@ -83,12 +86,10 @@ export async function POST(request: NextRequest) {
     }
 
     const now = new Date();
+    const effectiveTz = restaurant.timezone || 'Europe/Istanbul';
+    const todayLocalKey = getLocalDateKey(now, effectiveTz);
     const nextReopenAt = closeEarly
-      ? computeNextOpeningDate(
-          restaurant.operatingHours,
-          now,
-          restaurant.timezone || 'Europe/Istanbul'
-        )
+      ? computeNextOpeningDate(restaurant.operatingHours, now, effectiveTz)
       : null;
 
     // Count active orders so partner UI clearly warns if orders still need fulfillment
@@ -108,6 +109,7 @@ export async function POST(request: NextRequest) {
       data: {
         closedEarlyUntil: nextReopenAt,
         closedEarlyReason: closeEarly ? reason || 'Closed early for today' : null,
+        manualOpenDate: closeEarly ? null : todayLocalKey,
         ...(closeEarly ? { isRescueActive: false } : {}),
       },
       select: {
@@ -116,6 +118,8 @@ export async function POST(request: NextRequest) {
         slug: true,
         closedEarlyUntil: true,
         closedEarlyReason: true,
+        autoOpenEnabled: true,
+        manualOpenDate: true,
       },
     });
 
@@ -155,6 +159,24 @@ export async function POST(request: NextRequest) {
         }),
         ipAddress: getClientIP(request),
       });
+    } else {
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'RESTAURANT_OWNER',
+        action: closeEarly ? 'PARTNER_STORE_CLOSED_EARLY' : 'PARTNER_STORE_OPENED',
+        summary: closeEarly
+          ? `Closed store early (${reason || 'no note provided'})`
+          : `Opened / reopened store manually for ${todayLocalKey}`,
+        restaurantId,
+        city: restaurant.city,
+        metadata: {
+          closeEarly,
+          reason: reason || null,
+          manualOpenDate: updated.manualOpenDate ?? null,
+          autoOpenEnabled: updated.autoOpenEnabled ?? restaurant.autoOpenEnabled ?? true,
+        },
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({
@@ -162,6 +184,8 @@ export async function POST(request: NextRequest) {
       isClosedEarly: closeEarly,
       closedEarlyUntil: updated.closedEarlyUntil ? updated.closedEarlyUntil.toISOString() : null,
       closedEarlyReason: updated.closedEarlyReason ?? null,
+      autoOpenEnabled: updated.autoOpenEnabled ?? restaurant.autoOpenEnabled ?? true,
+      manualOpenDate: updated.manualOpenDate ?? null,
       activeOrderCount,
       hiddenRescueListings,
     });

@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/infrastructure/database/prisma/client';
 import { emitOrderEvent } from '@/lib/services/order-status';
+import { getClientIP } from '@/lib/auditLog';
+import { recordPortalActivity } from '@/lib/portal-activity-log';
 
 const locationSchema = z.object({
   latitude: z.number().min(-90).max(90).optional(),
@@ -112,6 +114,25 @@ export async function POST(request: NextRequest) {
           timestamp: ts,
         });
       }
+    }
+
+    if (
+      session.user.role === 'COURIER' &&
+      (isAvailable !== undefined || cleanCity !== undefined || vehicleType !== undefined)
+    ) {
+      const parts: string[] = [];
+      if (isAvailable !== undefined) parts.push(isAvailable ? 'went Online' : 'went Offline');
+      if (cleanCity !== undefined) parts.push(`set operating city to ${cleanCity}`);
+      if (vehicleType !== undefined) parts.push(`set vehicle to ${vehicleType}`);
+      await recordPortalActivity({
+        actorId: session.user.id,
+        actorRole: 'COURIER',
+        action: 'COURIER_STATUS_UPDATED',
+        summary: `Courier ${parts.join(', ')}`,
+        city: cleanCity ?? profile.city ?? null,
+        metadata: { isAvailable, city: cleanCity ?? profile.city ?? null, vehicleType },
+        ipAddress: getClientIP(request),
+      });
     }
 
     return NextResponse.json({ success: true, profile });

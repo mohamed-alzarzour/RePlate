@@ -31,6 +31,9 @@ interface HomepageRestaurantRecord {
   isRescueActive: boolean;
   closedEarlyUntil?: Date | string | null;
   closedEarlyReason?: string | null;
+  autoOpenEnabled?: boolean | null;
+  manualOpenDate?: string | null;
+  timezone?: string | null;
   operatingHours?: Array<{
     dayOfWeek: string;
     openTime: string;
@@ -75,7 +78,13 @@ export default async function Home() {
       ) || [],
     priceLevel: mapPriceRangeToLevel(r.priceRange),
     distance: undefined,
-    isOpen: isRestaurantOpenNow(r.operatingHours ?? [], now, r.closedEarlyUntil),
+    isOpen: isRestaurantOpenNow(
+      r.operatingHours ?? [],
+      now,
+      r.closedEarlyUntil,
+      r.timezone || 'Europe/Istanbul',
+      { autoOpenEnabled: r.autoOpenEnabled, manualOpenDate: r.manualOpenDate }
+    ),
     hasRescueDeals: r.isRescueActive || Boolean(r.nightlyRescueItems?.length),
     isRescueActive: r.isRescueActive,
   });

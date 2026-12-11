@@ -30,6 +30,10 @@ export async function GET() {
             estimatedPrepTime: true,
             deliveryFee: true,
             isRescueActive: true,
+            closedEarlyUntil: true,
+            autoOpenEnabled: true,
+            manualOpenDate: true,
+            timezone: true,
             operatingHours: {
               select: { dayOfWeek: true, openTime: true, closeTime: true, isClosed: true },
             },
@@ -68,7 +72,13 @@ export async function GET() {
           deliveryTimeMax: prep + 15,
           deliveryFee: r.deliveryFee,
           priceLevel: mapPriceRangeToLevel(r.priceRange),
-          isOpen: isRestaurantOpenNow(r.operatingHours, now),
+          isOpen: isRestaurantOpenNow(
+            r.operatingHours,
+            now,
+            r.closedEarlyUntil,
+            r.timezone || 'Europe/Istanbul',
+            { autoOpenEnabled: r.autoOpenEnabled, manualOpenDate: r.manualOpenDate }
+          ),
           hasRescueDeals,
         };
       }),
