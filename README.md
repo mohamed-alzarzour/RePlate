@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="public/logos/logo_RePlate.png" alt="RePlate Logo" width="110" />
+<img src="public/logos/RePlate_logo.png" alt="RePlate Logo" width="90" />
 
 # RePlate
 
