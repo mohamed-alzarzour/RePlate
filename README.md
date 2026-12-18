@@ -6,6 +6,7 @@
 
 **Food Ordering, Courier Delivery & Nightly Food Rescue Platform**
 
+[![Live Demo](https://img.shields.io/badge/Live_Demo-replate.moha5o.me-16A34A?style=for-the-badge&logo=vercel&logoColor=white)](https://replate.moha5o.me)
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![React](https://img.shields.io/badge/React-19-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -18,7 +19,7 @@
 
 A full-stack multi-region food ordering and surplus food rescue platform inspired by **Yemeksepeti**, **Trendyol Go**, and **Too Good To Go** — built with **four role-based portals**, real-time SSE tracking, Stripe + Cash checkout, and a 3-tier admin governance pyramid.
 
-[Highlights](#highlights) · [Screenshots](#screenshots) · [Portals](#four-role-based-portals) · [Admin Pyramid](#3-tier-admin-pyramid) · [Quick Start](#quick-start) · [Demo Accounts](#seeded-demo-accounts) · [Docs](#documentation)
+[Live Demo](https://replate.moha5o.me) · [Highlights](#highlights) · [Screenshots](#screenshots) · [Portals](#four-role-based-portals) · [Admin Pyramid](#3-tier-admin-pyramid) · [Quick Start](#quick-start) · [Demo Accounts](#seeded-demo-accounts) · [Docs](#documentation)
 
 </div>
 
