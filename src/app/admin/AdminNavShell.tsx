@@ -151,7 +151,7 @@ export function AdminNavShell({
             </div>
 
             {/* Admin Top Bar Unified Scoped Search + 3-Tier Pyramid Scope Badge */}
-            <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[260px]">
+            <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-0 w-full lg:w-auto">
               <form
                 onSubmit={handleQuickSearchSubmit}
                 className="relative flex items-center w-full sm:w-72 md:w-80"
@@ -236,7 +236,7 @@ export function AdminNavShell({
           </div>
 
           <nav
-            className="flex flex-wrap lg:flex-nowrap items-center gap-0.5 -mb-px"
+            className="flex flex-nowrap items-center gap-0.5 -mb-px overflow-x-auto no-scrollbar"
             aria-label="Admin sections"
           >
             {navItems.map((item) => {
@@ -249,7 +249,7 @@ export function AdminNavShell({
                   key={item.href}
                   href={item.href}
                   title={item.label}
-                  className={`flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                  className={`flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                     isActive
                       ? isGlobal
                         ? 'border-purple-600 text-purple-700'

@@ -570,17 +570,17 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
 
       {/* Portal Tabs */}
       <div className="bg-white border-b border-gray-200 sticky top-16 z-30">
-        <div className="container mx-auto px-4 flex gap-2">
+        <div className="container mx-auto px-4 flex gap-1 sm:gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setActiveTab('live')}
-            className={`px-4 py-3.5 text-sm font-semibold border-b-2 inline-flex items-center gap-2 transition-colors ${
+            className={`px-3 sm:px-4 py-3 sm:py-3.5 text-xs sm:text-sm font-semibold border-b-2 inline-flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'live'
                 ? 'border-blue-600 text-blue-600'
                 : 'border-transparent text-gray-500 hover:text-gray-800'
             }`}
           >
-            <Package className="w-4 h-4" />
+            <Package className="w-4 h-4 shrink-0" />
             Live Queue &amp; Active ({activeOrders.length + availableOrders.length})
           </button>
           <button
@@ -589,25 +589,25 @@ export function CourierPortalClient({ courierName }: CourierPortalClientProps) {
               setActiveTab('history');
               void fetchHistory(historyFilter);
             }}
-            className={`px-4 py-3.5 text-sm font-semibold border-b-2 inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+            className={`px-3 sm:px-4 py-3 sm:py-3.5 text-xs sm:text-sm font-semibold border-b-2 inline-flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'history'
                 ? 'border-blue-600 text-blue-600'
                 : 'border-transparent text-gray-500 hover:text-gray-800'
             }`}
           >
-            <History className="w-4 h-4" />
+            <History className="w-4 h-4 shrink-0" />
             Delivery History ({historySummary.totalHistory})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('settings')}
-            className={`px-4 py-3.5 text-sm font-semibold border-b-2 inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+            className={`px-3 sm:px-4 py-3 sm:py-3.5 text-xs sm:text-sm font-semibold border-b-2 inline-flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'settings'
                 ? 'border-blue-600 text-blue-600'
                 : 'border-transparent text-gray-500 hover:text-gray-800'
             }`}
           >
-            <Settings className="w-4 h-4" />
+            <Settings className="w-4 h-4 shrink-0" />
             Settings &amp; Requests
             {pendingRequestCount > 0 && (
               <span className="px-1.5 py-0.5 bg-amber-400 text-gray-900 rounded-full text-[10px] font-extrabold">
