@@ -1,11 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
+  "buildCommand": "npx prisma generate && npm run build",
   "regions": ["fra1"],
   "crons": [
     {
       "path": "/api/cron/rescue-lifecycle",
-      "schedule": "*/15 * * * *"
+      "schedule": "0 21 * * *"
     }
   ]
 }
