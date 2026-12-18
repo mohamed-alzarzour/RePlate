@@ -21,6 +21,24 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
+// Hosted food & restaurant photography (UploadThing CDN — stored in DB, not repo files)
+const SEED_MEDIA = {
+  restaurants: {
+    TURKISH: 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4mq3NRGROAxpO4JBilPg8bZS5hm1WeTtI0djNq',
+    MEDITERRANEAN: 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4mP6VrP2H83NiphoKXsgCzyOlJ1Lvc0BHYaTWS',
+    BBQ: 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4mP6VrP2H83NiphoKXsgCzyOlJ1Lvc0BHYaTWS',
+    BAKERY: 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4mLjOL7whRQ0oOL1DmUK5xiy7G8tf269HJYhZu',
+    SEAFOOD: 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4mcWuh8q2gExBHw7RiQqJ503WMzet2pG9DKubf',
+  } as Partial<Record<CuisineType, string>>,
+  meals: {
+    'Signature Main Course': 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4mRhbeeyC4kmsuv7VD4Z2GXfeATnaBjicCE38h',
+    'House Mezze Platter': 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4mWplQ6FDUqtuwQd1x3DMhsYObzApkC0Z9NFSG',
+    'Fresh Garden Salad': 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4m9FSO6hI25zTnKU9vmbquWrRo7X0GdZpt1eBx',
+    'Traditional Ayran': 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4mlz77JFA8Pn3JAK7kbcz09dUW1p26vaTr4NGt',
+    'Pistachio Baklava (3 pcs)': 'https://qm903f81dj.ufs.sh/f/SYh2kPbeID4max3upFq9ehvHEdlK2OUZ4pW6VqLNbsnPim98',
+  } as Record<string, string>,
+};
+
 interface SeedRestaurantDef {
   name: string;
   slug: string;
@@ -1013,12 +1031,17 @@ async function main() {
       const is247 = rData.scheduleMode === '24_7';
       const isManual = rData.scheduleMode === 'MANUAL';
 
+      const restaurantImage =
+        SEED_MEDIA.restaurants[rData.cuisine] ?? SEED_MEDIA.restaurants.TURKISH!;
+
       const restaurant = await prisma.restaurant.create({
         data: {
           ownerId: partner.id,
           name: rData.name,
           slug: rData.slug,
           description: rData.desc,
+          imageUrl: restaurantImage,
+          coverImage: restaurantImage,
           cuisineTypes: [rData.cuisine],
           enabledCategories: ['Main Course', 'Starters', 'Salads', 'Drinks', 'Desserts'],
           priceRange: rData.priceRange,
@@ -1070,6 +1093,7 @@ async function main() {
             restaurantId: restaurant.id,
             name: item.name,
             description: item.desc,
+            imageUrl: SEED_MEDIA.meals[item.name] ?? null,
             price: scaledPrice,
             category: item.category,
             calories: item.calories,
