@@ -9,6 +9,8 @@ import { getSiteUrl } from '@/lib/seo';
 import { NextSSRPlugin } from '@uploadthing/react/next-ssr-plugin';
 import { extractRouterConfig } from 'uploadthing/server';
 import { ourFileRouter } from '@/app/api/uploadthing/core';
+import { Analytics } from '@vercel/analytics/next';
+import { SpeedInsights } from '@vercel/speed-insights/next';
 
 const inter = Inter({
   subsets: ['latin'],
@@ -92,6 +94,8 @@ export default async function RootLayout({
           <div id="main-content">{children}</div>
           <SupportButtonWrapper />
         </Providers>
+        <Analytics />
+        <SpeedInsights />
       </body>
     </html>
   );
