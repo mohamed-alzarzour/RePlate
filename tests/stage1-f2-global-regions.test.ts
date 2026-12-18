@@ -339,6 +339,11 @@ describe('Phase F2 — Task 5: Regional Tax/Service Fees, Currency Checkout, Sco
 
   it('POST /api/checkout applies regional currency, serviceFeeRate, and taxRate for PICKUP, rejects mixed currencies, and rejects unsupported Stripe currency (TND)', async () => {
     mockAuth.mockResolvedValue({ user: { id: 'cust_1', email: 'c@test.com', name: 'Ali', role: 'CUSTOMER' } });
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
     const { POST } = await import('@/app/api/checkout/route');
 
     // Active regional pricing rules: Germany (EUR, 3% service, 19% tax) & Tunisia (TND, 4% service, 7% tax)

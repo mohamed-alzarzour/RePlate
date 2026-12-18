@@ -27,6 +27,7 @@ import { SavedAddresses } from '@/presentation/components/features/profile/Saved
 import { OrderHistory } from '@/presentation/components/features/profile/OrderHistory';
 import { Favorites } from '@/presentation/components/features/profile/Favorites';
 import { SustainabilityImpactBanner } from '@/presentation/components/features/rescue/SustainabilityImpactBanner';
+import { PhoneVerificationCard } from '@/presentation/components/features/auth/PhoneVerificationCard';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 
@@ -47,6 +48,7 @@ interface UserProfile {
   pendingEmail?: string | null;
   emailVerified?: boolean;
   phone: string | null;
+  phoneVerified?: boolean;
   image: string | null;
   age: number | null;
   stats: {
@@ -176,6 +178,7 @@ function ProfilePageContent() {
             pendingEmail: data.user.pendingEmail ?? null,
             emailVerified: Boolean(data.user.emailVerified),
             phone: data.user.phone,
+            phoneVerified: Boolean(data.user.phoneVerified),
             image: data.user.image,
             age: data.user.age,
             stats: {
@@ -389,6 +392,20 @@ function ProfilePageContent() {
               {resendingVerification && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Resend Verification Email
             </button>
+          </div>
+        )}
+
+        {user && !user.phoneVerified && (
+          <div className="mb-6">
+            <PhoneVerificationCard
+              phone={user.phone}
+              phoneVerified={Boolean(user.phoneVerified)}
+              onVerified={(verifiedPhone) =>
+                setUser((prev) =>
+                  prev ? { ...prev, phone: verifiedPhone, phoneVerified: true } : prev
+                )
+              }
+            />
           </div>
         )}
 

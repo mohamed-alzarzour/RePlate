@@ -646,6 +646,11 @@ describe('5. Restaurant Portal Close Early & Checkout Enforcement', () => {
 
     // Now customer attempts checkout while restaurant is closed early -> 400
     mockAuth.mockResolvedValue({ user: { id: 'cust_1', role: 'CUSTOMER', email: 'c@test.com' } });
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
     mockTx.restaurant.findUnique.mockResolvedValueOnce({
       id: 'rest_1',
       name: 'Safranbolu Sofrası',
@@ -792,6 +797,11 @@ describe('6. Regional Delivery Pricing RBAC, Quote API & Checkout Distance Fee',
 
     // Checkout applies exact ₺60 server-side distance fee (ignoring flat ₺15)
     mockAuth.mockResolvedValue({ user: { id: 'cust_1', role: 'CUSTOMER', name: 'Ali', email: 'a@t.com' } });
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
     mockTx.restaurant.findUnique.mockResolvedValueOnce({
       id: 'rest_1',
       name: 'Safranbolu Sofrası',

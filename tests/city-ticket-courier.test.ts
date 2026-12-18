@@ -76,6 +76,11 @@ describe('Same-City Restaurant Ordering Enforcement', () => {
 
   it('rejects delivery checkout when delivery city differs from restaurant city (400)', async () => {
     mockAuth.mockResolvedValue({ user: { id: 'cust_1', email: 'c@test.com', name: 'Ali', role: 'CUSTOMER' } });
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
     mockTx.restaurant.findUnique.mockResolvedValue({
       id: 'rest_kbk',
       name: 'Safranbolu Sofrası',

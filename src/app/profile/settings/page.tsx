@@ -28,6 +28,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { useSession, signOut } from 'next-auth/react';
 import { useNotificationPermission } from '@/presentation/hooks/useNotificationPermission';
+import { PhoneVerificationCard } from '@/presentation/components/features/auth/PhoneVerificationCard';
 import { DualImageInput } from '@/presentation/components/common/DualImageInput';
 import { ThemeSelectorCards } from '@/presentation/components/common/ThemeProvider';
 import { useAddressStore } from '@/presentation/stores/addressStore';
@@ -55,6 +56,7 @@ export default function ProfileSettingsPage() {
   const [successMessage, setSuccessMessage] = useState('Profile updated successfully!');
   const [errorMessage, setErrorMessage] = useState('');
   const [emailVerified, setEmailVerified] = useState<boolean>(true);
+  const [phoneVerified, setPhoneVerified] = useState<boolean>(true);
   const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const [resendingVerification, setResendingVerification] = useState(false);
   const [resendNotice, setResendNotice] = useState<string | null>(null);
@@ -99,6 +101,7 @@ export default function ProfileSettingsPage() {
                 : '',
             });
             setEmailVerified(Boolean(data.user.emailVerified));
+            setPhoneVerified(Boolean(data.user.phoneVerified));
             setPendingEmail(data.user.pendingEmail ?? null);
             if (data.user.notificationPreferences) {
               setNotifications((prev) => ({
@@ -145,6 +148,10 @@ export default function ProfileSettingsPage() {
 
       if (!response.ok) {
         throw new Error(data.error || 'Failed to update profile');
+      }
+
+      if (data.user && typeof data.user.phoneVerified === 'boolean') {
+        setPhoneVerified(data.user.phoneVerified);
       }
 
       if (data.pendingEmailChange) {
@@ -374,9 +381,22 @@ export default function ProfileSettingsPage() {
 
               {/* Phone */}
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Phone Number
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-sm font-medium text-gray-700">
+                    Phone Number
+                  </label>
+                  {phoneVerified ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-green-700 bg-green-50 border border-green-200 px-2 py-0.5 rounded-full">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Verified
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Unverified
+                    </span>
+                  )}
+                </div>
                 <div className="relative">
                   <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
                   <input
@@ -387,6 +407,19 @@ export default function ProfileSettingsPage() {
                     className="w-full pl-10 pr-4 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-transparent"
                   />
                 </div>
+                {!phoneVerified && (
+                  <div className="mt-2">
+                    <PhoneVerificationCard
+                      compact
+                      phone={formData.phone}
+                      phoneVerified={phoneVerified}
+                      onVerified={(verifiedPhone) => {
+                        setFormData((prev) => ({ ...prev, phone: verifiedPhone }));
+                        setPhoneVerified(true);
+                      }}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Birth Date */}

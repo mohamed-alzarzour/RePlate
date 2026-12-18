@@ -31,6 +31,7 @@ import { useCartStore, getCartItemUnitPrice } from '@/presentation/stores/cartSt
 import { useAddressStore } from '@/presentation/stores/addressStore';
 import { AddressSelectionModal } from '@/presentation/components/features/address/AddressSelectionModal';
 import { StripePaymentModal } from '@/presentation/components/features/checkout/StripePaymentModal';
+import { PhoneVerificationCard } from '@/presentation/components/features/auth/PhoneVerificationCard';
 import {
   allocateCouponDiscountAcrossOrders,
   calculateRestaurantOrderTotals,
@@ -114,6 +115,11 @@ function CartPageContent() {
   const [pickupCodes, setPickupCodes] = useState<string[]>([]);
   const [showAddressModal, setShowAddressModal] = useState(false);
   const [deliveryQuotes, setDeliveryQuotes] = useState<Record<string, DeliveryFeeQuote>>({});
+  const [phoneVerification, setPhoneVerification] = useState<{
+    checked: boolean;
+    phone: string | null;
+    verified: boolean;
+  }>({ checked: false, phone: null, verified: true });
   const checkoutIdempotencyRef = useRef<{ signature: string; key: string } | null>(null);
 
   useEffect(() => {
@@ -135,6 +141,23 @@ function CartPageContent() {
       })
       .catch(() => {
         // Cash fallback remains active
+      });
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/user/profile', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.user) {
+          setPhoneVerification({
+            checked: true,
+            phone: data.user.phone || null,
+            verified: Boolean(data.user.phoneVerified),
+          });
+        }
+      })
+      .catch(() => {
+        // Guest or offline; checkout API will still enforce verification
       });
   }, []);
 
@@ -461,6 +484,9 @@ function CartPageContent() {
       if (!response.ok) {
         // Allow retry with a fresh key if the previous attempt failed with validation/business error
         checkoutIdempotencyRef.current = null;
+        if (data.code === 'PHONE_VERIFICATION_REQUIRED') {
+          setPhoneVerification((prev) => ({ ...prev, checked: true, verified: false }));
+        }
         throw new Error(data.error || 'Checkout failed');
       }
 
@@ -1283,6 +1309,24 @@ function CartPageContent() {
                 </span>
               </div>
 
+              {phoneVerification.checked && !phoneVerification.verified && (
+                <PhoneVerificationCard
+                  compact
+                  phone={phoneVerification.phone}
+                  phoneVerified={phoneVerification.verified}
+                  title="Verify your phone to place this order"
+                  description="Confirm your phone number once via SMS OTP (Demo SMS Mode works without a real SMS gateway)."
+                  onVerified={(verifiedPhone) => {
+                    setPhoneVerification({
+                      checked: true,
+                      phone: verifiedPhone,
+                      verified: true,
+                    });
+                    setCheckoutError(null);
+                  }}
+                />
+              )}
+
               {checkoutError && (
                 <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium">
                   {checkoutError}
@@ -1296,6 +1340,7 @@ function CartPageContent() {
                 onClick={handleCheckout}
                 disabled={
                   isCheckingOut ||
+                  (phoneVerification.checked && !phoneVerification.verified) ||
                   pricingSummary.hasMinOrderFailure ||
                   pricingSummary.hasCityMismatch ||
                   pricingSummary.hasOutOfRange ||

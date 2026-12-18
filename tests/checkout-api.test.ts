@@ -20,6 +20,7 @@ const mockTx = {
 
 const mockPrisma = {
   $transaction: vi.fn(async (cb: (tx: typeof mockTx) => unknown) => cb(mockTx)),
+  user: { findUnique: vi.fn() },
   order: { findUnique: vi.fn() },
   menuItem: { findMany: vi.fn() },
 };
@@ -31,6 +32,37 @@ vi.mock('@/infrastructure/database/prisma/client', () => ({ prisma: mockPrisma, 
 describe('Phase 2 Checkout & Order Cancel APIs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
+  });
+
+  it('rejects checkout with 403 PHONE_VERIFICATION_REQUIRED when customer phone is not verified', async () => {
+    mockAuth.mockResolvedValue({ user: { id: 'cust_unverified', email: 'new@test.com', name: 'New User', role: 'CUSTOMER' } });
+    mockPrisma.user.findUnique.mockResolvedValueOnce({
+      phone: '+905551112233',
+      phoneVerified: false,
+      isActive: true,
+    });
+
+    const { POST } = await import('@/app/api/checkout/route');
+    const req = new NextRequest('http://localhost:3000/api/checkout', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: [{ menuItemId: 'item_1', restaurantId: 'rest_1', quantity: 1, price: 100 }],
+        deliveryAddress: 'Cumhuriyet Cad. No:12, Karabük',
+        deliveryType: 'DELIVERY',
+        paymentMethod: 'CASH',
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(403);
+    const json = await res.json();
+    expect(json.code).toBe('PHONE_VERIFICATION_REQUIRED');
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('rejects negative quantity or tampered zero-quantity payload with 400', async () => {

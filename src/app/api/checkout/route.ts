@@ -196,6 +196,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Require a verified phone number before allowing order placement
+    const customerRecord = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: { phone: true, phoneVerified: true, isActive: true },
+    });
+    if (!customerRecord || !customerRecord.isActive) {
+      return NextResponse.json({ error: 'Account not found or inactive.' }, { status: 403 });
+    }
+    if (!customerRecord.phone || !customerRecord.phoneVerified) {
+      return NextResponse.json(
+        {
+          error: 'Please verify your phone number before placing an order.',
+          code: 'PHONE_VERIFICATION_REQUIRED',
+        },
+        { status: 403 }
+      );
+    }
+
     // Group requested cart items by restaurant
     const groupedByRestaurant = new Map<string, typeof payload.items>();
     for (const item of payload.items) {

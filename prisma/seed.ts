@@ -328,6 +328,7 @@ async function main() {
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
+      phoneVerified: true,
       adminJurisdiction: [],
     },
   });
@@ -348,6 +349,7 @@ async function main() {
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
+      phoneVerified: true,
       adminJurisdiction: [],
     },
   });
@@ -368,6 +370,7 @@ async function main() {
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
+      phoneVerified: true,
       adminJurisdiction: ['Karabük', 'Bolu', 'Kastamonu'],
     },
   });
@@ -388,6 +391,7 @@ async function main() {
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
+      phoneVerified: true,
       adminJurisdiction: ['Tunis'],
     },
   });
@@ -408,6 +412,7 @@ async function main() {
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
+      phoneVerified: true,
       adminJurisdiction: ['Karabük'],
     },
   });
@@ -428,6 +433,7 @@ async function main() {
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
+      phoneVerified: true,
       adminJurisdiction: ['Kastamonu'],
     },
   });
@@ -448,6 +454,7 @@ async function main() {
       passwordHash,
       role: 'ADMIN',
       emailVerified: true,
+      phoneVerified: true,
       adminJurisdiction: ['Bolu'],
     },
   });
@@ -548,6 +555,7 @@ async function main() {
       passwordHash,
       role: 'COURIER',
       emailVerified: true,
+      phoneVerified: true,
       courierProfile: {
         create: {
           city: 'Karabük',
@@ -585,6 +593,7 @@ async function main() {
       passwordHash,
       role: 'COURIER',
       emailVerified: true,
+      phoneVerified: true,
       courierProfile: {
         create: {
           city: 'Kastamonu',
@@ -619,6 +628,7 @@ async function main() {
       passwordHash,
       role: 'COURIER',
       emailVerified: true,
+      phoneVerified: true,
       courierProfile: {
         create: {
           city: 'Bolu',
@@ -644,6 +654,7 @@ async function main() {
       passwordHash,
       role: 'CUSTOMER',
       emailVerified: true,
+      phoneVerified: true,
       courierProfile: {
         create: {
           city: 'Karabük',
@@ -697,6 +708,7 @@ async function main() {
       passwordHash,
       role: 'CUSTOMER',
       emailVerified: true,
+      phoneVerified: true,
       courierApplications: {
         create: {
           city: 'Karabük',
@@ -720,6 +732,7 @@ async function main() {
       passwordHash,
       role: 'CUSTOMER',
       emailVerified: true,
+      phoneVerified: true,
     },
   });
 
@@ -794,6 +807,7 @@ async function main() {
         passwordHash,
         role: 'CUSTOMER',
         emailVerified: true,
+      phoneVerified: true,
       },
     });
     await prisma.address.create({
@@ -827,6 +841,7 @@ async function main() {
         passwordHash,
         role: 'CUSTOMER',
         emailVerified: true,
+      phoneVerified: true,
       },
     });
     await prisma.address.create({
@@ -855,6 +870,7 @@ async function main() {
       passwordHash,
       role: 'CUSTOMER',
       emailVerified: true,
+      phoneVerified: true,
     },
   });
   await prisma.address.create({
@@ -881,6 +897,7 @@ async function main() {
       passwordHash,
       role: 'CUSTOMER',
       emailVerified: true,
+      phoneVerified: true,
     },
   });
   await prisma.address.create({
@@ -908,6 +925,7 @@ async function main() {
       passwordHash,
       role: 'CUSTOMER',
       emailVerified: true,
+      phoneVerified: true,
       isActive: false,
       bannedAt: new Date(now.getTime() - 12 * 3600000),
       banExpiresAt: new Date(now.getTime() + 7 * 86400000),
@@ -987,6 +1005,7 @@ async function main() {
           passwordHash,
           role: 'RESTAURANT_OWNER',
           emailVerified: true,
+      phoneVerified: true,
         },
       });
       partnerUsers.push(partner);
@@ -1142,6 +1161,7 @@ async function main() {
       passwordHash,
       role: 'RESTAURANT_OWNER',
       emailVerified: true,
+      phoneVerified: true,
     },
   });
   await prisma.restaurant.create({

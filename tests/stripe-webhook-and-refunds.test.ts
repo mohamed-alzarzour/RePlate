@@ -24,6 +24,7 @@ const mockTx = {
 
 const mockPrisma = {
   $transaction: vi.fn(async (cb: (tx: typeof mockTx) => unknown) => cb(mockTx)),
+  user: { findUnique: vi.fn() },
   order: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
   webhookEvent: { findUnique: vi.fn() },
 };
@@ -340,6 +341,11 @@ describe('Phase 3 Stripe Webhooks, Idempotency & Real Refunds', () => {
   });
 
   it('creates a Stripe PaymentIntent for CREDIT_CARD checkout and returns clientSecret', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
     mockIsConfigured.mockReturnValue(true);
     mockAuth.mockResolvedValue({ user: { id: 'cust_1', email: 'ali@customer.com', name: 'Ali', role: 'CUSTOMER' } });
     mockTx.restaurant.findUnique.mockResolvedValue({

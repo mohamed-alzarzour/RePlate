@@ -32,6 +32,7 @@ const mockTx = {
 
 const mockPrisma = {
   $transaction: vi.fn(async (cb: (tx: typeof mockTx) => unknown) => cb(mockTx)),
+  user: { findUnique: vi.fn() },
   coupon: { findUnique: vi.fn() },
   couponUsage: { count: vi.fn() },
   orderGroup: { findFirst: vi.fn(), update: vi.fn() },
@@ -212,6 +213,11 @@ describe('Phase F1 — Task 2: Cart Coupon Contract & Atomic Coupon Release', ()
   });
 
   it('POST /api/checkout Stripe init-failure rollback releases coupon usage and sets OrderGroup.status = CANCELLED', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
     mockAuth.mockResolvedValue({ user: { id: 'cust_1', email: 'c@test.com', name: 'Ali', role: 'CUSTOMER' } });
     mockTx.restaurant.findUnique.mockResolvedValue({
       id: 'rest_1',
@@ -448,6 +454,11 @@ describe('Phase F1 — Task 3: Unified Cancel-with-Refund, Sibling Refund Isolat
   });
 
   it('POST /api/checkout rejects APPLE_PAY, closed operatingHours, disallowed paymentMethods, missing required options, and deduplicates Idempotency-Key', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
     mockAuth.mockResolvedValue({ user: { id: 'cust_1', email: 'c@test.com', name: 'Ali', role: 'CUSTOMER' } });
     const { POST } = await import('@/app/api/checkout/route');
 

@@ -103,6 +103,11 @@ describe('Phase F3 — Task 6: PIN-Verified Nightly Rescue (Delivery + Pickup) &
 
   it('hides handoffPin/pickupCodes on unpaid CREDIT_CARD rescue checkout (PROCESSING) and rejects PENDING unpaid claim in verify-pickup', async () => {
     mockAuth.mockResolvedValue({ user: { id: 'cust_1', email: 'c@test.com', name: 'Ali', role: 'CUSTOMER' } });
+    mockPrisma.user.findUnique.mockResolvedValue({
+      phone: '+905551112233',
+      phoneVerified: true,
+      isActive: true,
+    });
     mockTx.restaurant.findUnique.mockResolvedValue({
       id: 'rest_1',
       name: 'Safranbolu Sofrası',

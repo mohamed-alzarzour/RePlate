@@ -42,6 +42,7 @@ export async function GET() {
         birthDate: true,
         role: true,
         emailVerified: true,
+        phoneVerified: true,
         notificationPreferences: true,
         createdAt: true,
       },
@@ -218,11 +219,18 @@ export async function PATCH(req: NextRequest) {
     const avatarUrl =
       avatar !== undefined ? avatar || null : image !== undefined ? image || null : undefined;
 
+    const normalizedIncomingPhone = phone ? phone.trim().replace(/[\s\-()]/g, '') : null;
+    const normalizedCurrentPhone = currentUser.phone
+      ? currentUser.phone.trim().replace(/[\s\-()]/g, '')
+      : null;
+    const phoneChanged = normalizedIncomingPhone !== normalizedCurrentPhone;
+
     const updatedUser = await prisma.user.update({
       where: { id: session.user.id },
       data: {
         name,
         phone: phone ? phone : null,
+        ...(phoneChanged && { phoneVerified: false }),
         ...(parsedBirthDate !== undefined && { birthDate: parsedBirthDate }),
         ...(avatarUrl !== undefined && { avatar: avatarUrl }),
         ...(pendingEmailData ? pendingEmailData : {}),
@@ -240,6 +248,7 @@ export async function PATCH(req: NextRequest) {
         birthDate: true,
         role: true,
         emailVerified: true,
+        phoneVerified: true,
         notificationPreferences: true,
       },
     });
