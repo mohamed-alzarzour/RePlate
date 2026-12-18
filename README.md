@@ -15,7 +15,7 @@ RePlate is built around **four role-based portals**, each isolated by server-enf
 - **City-Matched Ordering:** Customers browse and order from restaurants serving their selected city, with search, cuisine/rating/price filters, and distance-aware sorting.
 - **Customizable Menus & Cart:** Items support required/optional modifier groups (sauces, sides, portion sizes) and special notes. Delivery fees are calculated automatically from the distance between the restaurant and the customer's delivery address based on regional distance zones.
 - **Nightly Food Rescue (`/rescue`):** Restaurants list surplus meals at steep discounts during evening rescue hours. Both **Courier Delivery** and **Self-Pickup** rescue orders generate a 6-digit handoff PIN (`RP-XXXXXX`) that must be verified before completion—no accidental or unverified handoffs.
-- **Checkout & Live Tracking:** Supports Stripe card payments (with webhook reconciliation & automatic refunds) and Cash on Delivery/Pickup, promo coupons, and courier tips. Once placed, `/tracking/[orderId]` streams real-time order status and live courier GPS location via SSE.
+- **Checkout, Phone OTP & Live Tracking:** Newly registered customers verify their phone number via 6-digit SMS OTP before placing an order (uses Twilio in production, or **Demo SMS Mode** displaying the code on-screen when Twilio keys are unset). Supports Stripe card payments (with webhook reconciliation & automatic refunds) and Cash on Delivery/Pickup, promo coupons, and courier tips. Once placed, `/tracking/[orderId]` streams real-time order status and live courier GPS location via SSE.
 - **Profile & Support (`/profile`):** Manage saved addresses, favorites, order history (including self-cancellation before prep and 1-click reorder), food-waste/CO₂ savings impact, support tickets (routed directly to local area admins), and the **Become a Courier** application portal.
 
 ### 2. Restaurant Partner Portal (`/restaurant/dashboard`)
@@ -87,8 +87,8 @@ Instead of giving every administrator unrestricted access to the entire platform
 | Authentication       | Auth.js v5 (`next-auth`), JWT sessions with `tokenVersion` revocation, `bcryptjs`                  |
 | Payments             | Stripe SDK + Stripe Elements + verified webhook handling                                           |
 | Real-Time & Maps     | Server-Sent Events (SSE), Mapbox GL (with built-in fallback map)                                   |
-| Media, Email & Cache | UploadThing v7, Resend + React Email, Redis 7 / Upstash Redis                                      |
-| Testing & CI         | Vitest 3 (38 test files, 218 tests), Playwright E2E, ESLint 9 (`--max-warnings=0`), GitHub Actions |
+| Media, Email, SMS & Cache | UploadThing v7, Resend + React Email, Twilio SMS OTP (with Demo Mode), Redis 7 / Upstash Redis     |
+| Testing & CI         | Vitest 3 (39 test files, 223 tests), Playwright E2E, ESLint 9 (`--max-warnings=0`), GitHub Actions |
 
 ---
 
