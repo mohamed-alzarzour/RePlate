@@ -28,6 +28,8 @@ jobs:
         run: npm ci
 
       - name: Generate Prisma Client
+        env:
+          DATABASE_URL: postgresql://replate:replate@localhost:5432/replate?schema=public
         run: npx prisma generate
 
       - name: TypeScript type check
