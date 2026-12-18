@@ -1,7 +1,7 @@
 // Login Page with callbackUrl preservation
 'use client';
 
-import { Suspense, useActionState, useState } from 'react';
+import { Suspense, useActionState, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { motion } from 'framer-motion';
 import Link from 'next/link';
@@ -11,6 +11,7 @@ import { loginAction, type LoginFormState } from '@/lib/actions/auth';
 import { Button } from '@/presentation/components/ui/button';
 import { Input } from '@/presentation/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/presentation/components/ui/card';
+import { FloatingDemoAccounts } from '@/presentation/components/features/auth/FloatingDemoAccounts';
 
 const initialState: LoginFormState = {
   success: false,
@@ -32,8 +33,24 @@ function LoginFormContent() {
 
   const [state, formAction, isPending] = useActionState(loginAction, initialState);
   const [showPassword, setShowPassword] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const formRef = useRef<HTMLFormElement>(null);
+
+  /**
+   * Handles 1-click demo login triggered by the FloatingDemoAccounts corner widget.
+   * See: src/presentation/components/features/auth/FloatingDemoAccounts.tsx -> FloatingDemoAccounts()
+   */
+  const handleDemoQuickLogin = (demoEmail: string, demoPassword: string) => {
+    setEmail(demoEmail);
+    setPassword(demoPassword);
+    requestAnimationFrame(() => {
+      formRef.current?.requestSubmit();
+    });
+  };
 
   return (
+    <>
     <Card className="border-border/50">
       <CardHeader>
         <CardTitle>Sign In</CardTitle>
@@ -94,7 +111,7 @@ function LoginFormContent() {
           </motion.div>
         )}
 
-        <form action={formAction} className="space-y-5">
+        <form ref={formRef} action={formAction} className="space-y-5">
           {callbackUrl && <input type="hidden" name="callbackUrl" value={callbackUrl} />}
 
           {/* Email */}
@@ -111,6 +128,8 @@ function LoginFormContent() {
               name="email"
               required
               autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
               icon={<Mail className="w-5 h-5 text-muted-foreground" />}
             />
@@ -131,6 +150,8 @@ function LoginFormContent() {
                 name="password"
                 required
                 autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
                 icon={<Lock className="w-5 h-5 text-muted-foreground" />}
                 className="pr-12"
@@ -178,40 +199,6 @@ function LoginFormContent() {
           </Button>
         </form>
 
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <span className="w-full border-t border-border" />
-          </div>
-          <div className="relative flex justify-center text-xs uppercase">
-            <span className="bg-background px-2 text-muted-foreground">or</span>
-          </div>
-        </div>
-
-        {/* Seeded Demo Accounts Hint */}
-        <div className="bg-muted/50 rounded-xl p-4 space-y-2">
-          <p className="text-xs text-muted-foreground font-medium mb-2">
-            Demo Accounts (seed password: <code className="font-mono">password123</code>)
-          </p>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="bg-background border border-border rounded-lg p-2">
-              <p className="font-medium text-foreground">Customer</p>
-              <p className="text-muted-foreground truncate">ali@customer.com</p>
-            </div>
-            <div className="bg-background border border-border rounded-lg p-2">
-              <p className="font-medium text-foreground">Partner</p>
-              <p className="text-muted-foreground truncate">partner1@replate.com</p>
-            </div>
-            <div className="bg-background border border-border rounded-lg p-2">
-              <p className="font-medium text-foreground">Courier</p>
-              <p className="text-muted-foreground truncate">courier1@replate.com</p>
-            </div>
-            <div className="bg-background border border-border rounded-lg p-2">
-              <p className="font-medium text-foreground">Admin</p>
-              <p className="text-muted-foreground truncate">admin@replate.com</p>
-            </div>
-          </div>
-        </div>
-
         {/* Register Link */}
         <p className="text-center text-muted-foreground text-sm">
           Don&apos;t have an account?{' '}
@@ -221,6 +208,15 @@ function LoginFormContent() {
         </p>
       </CardContent>
     </Card>
+
+    {/*
+      Floating Demo Accounts Corner Widget
+      Responsible component: FloatingDemoAccounts()
+      File: src/presentation/components/features/auth/FloatingDemoAccounts.tsx
+      Remove this line (or set NEXT_PUBLIC_SHOW_DEMO_ACCOUNTS="false") to disable in production.
+    */}
+    <FloatingDemoAccounts onQuickLogin={handleDemoQuickLogin} isSigningIn={isPending} />
+    </>
   );
 }
 

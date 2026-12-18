@@ -2,7 +2,7 @@
 
 <img src="public/logos/logo_RePlate.png" alt="RePlate Logo" width="110" />
 
-# 🍽️ RePlate
+# RePlate
 
 **Food Ordering, Courier Delivery & Nightly Food Rescue Platform**
 
@@ -18,25 +18,25 @@
 
 A full-stack multi-region food ordering and surplus food rescue platform inspired by **Yemeksepeti**, **Trendyol Go**, and **Too Good To Go** — built with **four role-based portals**, real-time SSE tracking, Stripe + Cash checkout, and a 3-tier admin governance pyramid.
 
-[Highlights](#-highlights) · [Screenshots](#-screenshots) · [Portals](#-four-role-based-portals) · [Admin Pyramid](#-3-tier-admin-pyramid) · [Quick Start](#-quick-start) · [Demo Accounts](#-seeded-demo-accounts) · [Docs](#-documentation)
+[Highlights](#highlights) · [Screenshots](#screenshots) · [Portals](#four-role-based-portals) · [Admin Pyramid](#3-tier-admin-pyramid) · [Quick Start](#quick-start) · [Demo Accounts](#seeded-demo-accounts) · [Docs](#documentation)
 
 </div>
 
 ---
 
-## ✨ Highlights
+## Highlights
 
-- 🌍 **Global & Multi-Currency** — Works in any city or country (`TRY`, `TND`, `EUR`, `USD`, etc.) with customizable distance-based delivery zones
-- 🌙 **Nightly Food Rescue** — Discounted surplus meals with mandatory 6-digit `RP-XXXXXX` PIN verification for both delivery and self-pickup
-- 💳 **Stripe + Cash Checkout** — Server-verified pricing, promo coupons, automatic refunds, and **Phone OTP verification** (Twilio SMS + built-in Demo SMS Mode)
-- 📡 **Real-Time Everything** — Live order tracking, courier GPS updates, and kitchen order alerts powered by Server-Sent Events (SSE)
-- 🏛️ **3-Tier Admin Governance** — Global Super Admin → Regional Admin → City Admin with strict area isolation, bidirectional support tickets, and `Ctrl+K` scoped search
-- 🌗 **Full Light & Dark Mode** — Flash-free theme switcher across every customer, partner, courier, and admin page
-- 🛡️ **Production-Hardened** — Auth.js v5 JWT `tokenVersion` revocation, distributed rate limiting, forensic audit logs, and **223 passing automated tests**
+- **Global & Multi-Currency** — Works in any city or country (`TRY`, `TND`, `EUR`, `USD`, etc.) with customizable distance-based delivery zones.
+- **Nightly Food Rescue** — Discounted surplus meals with mandatory 6-digit `RP-XXXXXX` PIN verification for both delivery and self-pickup.
+- **Stripe + Cash Checkout** — Server-verified pricing, promo coupons, automatic refunds, and **Phone OTP verification** (Twilio SMS + built-in Demo SMS Mode).
+- **Real-Time Updates** — Live order tracking, courier GPS updates, and kitchen order alerts powered by Server-Sent Events (SSE).
+- **3-Tier Admin Governance** — Global Super Admin → Regional Admin → City Admin with strict area isolation, bidirectional support tickets, and `Ctrl+K` scoped search.
+- **Full Light & Dark Mode** — Flash-free theme switcher across every customer, partner, courier, and admin page.
+- **Production-Hardened** — Auth.js v5 JWT `tokenVersion` revocation, distributed rate limiting, forensic audit logs, and **223 passing automated tests**.
 
 ---
 
-## 📸 Screenshots
+## Screenshots
 
 <table>
   <tr>
@@ -73,18 +73,18 @@ A full-stack multi-region food ordering and surplus food rescue platform inspire
 
 ---
 
-## 🧩 Four Role-Based Portals
+## Four Role-Based Portals
 
 | Portal | Routes | Key Capabilities |
 | :--- | :--- | :--- |
-| **🛒 Customer** | `/`, `/search`, `/rescue`, `/cart`, `/tracking/[id]`, `/profile` | City-matched discovery, menu modifiers, distance-based delivery fees, Phone OTP checkout, live SSE tracking, favorites, support tickets, and *Become a Courier* onboarding |
-| **🍳 Restaurant Partner** | `/restaurant/dashboard` | Multi-branch switcher, auto/manual daily opening & *Close Early*, real-time kitchen desk, Rescue PIN verifier, approval-gated menu edits, offers, reviews, and payout CSV analytics |
-| **🛵 Courier** | `/courier` | Admin-approved onboarding, atomic order claiming, pre-pickup release vs. post-pickup dispute reporting, Rescue PIN handoff, delivery history, and admin-approved city transfer / quit requests |
-| **🛡️ Admin Command Center** | `/admin/*` | 3-tier scoped governance, menu edit approve/revert, order interventions & Stripe refunds, regional delivery pricing, timed user bans, courier fleet & appeals, and paginated forensic logs |
+| **Customer** | `/`, `/search`, `/rescue`, `/cart`, `/tracking/[id]`, `/profile` | City-matched discovery, menu modifiers, distance-based delivery fees, Phone OTP checkout, live SSE tracking, favorites, support tickets, and *Become a Courier* onboarding |
+| **Restaurant Partner** | `/restaurant/dashboard` | Multi-branch switcher, auto/manual daily opening & *Close Early*, real-time kitchen desk, Rescue PIN verifier, approval-gated menu edits, offers, reviews, and payout CSV analytics |
+| **Courier** | `/courier` | Admin-approved onboarding, atomic order claiming, pre-pickup release vs. post-pickup dispute reporting, Rescue PIN handoff, delivery history, and admin-approved city transfer / quit requests |
+| **Admin Command Center** | `/admin/*` | 3-tier scoped governance, menu edit approve/revert, order interventions & Stripe refunds, regional delivery pricing, timed user bans, courier fleet & appeals, and paginated forensic logs |
 
 ---
 
-## 🏛️ 3-Tier Admin Pyramid
+## 3-Tier Admin Pyramid
 
 ```text
                     ┌───────────────────────────────────┐
@@ -112,7 +112,7 @@ A full-stack multi-region food ordering and surplus food rescue platform inspire
 
 ---
 
-## 🛠️ Tech Stack
+## Tech Stack
 
 | Layer | Technologies |
 | :--- | :--- |
@@ -123,7 +123,7 @@ A full-stack multi-region food ordering and surplus food rescue platform inspire
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 **Prerequisites:** Node.js 22+ and Docker (or any PostgreSQL 16 database).
 
@@ -155,9 +155,9 @@ Open **[http://localhost:3000](http://localhost:3000)** (health check: `GET /api
 
 ---
 
-## 🔑 Seeded Demo Accounts
+## Seeded Demo Accounts
 
-All demo accounts use password **`password123`** (includes Turkey `TRY` & Tunisia `TND` data + 24/7 open test restaurants):
+All demo accounts use password **`password123`** (includes Turkey `TRY` & Tunisia `TND` data + 24/7 open test restaurants). On `/login`, click the floating **Demo Accounts** button in the bottom-right corner for 1-click sign-in:
 
 | Role | Email | Portal |
 | :--- | :--- | :--- |
@@ -174,7 +174,7 @@ All demo accounts use password **`password123`** (includes Turkey `TRY` & Tunisi
 
 ---
 
-## ✅ Quality Checks & Tests
+## Quality Checks & Tests
 
 ```bash
 npx tsc --noEmit                      # TypeScript strict check
@@ -186,7 +186,7 @@ npm run build                         # Production build check
 
 ---
 
-## 📚 Documentation
+## Documentation
 
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture & request flow
 - **[docs/API.md](docs/API.md)** — REST & SSE API reference
