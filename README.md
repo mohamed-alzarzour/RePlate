@@ -1,194 +1,151 @@
 <div align="center">
+  <a href="https://replate.moha5o.me">
+    <img src="public/logos/RePlate_logo.png" alt="RePlate Logo" width="76" height="76" />
+  </a>
 
-<img src="public/logos/RePlate_logo.png" alt="RePlate Logo" width="90" />
+  <h1>RePlate</h1>
 
-# RePlate
+  <p>
+    <strong>Multi-region food ordering, real-time courier delivery, nightly surplus food rescue, and 3-tier admin governance.</strong>
+  </p>
 
-**Food Ordering, Courier Delivery & Nightly Food Rescue Platform**
+  <p>
+    <a href="https://replate.moha5o.me">
+      <img src="https://img.shields.io/badge/Live_App-replate.moha5o.me-16A34A?style=for-the-badge&logo=vercel&logoColor=white" alt="Live App" />
+    </a>
+    <a href="https://www.moha5o.me">
+      <img src="https://img.shields.io/badge/Portfolio-moha5o.me-18181B?style=for-the-badge&logo=aboutdotme&logoColor=white" alt="Portfolio" />
+    </a>
+  </p>
 
-[![Live Demo](https://img.shields.io/badge/Live_Demo-replate.moha5o.me-16A34A?style=for-the-badge&logo=vercel&logoColor=white)](https://replate.moha5o.me)
-[![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
-[![React](https://img.shields.io/badge/React-19-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![Prisma](https://img.shields.io/badge/Prisma-7-2D3748?style=for-the-badge&logo=prisma&logoColor=white)](https://www.prisma.io/)
-[![Tailwind CSS](https://img.shields.io/badge/Tailwind-4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
-[![Vitest](https://img.shields.io/badge/Tests-223_Passing-16A34A?style=for-the-badge&logo=vitest&logoColor=white)](#quality-checks--tests)
+  <br />
 
----
-
-A full-stack multi-region food ordering and surplus food rescue platform inspired by **Yemeksepeti**, **Trendyol Go**, and **Too Good To Go** — built with **four role-based portals**, real-time SSE tracking, Stripe + Cash checkout, and a 3-tier admin governance pyramid.
-
-[Live Demo](https://replate.moha5o.me) · [Highlights](#highlights) · [Screenshots](#screenshots) · [Portals](#four-role-based-portals) · [Admin Pyramid](#3-tier-admin-pyramid) · [Quick Start](#quick-start) · [Demo Accounts](#seeded-demo-accounts) · [Docs](#documentation)
-
+  <a href="https://replate.moha5o.me">
+    <img src="docs/screenshots/social-preview.png" alt="RePlate Banner" width="100%" />
+  </a>
 </div>
 
----
+<br />
 
-## Highlights
+## About the Project
 
-- **Global & Multi-Currency** — Works in any city or country (`TRY`, `TND`, `EUR`, `USD`, etc.) with customizable distance-based delivery zones.
-- **Nightly Food Rescue** — Discounted surplus meals with mandatory 6-digit `RP-XXXXXX` PIN verification for both delivery and self-pickup.
-- **Stripe + Cash Checkout** — Server-verified pricing, promo coupons, automatic refunds, and **Phone OTP verification** (Twilio SMS + built-in Demo SMS Mode).
-- **Real-Time Updates** — Live order tracking, courier GPS updates, and kitchen order alerts powered by Server-Sent Events (SSE).
-- **3-Tier Admin Governance** — Global Super Admin → Regional Admin → City Admin with strict area isolation, bidirectional support tickets, and `Ctrl+K` scoped search.
-- **Full Light & Dark Mode** — Flash-free theme switcher across every customer, partner, courier, and admin page.
-- **Production-Hardened** — Auth.js v5 JWT `tokenVersion` revocation, distributed rate limiting, forensic audit logs, and **223 passing automated tests**.
+Food ordering platforms typically stop at restaurant menus and checkout, while tons of freshly prepared meals go unsold at closing time. **RePlate** unifies full-scale local food delivery with **Nightly Food Rescue**, letting customers order regular customizable meals or rescue discounted surplus portions with mandatory 6-digit PIN handoff verification.
+
+Built to operate across any city or country with multi-currency support and customizable distance-based delivery zones, the platform connects **four isolated role-based portals** — Customer Storefront, Restaurant Partner Kitchen Desk, Live Courier Fleet Portal, and a **3-tier Admin Governance Pyramid** (`Global → Regional → City`) backed by real-time Server-Sent Events (SSE), Stripe + Cash checkout, and forensic audit trails.
 
 ---
 
-## Screenshots
+## Interface Gallery
 
 <table>
   <tr>
-    <td align="center" width="50%">
+    <td width="50%" align="center">
       <img src="docs/screenshots/customer-storefront.png" alt="Customer Storefront" />
-      <br /><sub><b>Customer Storefront & Customizable Menu</b></sub>
+      <br />
+      <sub><strong>Customer Storefront</strong> — City-matched menus, modifiers, offers &amp; live Nightly Rescue cards</sub>
     </td>
-    <td align="center" width="50%">
+    <td width="50%" align="center">
       <img src="docs/screenshots/nightly-rescue.png" alt="Nightly Food Rescue" />
-      <br /><sub><b>Nightly Food Rescue Deals & CO₂ Impact</b></sub>
+      <br />
+      <sub><strong>Nightly Food Rescue</strong> — Surplus meal deals, live countdowns &amp; CO₂ waste-saved metrics</sub>
     </td>
   </tr>
   <tr>
-    <td align="center" width="50%">
+    <td width="50%" align="center">
       <img src="docs/screenshots/partner-portal.png" alt="Restaurant Partner Portal" />
-      <br /><sub><b>Partner Kitchen Desk & Rescue PIN Verifier</b></sub>
+      <br />
+      <sub><strong>Partner Kitchen Desk</strong> — Multi-branch orders, Rescue PIN verifier, early close &amp; analytics</sub>
     </td>
-    <td align="center" width="50%">
+    <td width="50%" align="center">
       <img src="docs/screenshots/courier-portal.png" alt="Courier Live Portal" />
-      <br /><sub><b>Courier Live Delivery Queue & GPS Portal</b></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/admin-governance-dark.png" alt="Super Admin Governance Center (Dark Mode)" />
-      <br /><sub><b>Global Super Admin Center (Dark Mode)</b></sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/admin-search.png" alt="Scoped Admin Search & Forensics" />
-      <br /><sub><b>Scoped Admin Search & Order Forensics</b></sub>
+      <br />
+      <sub><strong>Courier Fleet Portal</strong> — Atomic order claiming, live GPS broadcast &amp; delivery history</sub>
     </td>
   </tr>
 </table>
 
----
-
-## Four Role-Based Portals
-
-| Portal | Routes | Key Capabilities |
-| :--- | :--- | :--- |
-| **Customer** | `/`, `/search`, `/rescue`, `/cart`, `/tracking/[id]`, `/profile` | City-matched discovery, menu modifiers, distance-based delivery fees, Phone OTP checkout, live SSE tracking, favorites, support tickets, and *Become a Courier* onboarding |
-| **Restaurant Partner** | `/restaurant/dashboard` | Multi-branch switcher, auto/manual daily opening & *Close Early*, real-time kitchen desk, Rescue PIN verifier, approval-gated menu edits, offers, reviews, and payout CSV analytics |
-| **Courier** | `/courier` | Admin-approved onboarding, atomic order claiming, pre-pickup release vs. post-pickup dispute reporting, Rescue PIN handoff, delivery history, and admin-approved city transfer / quit requests |
-| **Admin Command Center** | `/admin/*` | 3-tier scoped governance, menu edit approve/revert, order interventions & Stripe refunds, regional delivery pricing, timed user bans, courier fleet & appeals, and paginated forensic logs |
+<p align="center">
+  <img src="docs/screenshots/admin-governance-dark.png" alt="Global Super Admin Governance Center" width="100%" />
+  <br />
+  <sub><strong>3-Tier Admin Governance Center (Dark Mode)</strong> — Global Super Admin, Regional &amp; City oversight, scoped search &amp; paginated forensic logs</sub>
+</p>
 
 ---
 
-## 3-Tier Admin Pyramid
+## Key Capabilities
 
-```text
-                    ┌───────────────────────────────────┐
-                    │       Global Super Admin          │
-                    │  Worldwide oversight • Admin CRUD │
-                    │  All audit logs • Escalations     │
-                    └─────────────────┬─────────────────┘
-                                      │
-                    ┌─────────────────┴─────────────────┐
-                    │          Regional Admin           │
-                    │  Full region • City Admin CRUD    │
-                    │  Delivery zones • Direct store    │
-                    └─────────────────┬─────────────────┘
-                                      │
-                    ┌─────────────────┴─────────────────┐
-                    │            City Admin             │
-                    │  1–3 cities • Approvals & reverts │
-                    │  Orders/refunds • Couriers & help │
-                    └───────────────────────────────────┘
-```
-
-- **Global (`GLOBAL`):** Oversees all regions, manages Regional/City Admins, inspects any log, and handles admin escalations.
-- **Regional (`REGION`):** Runs a country/region, creates City Admins, configures regional delivery zones & currencies, and can directly create/edit restaurants.
-- **City (`CITY`):** Handles daily operations in 1–3 cities — menu approvals/reverts, refunds, courier onboarding, bans, and local support tickets.
+- **Four Isolated Role-Based Portals** — Dedicated experiences for Customers, Restaurant Partners (multi-branch), Couriers, and Administrators, each enforced server-side with Auth.js v5 and JWT `tokenVersion` revocation.
+- **Nightly Food Rescue & PIN Verification** — Discounted surplus meals with payment-gated 6-digit `RP-XXXXXX` handoff PINs required for both courier delivery and self-pickup, plus live food-waste and CO₂ impact tracking.
+- **Server-Verified Checkout & Phone OTP** — Supports Stripe PaymentIntents (with verified webhooks and automatic refunds) and Cash on Delivery/Pickup, promo coupons, distance-based regional delivery fees, and 6-digit SMS Phone OTP verification (Twilio + Demo SMS Mode).
+- **Real-Time Order & Kitchen Streams** — Live order status transitions, kitchen order alerts, and courier GPS updates streamed over Server-Sent Events (SSE).
+- **3-Tier Admin Governance Pyramid** — Strict `Global → Regional → City` hierarchy with jurisdiction isolation, menu approval/revert diffs, order cancellation forensics, timed user bans, courier onboarding/appeals, bidirectional internal support tickets, and `Ctrl+K` scoped search.
+- **Installable Mobile-First PWA** — Responsive light & dark mode across every portal with branded maskable icons, dark launch splash screen, and a 1-click floating Demo Accounts switcher on `/login`.
 
 ---
 
-## Tech Stack
+## Languages, Frameworks & Technical Tools
 
-| Layer | Technologies |
-| :--- | :--- |
-| **Frontend** | Next.js 16 (App Router + Turbopack), React 19, TypeScript 5, Tailwind CSS 4, Framer Motion, Recharts |
-| **Backend & DB** | PostgreSQL 16, Prisma 7 (`@prisma/adapter-pg`), Auth.js v5 (`next-auth`), Server-Sent Events (SSE) |
-| **Integrations** | Stripe SDK & Elements, UploadThing v7, Resend + React Email, Twilio SMS OTP (with Demo Mode), Redis 7 / Upstash, Mapbox GL |
-| **Quality & CI** | Vitest 3 (`39` suites / `223` tests), Playwright E2E, ESLint 9 (`--max-warnings=0`), GitHub Actions |
+### Core Languages & Frontend
+<p>
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/Next.js_16-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js 16" />
+  <img src="https://img.shields.io/badge/React_19-20232A?style=for-the-badge&logo=react&logoColor=61DAFB" alt="React 19" />
+  <img src="https://img.shields.io/badge/Tailwind_CSS_v4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" alt="Tailwind CSS" />
+  <img src="https://img.shields.io/badge/Framer_Motion-0055FF?style=for-the-badge&logo=framer&logoColor=white" alt="Framer Motion" />
+  <img src="https://img.shields.io/badge/Zustand-443E38?style=for-the-badge&logo=react&logoColor=white" alt="Zustand" />
+</p>
 
----
+### Backend, Database & Real-Time
+<p>
+  <img src="https://img.shields.io/badge/PostgreSQL_16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL 16" />
+  <img src="https://img.shields.io/badge/Neon_Serverless-00E599?style=for-the-badge&logo=postgresql&logoColor=0B0B0D" alt="Neon Serverless Postgres" />
+  <img src="https://img.shields.io/badge/Prisma_7-2D3748?style=for-the-badge&logo=prisma&logoColor=white" alt="Prisma 7" />
+  <img src="https://img.shields.io/badge/Auth.js_v5-7C3AED?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Auth.js v5" />
+  <img src="https://img.shields.io/badge/Server--Sent_Events-16A34A?style=for-the-badge&logo=html5&logoColor=white" alt="Server-Sent Events" />
+  <img src="https://img.shields.io/badge/Redis_/_Upstash-DC382D?style=for-the-badge&logo=redis&logoColor=white" alt="Redis / Upstash" />
+</p>
 
-## Quick Start
+### Payments, Media, Messaging & Quality
+<p>
+  <img src="https://img.shields.io/badge/Stripe-635BFF?style=for-the-badge&logo=stripe&logoColor=white" alt="Stripe" />
+  <img src="https://img.shields.io/badge/UploadThing_v7-EF4444?style=for-the-badge&logo=cloudflare&logoColor=white" alt="UploadThing v7" />
+  <img src="https://img.shields.io/badge/Resend-000000?style=for-the-badge&logo=resend&logoColor=white" alt="Resend" />
+  <img src="https://img.shields.io/badge/Twilio_SMS-F22F46?style=for-the-badge&logo=twilio&logoColor=white" alt="Twilio SMS" />
+  <img src="https://img.shields.io/badge/Vitest_(223_Tests)-6E9F18?style=for-the-badge&logo=vitest&logoColor=white" alt="Vitest" />
+  <img src="https://img.shields.io/badge/Playwright_E2E-2EAD33?style=for-the-badge&logo=playwright&logoColor=white" alt="Playwright" />
+</p>
 
-**Prerequisites:** Node.js 22+ and Docker (or any PostgreSQL 16 database).
-
-```bash
-# 1. Clone & install
-git clone https://github.com/mohamed-alzarzour/RePlate.git
-cd RePlate
-npm install
-
-# 2. Configure environment
-cp .env.example .env
-# Set AUTH_SECRET in .env (e.g. openssl rand -base64 32)
-
-# 3. Start PostgreSQL 16 & Redis 7
-docker compose up -d postgres redis
-
-# 4. Migrate & seed demo data
-npx prisma generate
-npx prisma migrate deploy
-npm run db:seed
-
-# 5. Run locally
-npm run dev
-```
-
-Open **[http://localhost:3000](http://localhost:3000)** (health check: `GET /api/health`).
-
-> **Tip:** Make sure `POSTGRES_PASSWORD` in `.env` matches the password in `DATABASE_URL`.
-
----
-
-## Seeded Demo Accounts
-
-All demo accounts use password **`password123`** (includes Turkey `TRY` & Tunisia `TND` data + 24/7 open test restaurants). On `/login`, click the floating **Demo Accounts** button in the bottom-right corner for 1-click sign-in:
-
-| Role | Email | Portal |
-| :--- | :--- | :--- |
-| **Global Super Admin** | `admin@replate.com` / `superadmin2@replate.com` | `/admin` |
-| **Regional Admin** | `admin.karabuk@replate.com` (TR) · `admin.tunisia@replate.com` (TN) | `/admin` |
-| **City Admin** | `admin.elif@replate.com` · `admin.kastamonu@replate.com` · `admin.bolu@replate.com` | `/admin` |
-| **Restaurant Partner** | `partner1@replate.com` … `partner8@replate.com` (`pending@replate.com` pending) | `/restaurant/dashboard` |
-| **Courier** | `courier1@replate.com` … `courier3@replate.com` (`suspended.courier@replate.com` suspended) | `/courier` |
-| **Customer** | `ali@customer.com` · `fatma@customer.com` · `murat@customer.com` · `amira@customer.com` | `/` |
-| **Timed-Banned User** | `banned@customer.com` | `/login` |
-
-- **Promo Coupons:** `WELCOME20`, `RESCUE50`, `KARABUK25`, `TUNIS10`
-- **Rescue PINs:** `RP-123456` (delivery) · `RP-654321` (pickup)
+### Infrastructure & Delivery
+<p>
+  <img src="https://img.shields.io/badge/Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white" alt="Vercel" />
+  <img src="https://img.shields.io/badge/Cloudflare_DNS-F38020?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Cloudflare" />
+  <img src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker" />
+  <img src="https://img.shields.io/badge/GitHub_Actions-2088FF?style=for-the-badge&logo=githubactions&logoColor=white" alt="GitHub Actions" />
+</p>
 
 ---
 
-## Quality Checks & Tests
+## Creator
 
-```bash
-npx tsc --noEmit                      # TypeScript strict check
-npm run lint -- --max-warnings=0      # ESLint zero-warning check
-npm test                              # Vitest (39 suites, 223 tests)
-npm run test:e2e                      # Playwright E2E
-npm run build                         # Production build check
-```
+<div align="left">
+  <a href="https://www.moha5o.me">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="public/brand/MP_LOGO_Light.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="public/brand/MP_LOGO_Dark.svg" />
+      <img src="public/brand/MP_LOGO_Dark.svg" alt="Eng. Mohamed Alzarzour" width="56" />
+    </picture>
+  </a>
+  <br />
+  <strong>Eng. Mohamed Alzarzour</strong> — Computer Engineer, Full-Stack &amp; AI Systems Architect
+  <br />
+  <a href="https://www.moha5o.me">Website</a> ·
+  <a href="https://github.com/mohamed-alzarzour">GitHub</a> ·
+  <a href="https://www.linkedin.com/in/mohamed-alzarzour/">LinkedIn</a> ·
+  <a href="https://www.instagram.com/moha5o/">Instagram</a>
+</div>
 
 ---
 
-## Documentation
+## License & Usage
 
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture & request flow
-- **[docs/API.md](docs/API.md)** — REST & SSE API reference
-- **[docs/ER_DIAGRAM.md](docs/ER_DIAGRAM.md)** — Database schema & Entity-Relationship diagram
+All Rights Reserved. This repository is published for portfolio and showcase purposes only. Copying, modifying, redistributing, or using the source code, project photos, logos, or brand assets—in whole or in part, commercially or non-commercially—is not permitted without prior written permission.
